@@ -183,6 +183,15 @@ job.cancel(job_id)
 job.park(job_id) / job.resume(job_id, answer)
 ```
 
+### Protocol version
+
+- Every runner connection starts with a handshake: the runner sends its protocol version, its own version and what it
+  can run. The daemon accepts a stated range of protocol versions.
+- A runner outside that range is refused with a clear message naming both versions and what to update, never left
+  half working.
+- Changes to the protocol are additive within a major protocol version. A breaking change raises it, and the daemon
+  keeps accepting the previous one for at least one release.
+
 The runner translates each CLI's headless output into this event format. Parsers for Claude Code, Codex and OpenCode
 can move out of Harness Desktop into a shared crate (Desktop launches all agents through one seam today,
 `ExecSpec` → `Spawner` in `business/src/process/mod.rs`). The kanban does not depend on Harness Desktop and is
@@ -455,6 +464,24 @@ Repo layout: a Rust workspace (daemon, runner, shared crates for the event forma
 `rust-toolchain.toml`, `rustfmt.toml` and `deny.toml`, and the web board in TypeScript built with bun and embedded into
 the daemon binary.
 
+### One repo for daemon and runner
+
+`harness-useful-kanban` and `harness-useful-runner` live in this one repo and are released together with the same
+version:
+
+- the protocol still changes often, and a change to both sides is one pull request
+- the event format and CLI parsers are shared crates in one workspace, not a published library
+- the end-to-end CI test runs a daemon and a runner built from the same commit
+- `harness-useful-kanban X.Y.Z` and `harness-useful-runner X.Y.Z` from one release always work together
+
+Kept ready for a split:
+
+- the runner never imports daemon code and the daemon never imports runner code. They share only the protocol crates.
+- the protocol version handshake (section 8) already handles a daemon and a runner of different versions
+
+The runner moves to its own repo (`harness-useful-runner`) when something other than the kanban uses it, when it needs
+its own release pace, or when people install it independently of the daemon.
+
 ### CI (`ci.yml`)
 
 On every push to `main` and every pull request. Concurrency cancels older runs of the same ref, default permissions
@@ -495,6 +522,9 @@ Runs after CI succeeds on a push to `main`, or by hand on `main`. One release at
   runs the smoke test before anything changes. No floating `latest` CLI inside an image.
 - Projects with a `devcontainer.json` build their own job image from it on the runner, the CLI images are the
   fallback.
+- The CLI images follow the CLIs' release pace, not the kanban's. They start in this repo and move to their own repo
+  (`harness-useful-cli-images`) once version bumps crowd the kanban's history. A new CLI version never requires a
+  kanban release.
 
 ### Running it
 
