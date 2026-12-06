@@ -438,18 +438,18 @@ All tool calls return immediately. Nothing blocks on a long job.
 
 ## 14. CI and release
 
-Same pipeline as the other Harness family repos (harness-memory, harness-knowledge, harness-code). It is not a native
+Same pipeline as the other Harness family repos (harness-useful-memory, harness-useful-knowledge, harness-useful-code). It is not a native
 app: there is no Tauri bundle, and nothing is started from Harness Desktop. Users install binaries or pull images.
 
 ### What gets built
 
 | Artifact | What it is |
 |---|---|
-| `harness-kanban` | the daemon binary, with the web board built in |
-| `harness-runner` | the runner binary |
-| `ghcr.io/…/harness-kanban` | daemon image (linux/amd64, linux/arm64) |
-| `ghcr.io/…/harness-runner` | runner image |
-| `ghcr.io/…/harness-cli-<name>` | job images with one pinned CLI each (claude, codex, gemini, vibe, opencode) |
+| `harness-useful-kanban` | the daemon binary, with the web board built in |
+| `harness-useful-runner` | the runner binary |
+| `ghcr.io/…/harness-useful-kanban` | daemon image (linux/amd64, linux/arm64) |
+| `ghcr.io/…/harness-useful-runner` | runner image |
+| `ghcr.io/…/harness-useful-cli-<name>` | job images with one pinned CLI each (claude, codex, gemini, vibe, opencode) |
 
 Repo layout: a Rust workspace (daemon, runner, shared crates for the event format and CLI parsers) with a pinned
 `rust-toolchain.toml`, `rustfmt.toml` and `deny.toml`, and the web board in TypeScript built with bun and embedded into
@@ -464,7 +464,7 @@ are read-only, every action is pinned by commit SHA.
 |---|---|
 | Rust (ubuntu, macOS, Windows) | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo nextest run`, doc tests, release build, `--version` smoke test of both binaries |
 | Web board | install with the frozen lockfile, lint, type check, unit tests, build |
-| Team backends | the store tests against real PostgreSQL, libSQL and MongoDB services pinned by digest. Tests are named `team_*` and skip when their URL variable is unset, the same convention as harness-memory and harness-knowledge |
+| Team backends | the store tests against real PostgreSQL, libSQL and MongoDB services pinned by digest. Tests are named `team_*` and skip when their URL variable is unset, the same convention as harness-useful-memory and harness-useful-knowledge |
 | Containers | build the daemon, runner and CLI images without pushing, then an end-to-end smoke test: the daemon starts, a runner enrolls, one ticket goes through the stations with a fake CLI. No real model calls in CI |
 | Dependency audit | `cargo deny`, the bun audit |
 | Scripts | `shellcheck` on `install.sh`, parse `install.ps1`, `actionlint` on the workflows |
@@ -498,8 +498,8 @@ Runs after CI succeeds on a push to `main`, or by hand on `main`. One release at
 
 ### Running it
 
-- `install.sh` / `install.ps1` → `harness-kanban` and `harness-runner` binaries.
-- or `docker run ghcr.io/…/harness-kanban`.
+- `install.sh` / `install.ps1` → `harness-useful-kanban` and `harness-useful-runner` binaries.
+- or `docker run ghcr.io/…/harness-useful-kanban`.
 - The repo ships a compose example: daemon, one local runner and PostgreSQL, for a single-command team setup.
 
 ## 15. Build order
