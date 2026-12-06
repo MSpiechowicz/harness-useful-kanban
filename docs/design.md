@@ -15,7 +15,7 @@ adapter interfaces.
 ## 2. Parts
 
 ```
- user ──► board (web UI / Harness Desktop view / MCP)
+ user ──► board (web UI served by the daemon / MCP)
              │
              ▼
  ┌─────────────────────── kanban daemon ───────────────────────┐
@@ -185,7 +185,8 @@ job.park(job_id) / job.resume(job_id, answer)
 
 The runner translates each CLI's headless output into this event format. Parsers for Claude Code, Codex and OpenCode
 can move out of Harness Desktop into a shared crate (Desktop launches all agents through one seam today,
-`ExecSpec` → `Spawner` in `business/src/process/mod.rs`). Harness Desktop can itself act as a runner.
+`ExecSpec` → `Spawner` in `business/src/process/mod.rs`). The kanban does not depend on Harness Desktop and is
+never started from it.
 
 Per-CLI headless details (output format flags, session resume, workspace trust) must be checked against each CLI's
 current version before building that adapter.
@@ -193,7 +194,7 @@ current version before building that adapter.
 ### Supported CLIs
 
 Every CLI below runs in a container. Commands and flags come from each vendor's docs and must be confirmed against
-the current version (section 15).
+the current version (section 16).
 
 | CLI | Login inside the container | Headless run | Terms |
 |---|---|---|---|
@@ -383,7 +384,7 @@ Agents never hold merge rights. The board mirrors PR state and links straight to
 |---|---|---|---|
 | Board: tickets, jobs, events, handoff packets, decisions, activity log | kanban daemon | SQLite next to the daemon | PostgreSQL, MongoDB / DocumentDB or libSQL |
 | Team memory: notes, scripts | Harness Memory | SQLite on each machine | its team database (PostgreSQL, MongoDB, DocumentDB, libSQL) |
-| Team knowledge: documents | Harness Knowledge | local store | the database Harness Knowledge is configured with |
+| Team knowledge: documents | Harness Knowledge | SQLite on each machine | its team database (PostgreSQL, MongoDB, libSQL) |
 
 - **One database server, separate databases or schemas.** The goal "everything in one database" means one server
   for the team. Each product keeps its own schema and migrations, and the kanban never writes into memory's or
@@ -435,7 +436,73 @@ retention.
 
 All tool calls return immediately. Nothing blocks on a long job.
 
-## 14. Build order
+## 14. CI and release
+
+Same pipeline as the other Harness family repos (harness-memory, harness-knowledge, harness-code). It is not a native
+app: there is no Tauri bundle, and nothing is started from Harness Desktop. Users install binaries or pull images.
+
+### What gets built
+
+| Artifact | What it is |
+|---|---|
+| `harness-kanban` | the daemon binary, with the web board built in |
+| `harness-runner` | the runner binary |
+| `ghcr.io/…/harness-kanban` | daemon image (linux/amd64, linux/arm64) |
+| `ghcr.io/…/harness-runner` | runner image |
+| `ghcr.io/…/harness-cli-<name>` | job images with one pinned CLI each (claude, codex, gemini, vibe, opencode) |
+
+Repo layout: a Rust workspace (daemon, runner, shared crates for the event format and CLI parsers) with a pinned
+`rust-toolchain.toml`, `rustfmt.toml` and `deny.toml`, and the web board in TypeScript built with bun and embedded into
+the daemon binary.
+
+### CI (`ci.yml`)
+
+On every push to `main` and every pull request. Concurrency cancels older runs of the same ref, default permissions
+are read-only, every action is pinned by commit SHA.
+
+| Job | Checks |
+|---|---|
+| Rust (ubuntu, macOS, Windows) | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo nextest run`, doc tests, release build, `--version` smoke test of both binaries |
+| Web board | install with the frozen lockfile, lint, type check, unit tests, build |
+| Team backends | the store tests against real PostgreSQL, libSQL and MongoDB services pinned by digest. Tests are named `team_*` and skip when their URL variable is unset, the same convention as harness-memory and harness-knowledge |
+| Containers | build the daemon, runner and CLI images without pushing, then an end-to-end smoke test: the daemon starts, a runner enrolls, one ticket goes through the stations with a fake CLI. No real model calls in CI |
+| Dependency audit | `cargo deny`, the bun audit |
+| Scripts | `shellcheck` on `install.sh`, parse `install.ps1`, `actionlint` on the workflows |
+
+### Release (`release.yml`)
+
+Runs after CI succeeds on a push to `main`, or by hand on `main`. One release at a time, never cancelled half way.
+
+1. **Version:** semantic-release reads the Conventional Commits since the last tag. `fix:` → patch, `feat:` → minor,
+   `feat!:` or a `BREAKING CHANGE:` footer → major, other types do not release. It bumps `Cargo.toml`, `Cargo.lock`
+   and `package.json`, updates `CHANGELOG.md`, pushes `chore(release): X.Y.Z [skip ci]` and the `vX.Y.Z` tag, and
+   creates a **draft** release.
+2. **Build binaries** from exactly the release commit, read-only permissions and no build cache (a cache written by
+   another run could poison a release binary). Four targets for both binaries: `x86_64-unknown-linux-gnu`,
+   `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`. A release flag makes them report the
+   plain version, other builds report `-dev`.
+3. **Build images** the same way, read-only, exported as OCI archives and handed over as workflow artifacts. The build
+   jobs never get a token that can write.
+4. **Publish** (runs no build code): check it received exactly the expected set, write `checksums.txt`, attest build
+   provenance for every binary and image, upload the binaries to the draft, push the images to ghcr.io by digest
+   (tags `X.Y.Z` and `latest`), check the draft against `checksums.txt`, then publish the release as latest.
+
+`install.sh` and `install.ps1` install nothing without a SHA-256 match against `checksums.txt`.
+
+### CLI images
+
+- Each CLI image pins its CLI version. A scheduled workflow opens a pull request when a CLI has a new version, so CI
+  runs the smoke test before anything changes. No floating `latest` CLI inside an image.
+- Projects with a `devcontainer.json` build their own job image from it on the runner, the CLI images are the
+  fallback.
+
+### Running it
+
+- `install.sh` / `install.ps1` → `harness-kanban` and `harness-runner` binaries.
+- or `docker run ghcr.io/…/harness-kanban`.
+- The repo ships a compose example: daemon, one local runner and PostgreSQL, for a single-command team setup.
+
+## 15. Build order
 
 | Step | Delivers |
 |---|---|
@@ -443,9 +510,9 @@ All tool calls return immediately. Nothing blocks on a long job.
 | v1 | Container runner with per-job home folders, handoff packets, rework loop with round caps, PM board and ticket turns, Settings: Squad, MCP servers, Projects. |
 | v2 | Runners that connect out from other machines, runner labels, parking and resume, secret providers (env, sops `.env`, keyring). |
 | v3 | Forge adapters (GitHub, Gitea/Forgejo, GitLab), approval by PR review, merge queue, webhooks with polling fallback. |
-| v4 | More secret providers, team database backends, multi-user sign-in, Harness Desktop board view and Desktop as a runner. |
+| v4 | More secret providers, team database backends, multi-user sign-in. |
 
-## 15. Open items
+## 16. Open items
 
 - Per-CLI headless checks: output format, session resume after parking, workspace trust prompts, how each CLI's
   auto-memory is turned off.
@@ -460,4 +527,4 @@ All tool calls return immediately. Nothing blocks on a long job.
   inside a container are untested.
 - Mistral Vibe: the session resume flag, and whether tool calls are auto-approved by default in headless mode.
 - A smoke test per CLI (one container each, headless run, streamed output, resume) before building each adapter.
-- Name and placement in the Harness family (own repo, own release, Desktop integration later).
+- Name and placement in the Harness family: own repo and own release (section 14), no Harness Desktop dependency.
