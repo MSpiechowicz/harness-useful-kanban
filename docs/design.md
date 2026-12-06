@@ -35,7 +35,7 @@ adapter interfaces.
 |---|---|
 | Daemon | Owns the board, the squad, the station flow, seat queues, jobs and the event log. Serves MCP, the web board and the API. Talks to forges. Never runs agent work itself. |
 | Runner | Small binary on any machine. Connects out to the daemon, advertises what it can run, executes one job per seat slot in a clean environment, streams events back. |
-| Native CLIs | Each vendor's own CLI runs headless on a runner (Claude Code, Gemini CLI, Codex, OpenCode, Pi …). Subscriptions are only ever used in their vendor's CLI. |
+| Native CLIs | Each vendor's own CLI runs headless on a runner (Claude Code, Codex, Gemini CLI, Mistral Vibe, OpenCode, Pi …). Subscriptions are only ever used in their vendor's CLI (section 8). |
 | Secret providers | Helper programs that turn references into values, on the runner. |
 | Forge adapters | Open PRs, read review state, merge, on whatever forge hosts the repo. |
 | Shared DB | Same storage backends as Harness Memory and Knowledge, so a ticket links to the notes and docs it used and leaves notes behind. |
@@ -190,11 +190,73 @@ can move out of Harness Desktop into a shared crate (Desktop launches all agents
 Per-CLI headless details (output format flags, session resume, workspace trust) must be checked against each CLI's
 current version before building that adapter.
 
-### Workspace
+### Supported CLIs
 
-- the runner keeps a cached copy of each repo, and makes a clean working copy per job
+Every CLI below runs in a container. Commands and flags come from each vendor's docs and must be confirmed against
+the current version (section 13).
+
+| CLI | Login inside the container | Headless run | Terms |
+|---|---|---|---|
+| Claude Code | `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, or `ANTHROPIC_API_KEY` | `claude -p … --output-format stream-json` | Subscription only inside `claude`, for the subscriber's own work. Team or product use: API key, Bedrock or Vertex. |
+| Codex | `codex login --device-auth` (beta), a copied `~/.codex/auth.json`, or an API key | `codex exec --json …` | Whether a ChatGPT plan may run unattended is not settled. An API key is safe. |
+| Gemini CLI | `GEMINI_API_KEY`, or a Google login inside Gemini CLI itself | `gemini -p … --output-format stream-json` | Subscription only inside Gemini CLI, never in OpenCode or other tools. |
+| Mistral Vibe | `MISTRAL_API_KEY` | `vibe -p … --output streaming` | API key, no restriction. |
+| OpenCode | provider API keys | `opencode run …` | API keys only, never another vendor's subscription login. |
+
+Mistral Vibe notes: `--max-turns`, `--max-price`, `--max-tokens` and `--time-limit` map onto the ticket budget.
+`--output-dir` writes `export.json` and the session log, useful for the handoff packet and for parking. Tool calls
+are denied without `--auto-approve`. Docker also offers a Vibe sandbox kit (`sbx`) that keeps the key on the host
+behind a proxy, a model for a stronger isolation mode.
+
+### Subscription rule
+
+- A subscription login is only ever used by its own vendor's CLI. The daemon never calls a model API with it.
+- A subscription login only lives on a runner owned by that subscriber, for that person's own board.
+- Anything shared by a team, or offered to others, runs on API keys (or Bedrock / Vertex).
+
+### Images, repos and git access
+
+**Image vs container.** The image is pulled once and updated when its pinned version changes. It holds only the CLIs
+and the project's toolchain, **never repositories or credentials**, so one image serves any number of repos. A
+container is created from the image per job and destroyed after it.
+
 - the image comes from the repo's `devcontainer.json` if it has one, otherwise from the project config
 - the tester can start the services the project config lists (compose file)
+- dependency caches (`node_modules`, `~/.cargo`, …) can live in a shared volume on the runner, keyed by lockfile
+
+**The runner fetches, not the agent.** On the host, outside the container:
+
+1. The runner keeps a cached copy of each repo. A new repo is cloned once, on its first job. Before every later job
+   the runner only runs `git fetch`.
+2. It makes a clean working copy on the job's branch (`kanban/12-login-form`).
+3. It mounts that copy into the container as `/work`.
+
+The agent gets ready code and needs no git credentials to read.
+
+**The runner pushes, not the agent.**
+
+1. The agent only commits locally in `/work` and ends the job with `done`.
+2. The runner checks the commits are on the job's own branch only, then pushes with its own token.
+3. The agent never sees a push token, so it cannot push to `main`, force-push, or touch another repo.
+
+A git credential helper inside the container that hands out short-lived tokens is the alternative. It gives the
+agent more freedom and more risk, so it is not the default.
+
+**Where the runner's git access comes from.** A secret provider reference in the project config (`git: …`), never a
+value. Each forge's narrowest mechanism:
+
+| Forge | Best option | Scope |
+|---|---|---|
+| GitHub | GitHub App | one-hour token, one repo, contents only |
+| GitLab | project access token or deploy key | one project |
+| Forgejo / Codeberg / Gitea | SSH deploy key with write, or a repo-scoped token | one repo |
+| Plain git | SSH deploy key | one repo |
+
+- **Branch protection on the forge:** the bot account cannot push to `main`. Only the daemon merges, through the
+  forge API, after approval.
+- **Read-only seats** (designer, reviewer) get the working copy and nothing is pushed for them.
+- **Private submodules and package registries** (npm, cargo, …) use the same reference mechanism and are injected
+  for the job only.
 
 ## 9. Secrets
 
@@ -241,7 +303,7 @@ the daemon.
 |---|---|
 | PM | the board only |
 | Designer, Reviewer | read-only repo access |
-| Developer | push to its own branch + dev env set |
+| Developer | commits on its own branch (the runner pushes it) + dev env set |
 | Tester | test env set, test credentials, the services it needs |
 | Daemon (not an agent) | merge rights |
 
@@ -319,4 +381,11 @@ All tool calls return immediately. Nothing blocks on a long job.
   CLI itself, or uses an API key. Gemini CLI is being replaced by Antigravity CLI for some account tiers; check before
   building that adapter.
 - Usage of consumer subscriptions in unattended runs: each vendor's usage terms and limits apply per seat.
+- Claude Code: reports disagree on whether `claude -p` with a subscription token runs or fails with "Credit balance
+  is too low". One report says the token did not refresh on a headless machine (401). Confirm the wording of
+  Anthropic's legal and compliance page.
+- Codex: whether OpenAI's terms allow a ChatGPT plan in unattended runs. `codex exec --json` and a copied `auth.json`
+  inside a container are untested.
+- Mistral Vibe: the session resume flag, and whether tool calls are auto-approved by default in headless mode.
+- A smoke test per CLI (one container each, headless run, streamed output, resume) before building each adapter.
 - Name and placement in the Harness family (own repo, own release, Desktop integration later).
