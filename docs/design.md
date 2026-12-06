@@ -193,7 +193,7 @@ current version before building that adapter.
 ### Supported CLIs
 
 Every CLI below runs in a container. Commands and flags come from each vendor's docs and must be confirmed against
-the current version (section 13).
+the current version (section 15).
 
 | CLI | Login inside the container | Headless run | Terms |
 |---|---|---|---|
@@ -348,7 +348,79 @@ Interface: `open_pr`, `update_pr`, `review_state(pr, head_sha)`, `comments(pr)`,
 
 Agents never hold merge rights. The board mirrors PR state and links straight to the PR.
 
-## 11. MCP tools
+## 11. Board app: look and settings
+
+### Look
+
+- **Light and dark mode**, plus "follow the system". Switch in Settings → Appearance, remembered per user.
+- All colours, spacing and motion come from design tokens, never values hard-coded in components, so both themes
+  stay consistent and match the Harness family look.
+- Modern and clear: quiet surfaces, one accent colour, plenty of space, nothing shown before its value is known.
+- **Board:** columns are stations. A card shows the title, the seat working on it, the round, a live state dot, the
+  budget used and a link to the PR once there is one.
+- **Ticket detail:** timeline of events, spec and acceptance criteria, decisions log, questions and answers, handoff
+  packets, files and commits, test results, cost.
+- Live everywhere: updates arrive by events, there is no Refresh button.
+- Keyboard navigation and a layout that works from a laptop screen to a wide monitor.
+
+### Settings
+
+| Page | What the user manages |
+|---|---|
+| **Squad** | Roles and seats. For each role: who does it (harness, model, runner labels), what it is responsible for (a plain description the PM reads when routing, e.g. "designer: UI and UX spec, no code"), which stations it serves, its budget, which env sets and repo rights it gets (read-only or commits). People: approvers per repo (forge usernames) and who receives escalations. |
+| **MCP servers** | The MCP servers the squad can use. For each: how it runs (a command inside the job image, or a remote HTTP address), credentials as secret references, on or off, health. Per role: which servers attach (e.g. a design tool for the designer, a browser for the tester). Harness Memory, Knowledge and Code attach to every role by default. Agents cannot add or change MCP servers themselves. |
+| **Runners** | Enrolled runners, their labels, the CLIs and logins they report, slots in use. Enroll with a one-time code, revoke at any time. |
+| **Projects** | Repos, forge, base branch, image or `devcontainer.json`, build and test commands, compose services, env sets. |
+| **Secrets** | Secret providers and the references each project uses. Names only, never values. |
+| **Data** | Where the board, team memory and team knowledge are stored (section 12), retention, export. |
+| **Appearance** | Light, dark or system. |
+
+## 12. Data: where everything is stored
+
+### Three stores
+
+| Data | Owned by | Single user (default) | Team |
+|---|---|---|---|
+| Board: tickets, jobs, events, handoff packets, decisions, activity log | kanban daemon | SQLite next to the daemon | PostgreSQL, MongoDB / DocumentDB or libSQL |
+| Team memory: notes, scripts | Harness Memory | SQLite on each machine | its team database (PostgreSQL, MongoDB, DocumentDB, libSQL) |
+| Team knowledge: documents | Harness Knowledge | local store | the database Harness Knowledge is configured with |
+
+- **One database server, separate databases or schemas.** The goal "everything in one database" means one server
+  for the team. Each product keeps its own schema and migrations, and the kanban never writes into memory's or
+  knowledge's tables directly. It talks to them through their MCP tools and stores links by id.
+- **Jobs reach the same team stores.** Each job container gets the Harness Memory and Knowledge MCP servers pointed
+  at the team database, with a job-scoped credential from a secret provider. So a worker recalls what the team knows,
+  and what it saves is shared.
+- Settings → Data shows each store's location and whether it is reachable. Changing a location is the user's
+  action, never an agent's.
+
+### Tracking what was done, and where
+
+Every step is written to an **append-only activity log** in the board database:
+
+- what: ticket, station, round, summary of the result
+- who: seat, harness, model, CLI version
+- where: runner (machine), repo, branch, commits, files touched, PR
+- cost: tokens, money, duration
+- which secret references were resolved (names only), which memory notes and knowledge docs were used or saved
+- people: approvals and merges, with who and on which commit
+
+Views on top of it:
+
+- **Ticket timeline:** the whole story of one ticket.
+- **Activity:** a feed filterable by repo, runner, seat, person and date, paginated on the server so it scales to
+  thousands of entries.
+- **By repo:** tickets → PRs → commits. **By runner:** jobs it ran and what they cost.
+
+Links go both ways:
+
+- Commits carry trailers `Kanban-Ticket: #12` and `Kanban-Job: #12/dev/r2`, so `git log` leads back to the board.
+- The PR description links the ticket. Memory notes saved during a job are tagged with the ticket.
+
+Retention and export (JSON, CSV) are set in Settings → Data. Masked job transcripts are optional, with their own
+retention.
+
+## 13. MCP tools
 
 | Tool | Who | Does |
 |---|---|---|
@@ -363,17 +435,17 @@ Agents never hold merge rights. The board mirrors PR state and links straight to
 
 All tool calls return immediately. Nothing blocks on a long job.
 
-## 12. Build order
+## 14. Build order
 
 | Step | Delivers |
 |---|---|
-| v0 | Daemon with SQLite, board (web + MCP), tickets, plain-git forge, local process runner, one seat per role, no isolation. Proves the station flow end to end on one machine. |
-| v1 | Container runner with per-job home folders, handoff packets, rework loop with round caps, PM board and ticket turns. |
+| v0 | Daemon with SQLite, board (web + MCP) with light and dark mode, tickets, activity log, plain-git forge, local process runner, one seat per role, no isolation. Proves the station flow end to end on one machine. |
+| v1 | Container runner with per-job home folders, handoff packets, rework loop with round caps, PM board and ticket turns, Settings: Squad, MCP servers, Projects. |
 | v2 | Runners that connect out from other machines, runner labels, parking and resume, secret providers (env, sops `.env`, keyring). |
 | v3 | Forge adapters (GitHub, Gitea/Forgejo, GitLab), approval by PR review, merge queue, webhooks with polling fallback. |
 | v4 | More secret providers, team database backends, multi-user sign-in, Harness Desktop board view and Desktop as a runner. |
 
-## 13. Open items
+## 15. Open items
 
 - Per-CLI headless checks: output format, session resume after parking, workspace trust prompts, how each CLI's
   auto-memory is turned off.
