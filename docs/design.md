@@ -1,0 +1,322 @@
+# harness-useful-kanban — design
+
+Status: draft for review, 2026-12-06. Nothing is built yet.
+
+## 1. Goal
+
+The user writes a ticket (title + description) and waits. A fixed squad of AI agents, led by a PM agent, takes the
+ticket from spec to an approved, merged pull request, with no human step except approving the PR on the repo's own
+forge.
+
+Principle that runs through the whole design: **nothing is tied to one vendor or host**. Where the daemon runs, where
+work runs, which AI CLI does the work, where secrets live and which git forge holds the repo are all behind small
+adapter interfaces.
+
+## 2. Parts
+
+```
+ user ──► board (web UI / Harness Desktop view / MCP)
+             │
+             ▼
+ ┌─────────────────────── kanban daemon ───────────────────────┐
+ │ board · squad · station flow · seat queues · job table      │
+ │ event log · runner registry · forge adapters · MCP server   │
+ └───────▲──────────────────▲──────────────────▲───────────────┘
+         │ outbound          │ outbound          │ outbound
+     runner (laptop)     runner (VM)        runner (Docker/k8s)
+     native CLIs         native CLIs        native CLIs
+         │
+         └─► secret providers (resolved on the runner, never in the daemon)
+
+ shared database: cards + jobs + events, next to Harness Memory notes and Harness Knowledge docs
+```
+
+| Part | Job |
+|---|---|
+| Daemon | Owns the board, the squad, the station flow, seat queues, jobs and the event log. Serves MCP, the web board and the API. Talks to forges. Never runs agent work itself. |
+| Runner | Small binary on any machine. Connects out to the daemon, advertises what it can run, executes one job per seat slot in a clean environment, streams events back. |
+| Native CLIs | Each vendor's own CLI runs headless on a runner (Claude Code, Gemini CLI, Codex, OpenCode, Pi …). Subscriptions are only ever used in their vendor's CLI. |
+| Secret providers | Helper programs that turn references into values, on the runner. |
+| Forge adapters | Open PRs, read review state, merge, on whatever forge hosts the repo. |
+| Shared DB | Same storage backends as Harness Memory and Knowledge, so a ticket links to the notes and docs it used and leaves notes behind. |
+
+## 3. The daemon runs anywhere
+
+One binary, also shipped as an OCI image. Same behaviour on a laptop, a home server, a VM, a container or a
+Kubernetes pod.
+
+- **Config:** one file plus environment overrides. No host-specific paths.
+- **Storage:** SQLite by default (zero setup), or any team database backend Harness Memory supports, through the same
+  backend layer.
+- **Network:** listens on a configurable address. Every client and runner authenticates with a token, also on
+  localhost. TLS whenever the address is not loopback.
+- **Reachability is the only requirement:** runners and the board must reach the daemon's address. If the daemon sits
+  behind NAT and runners are elsewhere, any tunnel or private network works (WireGuard, Tailscale, SSH tunnel,
+  reverse proxy). The daemon does not care which.
+- **Forge events:** webhooks when the forge can reach the daemon, polling when it cannot. Chosen per forge
+  automatically, both keep the board live with no manual refresh.
+- **Same-host shortcut:** the daemon can start a built-in local runner, so a single-machine setup needs no extra
+  install.
+- **Users:** single-user token by default. Multi-user sign-in goes through an identity adapter (forge OAuth or OIDC),
+  again not tied to one provider.
+
+## 4. The squad: seats, not spawned agents
+
+Resources are limited, so the user defines a fixed squad. A seat is capacity: it runs at most one job at a time.
+
+```yaml
+squad:
+  pm:        { seats: 1, harness: claude,  model: claude-opus-5-5 }
+  designer:  { seats: 1, harness: gemini,  model: gemini-4-neon }
+  developer: { seats: 1, harness: codex }
+  tester:    { seats: 1, harness: claude,  model: claude-sonnet-5-5 }
+  reviewer:  { seats: 1, harness: claude,  model: claude-opus-5-5 }
+```
+
+A role can also require runner labels (`requires: [gemini-login]`, `requires: [gpu]`). The daemon matches each job to a
+runner that has the CLI, the login and the labels.
+
+## 5. The train: stations
+
+```
+Backlog → Spec (PM) → Design → Dev → Test → Review → Awaiting approval → Merge → Done
+                               ▲       │       │            │
+                               └───────┴───────┴────────────┘
+                     findings, failed tests, requested changes and merge conflicts go back to Dev
+```
+
+- The PM pulls the next ticket from Backlog, writes the spec and acceptance criteria, and picks the stations. A
+  backend-only fix can skip Design.
+- Test or Review failing sends the ticket back to Dev with the findings attached. At most 3 rounds per ticket, then
+  the PM re-plans or escalates.
+- Tester and reviewer are separate seats from the developer. Nobody grades their own work.
+- Awaiting approval is the only human step (section 10).
+
+### Overlapping tickets
+
+Several tickets are on the train at once, each seat on a different ticket. Each seat's queue is ordered:
+
+1. resumed (parked) jobs
+2. rework on tickets already in flight
+3. new tickets
+
+Finish what is started before starting something new.
+
+### PM
+
+The PM is never one long chat. It gets two kinds of short turns, each a fresh session:
+
+- **Board turn:** one-line summary per ticket, decides what to pull next.
+- **Ticket turn:** one event on one ticket (job done, question, failure), with that ticket's full state from the DB.
+
+So the PM never holds two tickets' details in one context, and a restart loses nothing.
+
+### Questions between agents
+
+1. A worker calls `task_ask(question)` over MCP, gets "asked, end your turn" back, and stops. The job is **parked**.
+2. The PM answers from the spec, the ticket's decisions log, memory and knowledge. If it needs another role, it sends
+   a short consult job to that seat and relays the answer.
+3. The parked job resumes in its own saved session (section 6).
+4. Every answer is written to the ticket's decisions log, so later agents see it.
+
+### Escalation to the user (the only cases)
+
+- a missing secret or missing access
+- the ticket's budget has run out
+- requirements that contradict each other
+- a destructive or irreversible action
+- no progress after N events (stuck detection)
+
+Everything else the PM decides and logs.
+
+### Limits
+
+- budget per ticket (tokens and wall-clock)
+- the squad itself caps parallel work
+- pause new jobs when a harness's usage window runs low; runners report usage per job
+
+## 6. Session isolation
+
+A seat is not a session. A session belongs to exactly one job: one ticket, one station, one round
+(`#12/dev/r2`).
+
+1. **New container, new working copy, new CLI session per job.** All destroyed when the job ends.
+2. **Empty home folder per job.** The CLIs keep history, auto-memory and settings in the home folder, which would leak
+   one ticket into the next. Only the login is mounted, read-only. CLI auto-memory is off or points at a throwaway
+   folder.
+3. **Rework is a new session.** Dev round 2 starts from the handoff packet plus findings, never from the round-1 chat.
+4. **MCP access is scoped to the job.** Each job gets its own token. `task_*` tools only see that job's ticket.
+5. **Parking:** a job that asks a question frees its seat. Its working copy and CLI session file are saved under the
+   job id and restored into a fresh container when the answer arrives. The saved session only ever held that ticket.
+6. **Memory is the intended shared channel.** Harness Memory and Knowledge are shared project knowledge. Notes are
+   tagged with the ticket they came from.
+
+## 7. Handoff packet
+
+What one station passes to the next, stored in the DB, never in a chat:
+
+- ticket: title, description, spec, acceptance criteria
+- decisions log (question, answer, who answered, why)
+- branch name and head commit
+- previous station's result: summary, files touched, test results, findings with file:line
+- round number and remaining budget
+- links to memory notes and knowledge docs used
+
+## 8. Runners
+
+The runner connects out to the daemon (works through NAT, no inbound ports) and advertises:
+
+- installed CLIs and versions
+- which are logged in or have keys
+- labels (`os=linux`, `gpu`, `gemini-login`, …)
+- how many seat slots it offers
+
+Isolation level is the runner owner's choice: container per job (default), VM, or plain process for trusted
+single-user setups. An SSH runner, run from the daemon side, is the zero-install alternative using the same contract.
+
+### Contract
+
+```
+job.start(job_id, ticket, role, harness, model, repo, base_ref, branch, env_refs, limits)
+  → stream of events: progress | tool | message | usage | ask | done(branch, head, summary) | error
+job.cancel(job_id)
+job.park(job_id) / job.resume(job_id, answer)
+```
+
+The runner translates each CLI's headless output into this event format. Parsers for Claude Code, Codex and OpenCode
+can move out of Harness Desktop into a shared crate (Desktop launches all agents through one seam today,
+`ExecSpec` → `Spawner` in `business/src/process/mod.rs`). Harness Desktop can itself act as a runner.
+
+Per-CLI headless details (output format flags, session resume, workspace trust) must be checked against each CLI's
+current version before building that adapter.
+
+### Workspace
+
+- the runner keeps a cached copy of each repo, and makes a clean working copy per job
+- the image comes from the repo's `devcontainer.json` if it has one, otherwise from the project config
+- the tester can start the services the project config lists (compose file)
+
+## 9. Secrets
+
+Secret values never go through MCP: whatever reaches an agent through a tool ends up in its context and the model
+vendor's logs. MCP carries names and requests only.
+
+### References, not values
+
+```yaml
+env:
+  developer:
+    DATABASE_URL:  op://Dev/app-db/url                  # 1Password
+  tester:
+    STRIPE_KEY:    vault://kv/test/stripe#key           # Vault / OpenBao
+    ADMIN_PASS:    dotenv://.env.test#ADMIN_PASS        # encrypted .env (sops/age)
+git: forge-app://codeberg.org/me/app                    # short-lived, repo-scoped
+```
+
+### Providers
+
+A provider is a small executable speaking JSON on stdin/stdout:
+
+- `resolve(refs) → values` (required)
+- `describe(refs) → exists / type`, never a value
+- `lease` / `revoke` (optional, for short-lived credentials)
+
+Bundled first: environment variables, encrypted `.env` (sops/age), OS keyring, forge app tokens. Then 1Password,
+Doppler, Vault/OpenBao, Bitwarden Secrets Manager, AWS/GCP/Azure secret managers. Anyone can add one without touching
+the daemon.
+
+### Flow
+
+- The runner resolves only the references for that job's seat, using its own provider access. The daemon stores
+  references only.
+- Values go in as environment variables or files on a memory-only folder (tmpfs). Git gets a credential helper backed
+  by the same provider.
+- The runner masks known values in everything it streams back.
+- Leases are revoked when the job ends.
+- Every resolve is recorded: job, seat, reference name, time.
+
+### What each seat gets
+
+| Seat | Gets |
+|---|---|
+| PM | the board only |
+| Designer, Reviewer | read-only repo access |
+| Developer | push to its own branch + dev env set |
+| Tester | test env set, test credentials, the services it needs |
+| Daemon (not an agent) | merge rights |
+
+### MCP side
+
+- `secret_list`: names and which seat gets each, no values
+- `secret_request(name, why)`: becomes a "missing secret" escalation to the user
+
+### Accepted limit
+
+An agent can read anything in its container and could print it into its conversation. Masking cannot undo that.
+The protection is scope: only what the seat needs, test credentials never production, short-lived leases where
+possible.
+
+## 10. Forges and approval
+
+### Adapters
+
+| Adapter | Covers |
+|---|---|
+| GitHub | github.com, GitHub Enterprise |
+| GitLab | gitlab.com, self-hosted |
+| Gitea API | Forgejo, Codeberg, Gitea |
+| Bitbucket, Azure DevOps | later, same interface |
+| Plain git | no forge: approve on the board, the daemon merges and pushes |
+
+Interface: `open_pr`, `update_pr`, `review_state(pr, head_sha)`, `comments(pr)`, `checks(pr)`, `merge(pr, method)`,
+`verify_webhook`.
+
+### Approval
+
+1. The PR is opened on the repo's own forge by a bot account or app, with the PM's report: what was done, decisions,
+   test results, cost.
+2. The user reviews and approves there.
+3. The daemon sees it by webhook or polling.
+4. It counts only if it comes from a configured reviewer (never the bot) and is on the current head commit. A later
+   push clears it.
+5. "Request changes": the user's PR comments become findings, the ticket goes back to Dev, then Test and Review again.
+6. Merge: rebase on the latest base, run the tests again, merge through the forge API respecting branch protection and
+   required checks (using the forge's auto-merge or merge queue where it has one). One merge at a time. A conflict or
+   red test sends the ticket back to Dev.
+
+Agents never hold merge rights. The board mirrors PR state and links straight to the PR.
+
+## 11. MCP tools
+
+| Tool | Who | Does |
+|---|---|---|
+| `board_list`, `ticket_get` | PM | read the board and one ticket |
+| `ticket_spec`, `ticket_route` | PM | write spec and acceptance, choose stations |
+| `job_dispatch` | PM | queue a job on a seat; returns at once |
+| `task_get` | worker | its own ticket's handoff packet |
+| `task_update`, `task_done` | worker | progress, result |
+| `task_ask` | worker | ask a question, then end the turn |
+| `task_answer` | PM | answer a question |
+| `secret_list`, `secret_request` | all | names only, request a missing one |
+
+All tool calls return immediately. Nothing blocks on a long job.
+
+## 12. Build order
+
+| Step | Delivers |
+|---|---|
+| v0 | Daemon with SQLite, board (web + MCP), tickets, plain-git forge, local process runner, one seat per role, no isolation. Proves the station flow end to end on one machine. |
+| v1 | Container runner with per-job home folders, handoff packets, rework loop with round caps, PM board and ticket turns. |
+| v2 | Runners that connect out from other machines, runner labels, parking and resume, secret providers (env, sops `.env`, keyring). |
+| v3 | Forge adapters (GitHub, Gitea/Forgejo, GitLab), approval by PR review, merge queue, webhooks with polling fallback. |
+| v4 | More secret providers, team database backends, multi-user sign-in, Harness Desktop board view and Desktop as a runner. |
+
+## 13. Open items
+
+- Per-CLI headless checks: output format, session resume after parking, workspace trust prompts, how each CLI's
+  auto-memory is turned off.
+- Gemini: Google's terms forbid using Gemini subscription logins in third-party tools. The designer seat runs Gemini
+  CLI itself, or uses an API key. Gemini CLI is being replaced by Antigravity CLI for some account tiers; check before
+  building that adapter.
+- Usage of consumer subscriptions in unattended runs: each vendor's usage terms and limits apply per seat.
+- Name and placement in the Harness family (own repo, own release, Desktop integration later).
