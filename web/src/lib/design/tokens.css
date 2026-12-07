@@ -1,0 +1,104 @@
+/*
+ * Design tokens: "graphite", trimmed from the Harness Desktop app to what the board uses.
+ *
+ * Neutral zinc greys and one blue accent. Dark is the default; the light palette overrides it under
+ * `[data-theme="light"]`. The theme store always writes the resolved theme to `data-theme`, so the palette is
+ * never duplicated under `prefers-color-scheme`.
+ */
+:root {
+  color-scheme: dark;
+
+  /* The one height of every control: buttons, icon buttons, fields. */
+  --control-h: 36px;
+
+  /* Canvas and layered surfaces (each step is one elevation higher). */
+  --canvas: #0f0f11;
+  --surface-1: #161618;
+  --surface-2: #1c1c1f;
+  --surface-3: #26262a;
+  --scrim: rgb(0 0 0 / 0.6);
+
+  /* Hairlines and interaction washes. */
+  --border: rgb(255 255 255 / 0.08);
+  --border-strong: rgb(255 255 255 / 0.14);
+  --highlight: rgb(255 255 255 / 0.04);
+  --hover-wash: rgb(255 255 255 / 0.05);
+  --press-wash: rgb(255 255 255 / 0.08);
+
+  /* Text. */
+  --text: #ededef;
+  --text-2: #b4b4bc;
+  --text-3: #8b8b95;
+  --on-accent: #ffffff;
+
+  /* Accent: one blue. */
+  --accent: #5ea8ff;
+  --accent-text: #79b8ff;
+  --accent-wash: rgb(94 168 255 / 0.12);
+  --accent-fill: #2563eb;
+  --focus: #5ea8ff;
+
+  /* Semantic. */
+  --danger: #f87171;
+  --danger-wash: rgb(248 113 113 / 0.12);
+
+  /* Elevation: quiet shadows, no coloured glow. */
+  --elev-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 0 var(--highlight) inset;
+  --elev-3: 0 20px 48px rgb(0 0 0 / 0.5), 0 1px 0 var(--highlight) inset;
+
+  /* Type. */
+  --font-ui: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Layout. */
+  --top-bar-h: 56px;
+  --gutter: 24px;
+  --column-min: 248px;
+  --column-max: 340px;
+  --side-panel: 448px;
+  --dialog-w: 520px;
+  --page-narrow: 720px;
+
+  /* Motion. */
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --canvas: #f7f7f8;
+  --surface-1: #ffffff;
+  --surface-2: #f3f3f5;
+  --surface-3: #e9e9ec;
+  --scrim: rgb(15 15 17 / 0.32);
+
+  --border: rgb(24 24 27 / 0.1);
+  --border-strong: rgb(24 24 27 / 0.18);
+  --highlight: rgb(255 255 255 / 0.9);
+  --hover-wash: rgb(24 24 27 / 0.04);
+  --press-wash: rgb(24 24 27 / 0.08);
+
+  --text: #18181b;
+  --text-2: #3f3f46;
+  --text-3: #63636b;
+
+  --accent: #3b82f6;
+  --accent-text: #1d4ed8;
+  --accent-wash: rgb(37 99 235 / 0.08);
+  --focus: #2563eb;
+
+  --danger: #c42626;
+  --danger-wash: rgb(220 38 38 / 0.08);
+
+  --elev-1: 0 1px 2px rgb(24 24 27 / 0.06), 0 0 0 1px var(--border);
+  --elev-3: 0 20px 48px rgb(24 24 27 / 0.16), 0 0 0 1px var(--border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+  }
+}

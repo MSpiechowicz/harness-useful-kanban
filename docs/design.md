@@ -542,6 +542,8 @@ Runs after CI succeeds on a push to `main`, or by hand on `main`. One release at
 | v3 | Forge adapters (GitHub, Gitea/Forgejo, GitLab), approval by PR review, merge queue, webhooks with polling fallback. |
 | v4 | More secret providers, team database backends, multi-user sign-in. |
 
+The first coding pass of v0 is planned in [plan-v0-walking-skeleton.md](plan-v0-walking-skeleton.md).
+
 ## 16. Open items
 
 - Per-CLI headless checks: output format, session resume after parking, workspace trust prompts, how each CLI's

@@ -1,0 +1,229 @@
+//! The real binary: the `token` command, and `serve` refusing an address that is not loopback.
+
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+fn run(args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_harness-useful-kanban"));
+    command.args(args);
+
+    for name in [
+        "HARNESS_KANBAN_CONFIG",
+        "HARNESS_KANBAN_LISTEN",
+        "HARNESS_KANBAN_DATA_DIR",
+        "HARNESS_KANBAN_TOKEN",
+    ] {
+        command.env_remove(name);
+    }
+
+    command.envs(env.iter().copied()).output().unwrap()
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap().trim().to_owned()
+}
+
+#[test]
+fn the_token_is_made_once_and_reused() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    let args = ["token", "--data-dir", data.to_str().unwrap()];
+
+    let first = run(&args, &[]);
+    assert!(first.status.success());
+
+    let token = stdout(&first);
+    assert_eq!(token.len(), 64);
+    assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+
+    let second = run(&args, &[]);
+    assert_eq!(stdout(&second), token);
+
+    let stored = std::fs::read_to_string(data.join("token")).unwrap();
+    assert_eq!(stored.trim(), token);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_token_file_and_data_folder_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    run(&["token", "--data-dir", data.to_str().unwrap()], &[]);
+
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    assert_eq!(mode(&data.join("token")), 0o600);
+    assert_eq!(mode(&data), 0o700);
+}
+
+#[test]
+fn a_damaged_token_file_is_reported_not_replaced() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("token"), "not a token").unwrap();
+
+    let output = run(&["token", "--data-dir", dir.path().to_str().unwrap()], &[]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("token")).unwrap(),
+        "not a token"
+    );
+}
+
+#[test]
+fn the_environment_can_set_the_token() {
+    let dir = TempDir::new().unwrap();
+    let chosen = "an-operator-chosen-token-of-32-chars-or-more";
+
+    let output = run(
+        &["token", "--data-dir", dir.path().to_str().unwrap()],
+        &[("HARNESS_KANBAN_TOKEN", chosen)],
+    );
+
+    assert_eq!(stdout(&output), chosen);
+    assert!(!dir.path().join("token").exists());
+
+    let too_short = run(
+        &["token", "--data-dir", dir.path().to_str().unwrap()],
+        &[("HARNESS_KANBAN_TOKEN", "short")],
+    );
+    assert_eq!(too_short.status.code(), Some(1));
+}
+
+#[test]
+fn serve_refuses_a_non_loopback_address_with_exit_1() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+
+    let output = run(
+        &[
+            "serve",
+            "--listen",
+            "0.0.0.0:4328",
+            "--data-dir",
+            data.to_str().unwrap(),
+        ],
+        &[],
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!output.stderr.is_empty());
+
+    // It refused before creating anything.
+    assert!(!data.exists());
+}
+
+#[test]
+fn a_non_loopback_address_from_the_environment_is_refused_too() {
+    let dir = TempDir::new().unwrap();
+
+    let output = run(
+        &["--data-dir", dir.path().to_str().unwrap()],
+        &[("HARNESS_KANBAN_LISTEN", "192.168.1.20:4327")],
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn a_usage_error_exits_2_and_help_and_version_exit_0() {
+    assert_eq!(run(&["frobnicate"], &[]).status.code(), Some(2));
+    assert_eq!(run(&["serve", "--nope"], &[]).status.code(), Some(2));
+    assert_eq!(run(&["serve", "--listen"], &[]).status.code(), Some(2));
+    assert_eq!(run(&["token", "--listen", "127.0.0.1:1"], &[]).status.code(), Some(2));
+
+    let help = run(&["--help"], &[]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(!help.stdout.is_empty());
+
+    let version = run(&["--version"], &[]);
+    assert_eq!(version.status.code(), Some(0));
+    assert_eq!(
+        stdout(&version),
+        format!("harness-useful-kanban {}", harness_useful_kanban::VERSION)
+    );
+}
+
+#[cfg(unix)]
+mod unsafe_storage {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::Path;
+
+    use super::{TempDir, run};
+
+    fn chmod(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+
+        names
+    }
+
+    #[test]
+    fn a_data_folder_others_can_write_to_is_refused_and_left_alone() {
+        let dir = TempDir::new().unwrap();
+        chmod(dir.path(), 0o777);
+
+        let output = run(&["token", "--data-dir", dir.path().to_str().unwrap()], &[]);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stderr.contains("chmod 700"), "{stderr}");
+        assert!(stderr.contains(dir.path().to_str().unwrap()), "{stderr}");
+        assert!(names(dir.path()).is_empty());
+        assert_eq!(
+            std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
+            0o777
+        );
+
+        chmod(dir.path(), 0o700);
+    }
+
+    #[test]
+    fn a_token_file_open_to_the_group_or_others_is_refused_and_not_printed() {
+        let dir = TempDir::new().unwrap();
+        let secret = "ab".repeat(32);
+        let path = dir.path().join("token");
+        std::fs::write(&path, format!("{secret}\n")).unwrap();
+        chmod(&path, 0o644);
+
+        let output = run(&["token", "--data-dir", dir.path().to_str().unwrap()], &[]);
+        let everything = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        assert_eq!(output.status.code(), Some(1));
+        assert!(everything.contains("chmod 600"), "{everything}");
+        assert!(!everything.contains(&secret));
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(names(dir.path()), ["token"]);
+    }
+
+    #[test]
+    fn a_token_symlink_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("elsewhere");
+        std::fs::write(&target, format!("{}\n", "cd".repeat(32))).unwrap();
+        chmod(&target, 0o600);
+        symlink(&target, dir.path().join("token")).unwrap();
+
+        let output = run(&["token", "--data-dir", dir.path().to_str().unwrap()], &[]);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stderr.contains("symbolic link"), "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(names(dir.path()), ["elsewhere", "token"]);
+    }
+}

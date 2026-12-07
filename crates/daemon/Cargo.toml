@@ -1,0 +1,45 @@
+[package]
+name = "harness_useful_kanban"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The harness-useful-kanban daemon: the board's server."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "harness-useful-kanban"
+path = "src/main.rs"
+
+[dependencies]
+harness_useful_kanban_protocol = { path = "../protocol" }
+axum.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+include_dir.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+rusqlite.workspace = true
+getrandom.workspace = true
+sha2.workspace = true
+jiff.workspace = true
+dirs.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+http-body-util.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,167 @@
+//! Starts the daemon: the data folder, the token, the database, the listener and the graceful shutdown.
+
+use std::path::Path;
+
+use tokio::net::TcpListener;
+
+use crate::config::{Config, ConfigError};
+use crate::db::DbError;
+use crate::events::{EventHub, Shutdown};
+use crate::state::AppState;
+use crate::store::Store;
+use crate::token::{self, TokenError};
+
+/// The database file's name inside the data dir.
+pub const DATABASE_FILE: &str = "kanban.sqlite3";
+
+/// Why the daemon could not start or stopped with an error.
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+
+    #[error("cannot create the data folder {}: {source}", path.display())]
+    DataDir {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+
+    #[error("the data folder {} {problem}; fix it with `chmod 700 {}` (and `chown` to your user)", path.display(), path.display())]
+    UnsafeDataDir {
+        path: std::path::PathBuf,
+        problem: &'static str,
+    },
+
+    #[error(transparent)]
+    Token(#[from] TokenError),
+
+    #[error(transparent)]
+    Database(#[from] DbError),
+
+    #[error("cannot listen on {addr}: {source}")]
+    Bind {
+        addr: std::net::SocketAddr,
+        source: std::io::Error,
+    },
+
+    #[error("the server stopped: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Runs the daemon until Ctrl-C or SIGTERM.
+pub async fn serve(config: Config) -> Result<(), ServeError> {
+    config.require_loopback()?;
+
+    prepare_data_dir(&config.data_dir)?;
+    let token = token::resolve(&config.data_dir, config.token.as_deref())?;
+    let store = Store::open(&config.data_dir.join(DATABASE_FILE), EventHub::new())?;
+
+    let listener = TcpListener::bind(config.listen)
+        .await
+        .map_err(|source| ServeError::Bind {
+            addr: config.listen,
+            source,
+        })?;
+    tracing::info!("listening on http://{}", listener.local_addr()?);
+
+    let shutdown = Shutdown::new();
+    let state = AppState::new(store, token, config.listen, shutdown.clone());
+
+    axum::serve(listener, crate::app(state))
+        .with_graceful_shutdown(async move {
+            wait_for_signal().await;
+            tracing::info!("shutting down");
+
+            // Open event streams would otherwise keep the shutdown waiting.
+            shutdown.trigger();
+        })
+        .await?;
+
+    Ok(())
+}
+
+/// Prints the token for the `token` command, making it when there is none.
+pub fn print_token(config: &Config) -> Result<(), ServeError> {
+    prepare_data_dir(&config.data_dir)?;
+    println!("{}", token::resolve(&config.data_dir, config.token.as_deref())?);
+
+    Ok(())
+}
+
+/// Creates the data folder; on Unix a folder made here is private (0700), and one that was already there must be
+/// owned by this user and not writable by the group or others. Windows relies on the profile folder's access list.
+fn prepare_data_dir(path: &Path) -> Result<(), ServeError> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+
+    builder.create(path).map_err(|source| ServeError::DataDir {
+        path: path.to_owned(),
+        source,
+    })?;
+
+    #[cfg(unix)]
+    check_data_dir(path)?;
+
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_data_dir(path: &Path) -> Result<(), ServeError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let unsafe_dir = |problem| ServeError::UnsafeDataDir {
+        path: path.to_owned(),
+        problem,
+    };
+
+    let meta = std::fs::metadata(path).map_err(|source| ServeError::DataDir {
+        path: path.to_owned(),
+        source,
+    })?;
+
+    if meta.uid() != nix::unistd::getuid().as_raw() {
+        return Err(unsafe_dir("is not owned by the user running the daemon"));
+    }
+
+    if meta.mode() & 0o022 != 0 {
+        return Err(unsafe_dir("can be written to by other users"));
+    }
+
+    Ok(())
+}
+
+/// Completes on Ctrl-C, or on SIGTERM on Unix.
+async fn wait_for_signal() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            // Without a handler this signal never arrives; do not shut down because of it.
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        match signal(SignalKind::terminate()) {
+            Ok(mut stream) => {
+                stream.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+}

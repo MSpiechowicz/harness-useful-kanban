@@ -1,0 +1,133 @@
+//! The append-only activity log: writing a row, paging it, and replaying what a stream missed.
+
+use harness_useful_kanban_protocol::Station;
+use rusqlite::types::Type;
+use rusqlite::{Connection, Row, params};
+use serde_json::Value;
+
+use super::tickets::summary_from_row;
+use super::{ActivityQuery, REPLAY_CAP, Replay, StoreError};
+use crate::model::{Activity, ActivityEvent, ActivityPage, TicketSummary, rfc3339};
+
+/// The user is the only actor until agents run.
+const ACTOR: &str = "user";
+
+const ACTIVITY_COLUMNS: &str = "id, at, ticket_id, kind, actor, station, round, summary, data";
+
+/// A row to append.
+pub(super) struct NewActivity {
+    pub ticket_id: i64,
+    pub kind: &'static str,
+    pub station: Station,
+    pub round: i64,
+    pub summary: String,
+    pub data: Value,
+}
+
+/// Appends a row and returns it as it was stored.
+pub(super) fn insert(conn: &Connection, at: i64, row: &NewActivity) -> Result<Activity, StoreError> {
+    conn.execute(
+        "INSERT INTO activity (at, ticket_id, kind, actor, station, round, summary, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            at,
+            row.ticket_id,
+            row.kind,
+            ACTOR,
+            row.station.as_str(),
+            row.round,
+            row.summary,
+            row.data.to_string()
+        ],
+    )?;
+
+    Ok(Activity {
+        id: conn.last_insert_rowid(),
+        at: rfc3339(at),
+        ticket_id: Some(row.ticket_id),
+        kind: row.kind.to_owned(),
+        actor: ACTOR.to_owned(),
+        station: Some(row.station.as_str().to_owned()),
+        round: Some(row.round),
+        summary: row.summary.clone(),
+        data: row.data.clone(),
+    })
+}
+
+/// A page of rows newest first, from below `before`, for one ticket or all.
+pub(super) fn page(conn: &Connection, query: ActivityQuery) -> Result<ActivityPage, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {ACTIVITY_COLUMNS} FROM activity
+         WHERE (?1 IS NULL OR id < ?1) AND (?2 IS NULL OR ticket_id = ?2)
+         ORDER BY id DESC LIMIT ?3"
+    ))?;
+
+    // One row more than the page tells whether there is a next page.
+    let mut items: Vec<Activity> = statement
+        .query_map(params![query.before, query.ticket, (query.limit + 1) as i64], |row| {
+            activity_from_row(row, 0)
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let next_before = if items.len() > query.limit {
+        items.truncate(query.limit);
+        items.last().map(|last| last.id)
+    } else {
+        None
+    };
+
+    Ok(ActivityPage { items, next_before })
+}
+
+/// The rows after `after`, oldest first, each with its ticket as it is now.
+pub(super) fn replay(conn: &Connection, after: i64) -> Result<Replay, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT a.id, a.at, a.ticket_id, a.kind, a.actor, a.station, a.round, a.summary, a.data,
+                t.id, t.title, t.station, t.round, t.updated_at
+         FROM activity a LEFT JOIN tickets t ON t.id = a.ticket_id
+         WHERE a.id > ?1 ORDER BY a.id LIMIT ?2",
+    )?;
+
+    let events: Vec<ActivityEvent> = statement
+        .query_map(params![after, (REPLAY_CAP + 1) as i64], |row| {
+            Ok(ActivityEvent {
+                activity: activity_from_row(row, 0)?,
+                ticket: optional_summary(row, 9)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    if events.len() > REPLAY_CAP {
+        return Ok(Replay::TooMany);
+    }
+
+    Ok(Replay::Events(events))
+}
+
+/// Reads the [`ACTIVITY_COLUMNS`] that start at column `offset`.
+fn activity_from_row(row: &Row<'_>, offset: usize) -> rusqlite::Result<Activity> {
+    let data: String = row.get(offset + 8)?;
+
+    Ok(Activity {
+        id: row.get(offset)?,
+        at: rfc3339(row.get(offset + 1)?),
+        ticket_id: row.get(offset + 2)?,
+        kind: row.get(offset + 3)?,
+        actor: row.get(offset + 4)?,
+        station: row.get(offset + 5)?,
+        round: row.get(offset + 6)?,
+        summary: row.get(offset + 7)?,
+        data: serde_json::from_str(&data)
+            .map_err(|error| rusqlite::Error::FromSqlConversionFailure(offset + 8, Type::Text, Box::new(error)))?,
+    })
+}
+
+/// A ticket summary from a left join: none when the row has no ticket.
+fn optional_summary(row: &Row<'_>, offset: usize) -> rusqlite::Result<Option<TicketSummary>> {
+    let id: Option<i64> = row.get(offset)?;
+
+    match id {
+        Some(_) => summary_from_row(row, offset).map(Some),
+        None => Ok(None),
+    }
+}

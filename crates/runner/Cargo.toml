@@ -1,0 +1,19 @@
+[package]
+name = "harness_useful_runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The harness-useful-kanban runner: runs agent CLIs for the daemon."
+
+[[bin]]
+name = "harness-useful-runner"
+path = "src/main.rs"
+
+[dependencies]
+harness_useful_kanban_protocol = { path = "../protocol" }
+
+[lints]
+workspace = true

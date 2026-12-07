@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/MSpiechowicz/harness-useful-kanban"
+rust-version = "1.98"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+axum = "0.8.9"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+futures-util = "0.3.34"
+include_dir = "0.7.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.21"
+toml = { version = "1.1.8", default-features = false, features = ["parse", "serde", "std"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+getrandom = "0.4.4"
+sha2 = "0.11.0"
+nix = { version = "0.31.3", default-features = false, features = ["user"] }
+jiff = "1.1.0"
+dirs = "7.0.0"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+# Dev dependencies.
+tower = { version = "0.5.3", features = ["util"] }
+http-body-util = "0.1.5"
+tempfile = "3.27.0"
+
+[profile.release]
+opt-level = 3
+strip = true

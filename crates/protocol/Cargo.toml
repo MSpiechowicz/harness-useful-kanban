@@ -1,0 +1,18 @@
+[package]
+name = "harness_useful_kanban_protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The wire types the harness-useful-kanban daemon and its runner share."
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

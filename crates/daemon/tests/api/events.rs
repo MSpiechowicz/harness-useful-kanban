@@ -1,0 +1,271 @@
+//! The event stream: live events, replay from a cursor, resync, and the end of the stream on shutdown.
+
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tokio::time::timeout;
+
+use crate::support::{Daemon, authed, request, with_json, without_body};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+/// One server-sent event.
+#[derive(Debug)]
+struct Sent {
+    id: Option<String>,
+    event: String,
+    data: Value,
+}
+
+/// Reads a stream's body and cuts it into events, skipping keep-alive comments.
+struct Reader {
+    body: Body,
+    buffer: String,
+}
+
+impl Reader {
+    fn new(body: Body) -> Self {
+        Self {
+            body,
+            buffer: String::new(),
+        }
+    }
+
+    /// The next event, or `None` when the stream ended.
+    async fn next(&mut self) -> Option<Sent> {
+        loop {
+            if let Some(end) = self.buffer.find("\n\n") {
+                let block: String = self.buffer.drain(..end + 2).collect();
+
+                if let Some(sent) = parse(&block) {
+                    return Some(sent);
+                }
+
+                continue;
+            }
+
+            let frame = timeout(WAIT, self.body.frame()).await.expect("the stream went quiet")?;
+            let data = frame.unwrap().into_data().unwrap();
+            self.buffer.push_str(std::str::from_utf8(&data).unwrap());
+        }
+    }
+}
+
+fn parse(block: &str) -> Option<Sent> {
+    let mut id = None;
+    let mut event = None;
+    let mut data = None;
+
+    for line in block.lines() {
+        if let Some(value) = line.strip_prefix("id:") {
+            id = Some(value.trim().to_owned());
+        } else if let Some(value) = line.strip_prefix("event:") {
+            event = Some(value.trim().to_owned());
+        } else if let Some(value) = line.strip_prefix("data:") {
+            data = Some(serde_json::from_str(value.trim()).unwrap());
+        }
+    }
+
+    Some(Sent {
+        id,
+        event: event?,
+        data: data?,
+    })
+}
+
+async fn connect(daemon: &Daemon, uri: &str) -> Reader {
+    let response = daemon.send(without_body(authed("GET", uri))).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers()[CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+
+    Reader::new(response.into_body())
+}
+
+#[tokio::test]
+async fn a_new_row_is_streamed_with_its_ticket() {
+    let daemon = Daemon::new();
+    let mut stream = connect(&daemon, "/api/events").await;
+
+    daemon.create("Login form").await;
+    daemon
+        .send(with_json(
+            authed("POST", "/api/tickets/1/move"),
+            &json!({ "station": "dev" }),
+        ))
+        .await;
+
+    let created = stream.next().await.unwrap();
+    assert_eq!(created.event, "ticket.created");
+    assert_eq!(created.id.as_deref(), Some("1"));
+    assert_eq!(created.data["activity"]["id"], 1);
+    assert_eq!(created.data["activity"]["ticket_id"], 1);
+    assert_eq!(created.data["ticket"]["title"], "Login form");
+    assert_eq!(created.data["ticket"]["station"], "backlog");
+
+    let moved = stream.next().await.unwrap();
+    assert_eq!(moved.event, "ticket.moved");
+    assert_eq!(moved.id.as_deref(), Some("2"));
+    assert_eq!(
+        moved.data["activity"]["data"],
+        json!({ "from": "backlog", "to": "dev" })
+    );
+    assert_eq!(moved.data["ticket"]["station"], "dev");
+}
+
+#[tokio::test]
+async fn a_no_op_move_streams_nothing() {
+    let daemon = Daemon::new();
+    daemon.create("Stay").await;
+    let mut stream = connect(&daemon, "/api/events").await;
+
+    daemon
+        .send(with_json(
+            authed("POST", "/api/tickets/1/move"),
+            &json!({ "station": "backlog" }),
+        ))
+        .await;
+    daemon.create("Next").await;
+
+    // The first thing the stream carries is the next real change.
+    let next = stream.next().await.unwrap();
+    assert_eq!(next.id.as_deref(), Some("2"));
+}
+
+#[tokio::test]
+async fn missed_rows_are_replayed_then_the_stream_goes_live_without_repeats() {
+    let daemon = Daemon::new();
+    for title in ["One", "Two", "Three"] {
+        daemon.create(title).await;
+    }
+
+    let mut stream = connect(&daemon, "/api/events?after=1").await;
+    daemon.create("Four").await;
+
+    let ids: Vec<String> = [
+        stream.next().await.unwrap(),
+        stream.next().await.unwrap(),
+        stream.next().await.unwrap(),
+    ]
+    .into_iter()
+    .map(|sent| sent.id.unwrap())
+    .collect();
+
+    assert_eq!(ids, ["2", "3", "4"]);
+}
+
+#[tokio::test]
+async fn last_event_id_resumes_and_wins_over_the_query() {
+    let daemon = Daemon::new();
+    for title in ["One", "Two", "Three"] {
+        daemon.create(title).await;
+    }
+
+    let resumed = daemon
+        .send(without_body(
+            authed("GET", "/api/events?after=0").header("last-event-id", "2"),
+        ))
+        .await;
+    let mut stream = Reader::new(resumed.into_body());
+
+    assert_eq!(stream.next().await.unwrap().id.as_deref(), Some("3"));
+}
+
+#[tokio::test]
+async fn too_many_missed_rows_ask_for_a_resync() {
+    let daemon = Daemon::new();
+    for number in 0..501 {
+        daemon
+            .state
+            .store
+            .create_ticket(format!("Ticket {number}"), String::new())
+            .await
+            .unwrap();
+    }
+
+    let mut stream = connect(&daemon, "/api/events?after=0").await;
+    let first = stream.next().await.unwrap();
+
+    assert_eq!(first.event, "resync");
+    assert_eq!(first.id, None);
+    assert_eq!(first.data, json!({}));
+
+    // The stream stays open for live events afterwards.
+    daemon.create("After").await;
+    assert_eq!(stream.next().await.unwrap().id.as_deref(), Some("502"));
+}
+
+#[tokio::test]
+async fn exactly_500_missed_rows_are_replayed() {
+    let daemon = Daemon::new();
+    for number in 0..500 {
+        daemon
+            .state
+            .store
+            .create_ticket(format!("Ticket {number}"), String::new())
+            .await
+            .unwrap();
+    }
+
+    let mut stream = connect(&daemon, "/api/events?after=0").await;
+
+    assert_eq!(stream.next().await.unwrap().id.as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn a_client_that_falls_behind_is_told_to_resync() {
+    let daemon = Daemon::new();
+    let mut stream = connect(&daemon, "/api/events").await;
+
+    // More than the hub buffers while the client reads nothing.
+    for number in 0..300 {
+        daemon
+            .state
+            .store
+            .create_ticket(format!("Ticket {number}"), String::new())
+            .await
+            .unwrap();
+    }
+
+    let first = stream.next().await.unwrap();
+
+    assert_eq!(first.event, "resync");
+    assert_eq!(first.id, None);
+}
+
+#[tokio::test]
+async fn a_bad_resume_point_is_refused() {
+    let daemon = Daemon::new();
+
+    let query = daemon.send(without_body(authed("GET", "/api/events?after=soon"))).await;
+    assert_eq!(query.status(), StatusCode::BAD_REQUEST);
+
+    let header = daemon
+        .send(without_body(
+            authed("GET", "/api/events").header("last-event-id", "abc"),
+        ))
+        .await;
+    assert_eq!(header.status(), StatusCode::BAD_REQUEST);
+
+    let unsigned = daemon.send(without_body(request("GET", "/api/events"))).await;
+    assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn open_streams_end_when_the_daemon_shuts_down() {
+    let daemon = Daemon::new();
+    let mut stream = connect(&daemon, "/api/events").await;
+
+    daemon.state.shutdown.trigger();
+
+    assert!(stream.next().await.is_none());
+}

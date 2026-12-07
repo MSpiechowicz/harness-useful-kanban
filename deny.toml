@@ -1,0 +1,31 @@
+# cargo-deny policy: `cargo deny check advisories bans licenses sources`.
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Unicode-3.0",
+  # foldhash (hashbrown).
+  "Zlib",
+  # Used by a transitive dependency (cargo deny reports it unmatched when unused).
+  "BSD-3-Clause",
+  # option-ext (dirs): weak copyleft, used unmodified as a dependency.
+  "MPL-2.0",
+  # This crate.
+  "GPL-3.0-or-later",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

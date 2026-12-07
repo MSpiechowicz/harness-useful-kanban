@@ -1,0 +1,189 @@
+@import "tailwindcss";
+@import "./lib/design/tokens.css";
+
+/* Map tokens into Tailwind utilities (bg-surface-2, text-fg-2, h-control ...). */
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-scrim: var(--scrim);
+
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-hover: var(--hover-wash);
+  --color-press: var(--press-wash);
+
+  --color-fg: var(--text);
+  --color-fg-2: var(--text-2);
+  --color-fg-3: var(--text-3);
+  --color-on-accent: var(--on-accent);
+
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-accent-wash: var(--accent-wash);
+  --color-accent-fill: var(--accent-fill);
+  --color-focus: var(--focus);
+
+  --color-danger: var(--danger);
+  --color-danger-wash: var(--danger-wash);
+
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-code);
+
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+
+  --spacing-control: var(--control-h);
+  --spacing-top-bar: var(--top-bar-h);
+  --spacing-gutter: var(--gutter);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+
+  --shadow-raised: var(--elev-1);
+  --shadow-pop: var(--elev-3);
+}
+
+@layer base {
+  /*
+   * Until the theme is applied (main.ts sets data-theme before mounting) nothing is drawn and the canvas
+   * follows the OS, so a light-theme user never sees a dark frame with content in it.
+   */
+  :root:not([data-theme]) {
+    color-scheme: light dark;
+  }
+
+  html:not([data-theme]) {
+    background: Canvas;
+  }
+
+  html:not([data-theme]) body {
+    visibility: hidden;
+  }
+
+  html,
+  body {
+    height: 100%;
+    margin: 0;
+    background: var(--canvas);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #app {
+    height: 100%;
+  }
+
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.02em;
+    font-weight: 600;
+  }
+
+  textarea {
+    resize: none;
+  }
+
+  /* One focus ring for everything reached by keyboard. */
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  button:not(:disabled),
+  select {
+    cursor: pointer;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
+/* The shared look of repeated elements: every button, icon button, field and card uses these. */
+@layer components {
+  .btn {
+    @apply inline-flex h-control items-center justify-center gap-2 rounded-sm border border-line-strong bg-surface-2 px-4 text-sm font-medium text-fg;
+    transition: background-color var(--dur-fast) var(--ease-out);
+  }
+
+  .btn:hover:not(:disabled) {
+    @apply bg-surface-3;
+  }
+
+  .btn:disabled {
+    @apply opacity-50;
+  }
+
+  .btn-primary {
+    @apply border-transparent bg-accent-fill text-on-accent;
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    @apply bg-accent-fill;
+    filter: brightness(1.1);
+  }
+
+  .btn-ghost {
+    @apply border-transparent bg-transparent text-fg-2;
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    @apply bg-hover text-fg;
+  }
+
+  .btn-icon {
+    @apply w-control px-0;
+  }
+
+  .field {
+    @apply h-control w-full rounded-sm border border-line-strong bg-surface-1 px-3 text-sm text-fg;
+  }
+
+  textarea.field {
+    @apply h-auto py-2;
+  }
+
+  .field::placeholder {
+    @apply text-fg-3;
+  }
+
+  .field[aria-invalid="true"] {
+    @apply border-danger;
+  }
+
+  .label {
+    @apply mb-1 block text-xs font-medium text-fg-2;
+  }
+
+  .card {
+    @apply block rounded-md border border-line bg-surface-2 p-3 shadow-raised;
+    transition: background-color var(--dur-fast) var(--ease-out);
+  }
+
+  a.card:hover {
+    @apply bg-surface-3;
+  }
+
+  .notice-error {
+    @apply rounded-sm bg-danger-wash px-3 py-2 text-sm text-danger;
+  }
+}
+
+@layer components {
+  /* A labelled choice in a group of radio buttons (Settings). */
+  .choice {
+    @apply flex items-start gap-3 rounded-md border border-line bg-surface-1 p-3 has-checked:border-accent has-checked:bg-accent-wash;
+  }
+}

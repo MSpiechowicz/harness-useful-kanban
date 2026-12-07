@@ -1,0 +1,133 @@
+import type {
+  ActivityPage,
+  ApiErrorBody,
+  BoardSnapshot,
+  Preferences,
+  StationId,
+  Ticket,
+} from './types';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+export class UnauthorizedError extends ApiError {
+  constructor(message: string) {
+    super(401, 'unauthorized', message);
+    this.name = 'UnauthorizedError';
+  }
+}
+
+interface RequestOptions {
+  body?: unknown;
+  /** Whether the outcome says anything about being signed in (false for the sign-out call). */
+  trackAuth?: boolean;
+}
+
+/**
+ * Thin fetch wrapper for `/api`. The session cookie is HttpOnly, so "signed in" is only learned from the
+ * answers: a 401 means signed out, any other success means signed in. `onAuthChange` reports both.
+ */
+export class ApiClient {
+  onAuthChange: (signedIn: boolean) => void = () => {};
+
+  board(): Promise<BoardSnapshot> {
+    return this.request('GET', '/api/board');
+  }
+
+  ticket(id: number): Promise<Ticket> {
+    return this.request('GET', `/api/tickets/${id}`);
+  }
+
+  createTicket(title: string, description?: string): Promise<Ticket> {
+    return this.request('POST', '/api/tickets', { body: { title, ...(description ? { description } : {}) } });
+  }
+
+  moveTicket(id: number, station: StationId): Promise<Ticket> {
+    return this.request('POST', `/api/tickets/${id}/move`, { body: { station } });
+  }
+
+  ticketActivity(id: number, before?: number): Promise<ActivityPage> {
+    const query = before === undefined ? '' : `?before=${before}`;
+
+    return this.request('GET', `/api/tickets/${id}/activity${query}`);
+  }
+
+  preferences(): Promise<Preferences> {
+    return this.request('GET', '/api/preferences');
+  }
+
+  setPreferences(preferences: Preferences): Promise<Preferences> {
+    return this.request('PUT', '/api/preferences', { body: preferences });
+  }
+
+  async createSession(token: string): Promise<void> {
+    await this.request('POST', '/api/session', { body: { token } });
+  }
+
+  async deleteSession(): Promise<void> {
+    await this.request('DELETE', '/api/session', { trackAuth: false });
+  }
+
+  private async request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+    const { body, trackAuth = true } = options;
+    const headers: Record<string, string> = {};
+
+    if (method !== 'GET') {
+      headers['X-Harness-Kanban'] = '1';
+    }
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+
+    const response = await fetch(path, {
+      method,
+      headers,
+      credentials: 'same-origin',
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+
+    if (response.status === 401) {
+      if (trackAuth) {
+        this.onAuthChange(false);
+      }
+
+      throw new UnauthorizedError((await readError(response)).message);
+    }
+
+    if (!response.ok) {
+      const error = await readError(response);
+
+      throw new ApiError(response.status, error.error, error.message);
+    }
+
+    if (trackAuth) {
+      this.onAuthChange(true);
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    return (await response.json()) as T;
+  }
+}
+
+async function readError(response: Response): Promise<ApiErrorBody> {
+  try {
+    const body = (await response.json()) as Partial<ApiErrorBody>;
+
+    return { error: body.error ?? 'internal', message: body.message ?? response.statusText };
+  } catch {
+    return { error: 'internal', message: response.statusText };
+  }
+}
+
+export const api = new ApiClient();

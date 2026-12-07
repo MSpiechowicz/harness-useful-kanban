@@ -1,0 +1,42 @@
+//! The JSON API under `/api`. Every route needs the token (see [`crate::auth`]) except `POST /api/session`.
+
+mod activity;
+mod error;
+mod extract;
+mod preferences;
+mod session;
+mod sse;
+mod tickets;
+mod version;
+
+use axum::Router;
+use axum::routing::{get, post};
+
+use crate::state::AppState;
+
+pub use error::ApiError;
+
+/// Largest page of the activity log.
+const MAX_PAGE: usize = 200;
+
+/// Page size when the call names none.
+const DEFAULT_PAGE: usize = 50;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/session", post(session::sign_in).delete(session::sign_out))
+        .route("/version", get(version::show))
+        .route("/board", get(tickets::board))
+        .route("/tickets", get(tickets::list).post(tickets::create))
+        .route("/tickets/{id}", get(tickets::show))
+        .route("/tickets/{id}/move", post(tickets::move_to))
+        .route("/tickets/{id}/activity", get(activity::for_ticket))
+        .route("/activity", get(activity::list))
+        .route("/preferences", get(preferences::show).put(preferences::update))
+        .route("/events", get(sse::stream))
+}
+
+/// A ticket id from the path; text that is no id names no ticket.
+fn parse_id(text: &str) -> Result<i64, ApiError> {
+    text.parse().map_err(|_| ApiError::NotFound)
+}
