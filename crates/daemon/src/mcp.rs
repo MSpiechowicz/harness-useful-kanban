@@ -5,7 +5,9 @@
 //! the REST route returns as one text block. Bad input and a missing ticket come back as a tool result with
 //! `isError`; a store failure is a JSON-RPC internal error whose cause is only logged.
 
-use harness_useful_kanban_protocol::Station;
+use std::sync::Arc;
+
+use harness_useful_kanban_protocol::{JobEvent, Station};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ErrorData, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
@@ -13,10 +15,12 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::VERSION;
-use crate::model::ActivityPage;
-use crate::store::{ActivityQuery, Actor, Store, StoreError};
+use crate::model::{ActivityPage, Job, JobEventRow, JobState};
+use crate::project::Project;
+use crate::store::{ActivityQuery, Actor, JobOutcome, Store, StoreError};
 use crate::validate;
 
 /// Where the MCP server is mounted.
@@ -34,7 +38,11 @@ pub fn is_mcp_path(path: &str) -> bool {
 ///
 /// rmcp checks the `Host` and `Origin` headers itself, but only against its own allowlists. Both are switched off
 /// here: [`crate::auth::guard`] has already refused a foreign `Host` or `Origin` by the daemon's own rules.
-pub fn service(store: Store, max_body: usize) -> StreamableHttpService<Kanban, NeverSessionManager> {
+pub fn service(
+    store: Store,
+    project: Arc<Project>,
+    max_body: usize,
+) -> StreamableHttpService<Kanban, NeverSessionManager> {
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
@@ -43,16 +51,23 @@ pub fn service(store: Store, max_body: usize) -> StreamableHttpService<Kanban, N
         .disable_allowed_origins();
 
     StreamableHttpService::new(
-        move || Ok(Kanban { store: store.clone() }),
+        move || {
+            Ok(Kanban {
+                store: store.clone(),
+                project: project.clone(),
+            })
+        },
         NeverSessionManager::default().into(),
         config,
     )
 }
 
-/// The tools, over the same store the REST API uses.
+/// The tools, over the same store the REST API uses. `project` is where a `task_done` without a `head` reads the
+/// branch's commit from.
 #[derive(Debug, Clone)]
 pub struct Kanban {
     store: Store,
+    project: Arc<Project>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -105,6 +120,38 @@ struct TaskAnswer {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct TaskRef {
+    /// The job's id.
+    job: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TaskUpdate {
+    /// The job's id.
+    job: i64,
+    /// The progress text, at most 20000 characters.
+    text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TaskAsk {
+    /// The job's id.
+    job: i64,
+    /// The question, at most 20000 characters.
+    question: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TaskDone {
+    /// The job's id.
+    job: i64,
+    /// The closing summary, at most 20000 characters.
+    summary: String,
+    /// The commit the job's branch points at. Left out to read it from the project repository.
+    head: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ActivityFilter {
     /// Only the activity of this ticket.
     ticket: Option<i64>,
@@ -113,6 +160,13 @@ struct ActivityFilter {
     /// How many rows to return, newest first. 50 when left out.
     #[schemars(range(min = 1, max = 200))]
     limit: Option<i64>,
+}
+
+/// True for a commit id a `task_done` accepts: 1 to 128 characters, no whitespace or control characters.
+fn is_commit_id(head: &str) -> bool {
+    let length = head.chars().count();
+
+    (1..=128).contains(&length) && !head.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// The ids a ticket can move to, as the schema of `station`.
@@ -154,6 +208,14 @@ impl From<String> for Failure {
 fn ticket_failure(error: StoreError, id: i64) -> Failure {
     match error {
         StoreError::NotFound => Failure::Rejected(format!("ticket {id} was not found")),
+        other => Failure::from(other),
+    }
+}
+
+/// As [`ticket_failure`] for a job.
+fn job_failure(error: StoreError, id: i64) -> Failure {
+    match error {
+        StoreError::NotFound => Failure::Rejected(format!("job {id} was not found")),
         other => Failure::from(other),
     }
 }
@@ -224,6 +286,43 @@ impl Kanban {
     )]
     async fn task_answer(&self, Parameters(args): Parameters<TaskAnswer>) -> Result<CallToolResult, ErrorData> {
         reply(self.answer(args).await)
+    }
+
+    #[tool(
+        description = "Read a job and its ticket — the handoff packet: title, description, spec, acceptance criteria, branch and head, round, state.",
+        annotations(read_only_hint = true)
+    )]
+    async fn task_get(&self, Parameters(args): Parameters<TaskRef>) -> Result<CallToolResult, ErrorData> {
+        reply(self.task(args).await)
+    }
+
+    #[tool(
+        description = "Report progress on a running job: a progress event in the job's log, which the board shows live."
+    )]
+    async fn task_update(&self, Parameters(args): Parameters<TaskUpdate>) -> Result<CallToolResult, ErrorData> {
+        reply(self.update(args.job, JobEvent::Progress { text: args.text }).await)
+    }
+
+    #[tool(
+        description = "Ask a question on a running job, then end the turn: the question lands in the job's log, and the PM answers it with `task_answer`."
+    )]
+    async fn task_ask(&self, Parameters(args): Parameters<TaskAsk>) -> Result<CallToolResult, ErrorData> {
+        reply(
+            self.update(
+                args.job,
+                JobEvent::Ask {
+                    question: args.question,
+                },
+            )
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Finish a running job as done with a closing summary. `head` is the commit the job's branch points at; left out, it is read from the project repository."
+    )]
+    async fn task_done(&self, Parameters(args): Parameters<TaskDone>) -> Result<CallToolResult, ErrorData> {
+        reply(self.done(args).await)
     }
 
     #[tool(
@@ -301,6 +400,102 @@ impl Kanban {
             .answer_question(Actor::Mcp, args.ticket, args.answer, args.question)
             .await
             .map_err(|error| ticket_failure(error, args.ticket))
+    }
+
+    /// A job and its ticket: the handoff packet.
+    async fn task(&self, args: TaskRef) -> Result<Value, Failure> {
+        let job = self
+            .store
+            .job(args.job)
+            .await
+            .map_err(|error| job_failure(error, args.job))?;
+        let ticket = self
+            .store
+            .ticket(job.ticket_id)
+            .await
+            .map_err(|error| ticket_failure(error, job.ticket_id))?;
+
+        Ok(json!({ "job": job, "ticket": ticket }))
+    }
+
+    /// Appends `event` to a running job's log; the job must exist and be running.
+    async fn update(&self, job_id: i64, event: JobEvent) -> Result<JobEventRow, Failure> {
+        let text = match &event {
+            JobEvent::Progress { text } | JobEvent::Ask { question: text } => text,
+            _ => unreachable!("task_update and task_ask only send progress or ask"),
+        };
+
+        validate::ticket_text("text", text)?;
+
+        let job = self
+            .store
+            .job(job_id)
+            .await
+            .map_err(|error| job_failure(error, job_id))?;
+
+        if job.state != JobState::Running {
+            return Err(Failure::Rejected(format!(
+                "{} is {}, not running",
+                job.key,
+                job.state.as_str()
+            )));
+        }
+
+        self.store
+            .append_job_event(job_id, event)
+            .await
+            .map_err(Failure::from)?
+            .ok_or_else(|| Failure::Rejected(format!("{}'s log is full", job.key)))
+    }
+
+    /// Finishes a running job as done, with the head given or read from the project repository's branch.
+    async fn done(&self, args: TaskDone) -> Result<Job, Failure> {
+        validate::ticket_text("summary", &args.summary)?;
+
+        let job = self
+            .store
+            .job(args.job)
+            .await
+            .map_err(|error| job_failure(error, args.job))?;
+
+        if job.state != JobState::Running {
+            return Err(Failure::Rejected(format!(
+                "{} is {}, not running",
+                job.key,
+                job.state.as_str()
+            )));
+        }
+
+        let head = match args.head {
+            Some(head) if is_commit_id(&head) => head,
+            Some(_) => {
+                return Err(Failure::Rejected(
+                    "the head must be a commit id, 1 to 128 characters".to_owned(),
+                ));
+            }
+            None => {
+                let branch = job
+                    .branch
+                    .clone()
+                    .ok_or_else(|| Failure::Rejected(format!("{} has no branch to read the head from", job.key)))?;
+
+                crate::forge::branch_head(&self.project, &branch)
+                    .await
+                    .map_err(Failure::Rejected)?
+            }
+        };
+
+        self.store
+            .finish_job_as(
+                Actor::Mcp,
+                args.job,
+                JobOutcome::Done {
+                    summary: args.summary,
+                    head,
+                },
+            )
+            .await
+            .map_err(|error| job_failure(error, args.job))
     }
 
     async fn activity(&self, args: ActivityFilter) -> Result<ActivityPage, Failure> {

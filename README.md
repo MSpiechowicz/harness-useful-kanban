@@ -112,8 +112,11 @@ The daemon serves MCP (Streamable HTTP, JSON responses, no sessions) at `http://
 token as the API, as a bearer header; a session cookie is refused. The tools are `board_list`, `ticket_get`,
 `ticket_create`, `ticket_move`, `activity_list` and `job_dispatch`, plus the PM's `ticket_spec` (write the spec and
 acceptance criteria, stored on the ticket), `ticket_route` (move the ticket to its next station) and `task_answer`
-(answer a worker's question into the ticket's decisions log). A ticket made or moved this way, or a job queued
-this way, shows on the board at once and is logged with the actor `mcp`.
+(answer a worker's question into the ticket's decisions log), and the worker's `task_get` (a job and its ticket —
+the handoff packet), `task_update` (progress into the job's log), `task_ask` (ask, then end the turn) and `task_done`
+(finish the job; the head commit is read from the project repository when not given). A ticket made or moved this
+way, or a job queued or finished this way, shows on the board at once and is logged with the actor `mcp`. Per-job
+scoped tokens come later: today one token gives every MCP caller full board rights.
 
 With Claude Code:
 

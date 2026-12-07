@@ -30,6 +30,42 @@ const MERGE_TIMEOUT: Duration = Duration::from_secs(300);
 const FALLBACK_NAME: &str = "harness-useful-kanban";
 const FALLBACK_EMAIL: &str = "kanban@localhost";
 
+/// The commit `branch` points at in `project`'s repository: the head a `task_done` without an explicit `head`
+/// records. An error when there is no repository or no such branch.
+pub async fn branch_head(project: &Project, branch: &str) -> Result<String, String> {
+    check_name("branch", branch)?;
+
+    let Some(repo) = project.repo.as_deref() else {
+        return Err("no [project] repo is configured".to_owned());
+    };
+
+    if !repo.is_absolute() || !repo.is_dir() {
+        return Err(format!(
+            "the repository {} is not a folder on this machine",
+            repo.display()
+        ));
+    }
+
+    let work = tempfile::tempdir().map_err(|error| format!("cannot make a temporary folder: {error}"))?;
+    let hooks_dir = work.path().join(".no-hooks");
+    tokio::fs::create_dir(&hooks_dir)
+        .await
+        .map_err(|error| format!("cannot make {}: {error}", hooks_dir.display()))?;
+
+    let git = Git {
+        repo: repo.to_owned(),
+        hooks_dir,
+    };
+
+    git.run(
+        None,
+        GIT_TIMEOUT,
+        &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+    )
+    .await?
+    .ok_or_else(|| format!("branch {branch} does not exist in {}", repo.display()))
+}
+
 /// The result of a merge that was pushed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merged {

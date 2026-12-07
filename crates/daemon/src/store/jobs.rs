@@ -348,8 +348,15 @@ pub(super) fn claim_next(
     }))
 }
 
-/// Ends a running job as done or failed, logged as the runner's doing.
-pub(super) fn finish(conn: &mut Connection, id: i64, outcome: JobOutcome, now: i64) -> Result<Changed, StoreError> {
+/// Ends a running job as done or failed, logged as `actor`'s doing (the runner reports through the socket, an agent
+/// through MCP's `task_done`).
+pub(super) fn finish_as(
+    conn: &mut Connection,
+    actor: Actor,
+    id: i64,
+    outcome: JobOutcome,
+    now: i64,
+) -> Result<Changed, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     let running = get(&tx, id)?;
@@ -362,7 +369,7 @@ pub(super) fn finish(conn: &mut Connection, id: i64, outcome: JobOutcome, now: i
         )));
     }
 
-    let finished = settle(&tx, Actor::Runner, &running, outcome, now)?;
+    let finished = settle(&tx, actor, &running, outcome, now)?;
 
     tx.commit()?;
 

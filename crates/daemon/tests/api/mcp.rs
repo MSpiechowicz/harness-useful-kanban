@@ -288,7 +288,7 @@ async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has(
 }
 
 #[tokio::test]
-async fn the_server_offers_exactly_the_nine_board_tools() {
+async fn the_server_offers_exactly_the_thirteen_board_tools() {
     let daemon = Daemon::new();
 
     let reply = send(&daemon, "tools/list", json!({})).await;
@@ -303,6 +303,10 @@ async fn the_server_offers_exactly_the_nine_board_tools() {
             "board_list",
             "job_dispatch",
             "task_answer",
+            "task_ask",
+            "task_done",
+            "task_get",
+            "task_update",
             "ticket_create",
             "ticket_get",
             "ticket_move",
@@ -319,6 +323,7 @@ async fn the_server_offers_exactly_the_nine_board_tools() {
     assert_eq!(by_name("board_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("ticket_get")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("activity_list")["annotations"]["readOnlyHint"], true);
+    assert_eq!(by_name("task_get")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("ticket_move")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_route")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_spec")["annotations"]["idempotentHint"], true);
@@ -807,5 +812,189 @@ async fn task_answer_without_a_question_anywhere_is_refused() {
     assert_refused(
         &call(&daemon, "task_answer", json!({ "ticket": 42, "answer": "x" })).await,
         "ticket 42 was not found",
+    );
+}
+
+/// A daemon with a ticket in `dev` whose job is claimed (running) on the branch `kanban/1`; returns (daemon, job id).
+async fn daemon_with_running_job() -> (Daemon, i64) {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    let job = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
+    let id = job["id"].as_i64().unwrap();
+
+    let claimed = daemon
+        .state
+        .store
+        .claim_next(
+            &harness_useful_kanban::squad::Harness::ALL,
+            &[harness_useful_kanban_protocol::RuntimeKind::Process],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, id);
+
+    (daemon, id)
+}
+
+async fn job_events(daemon: &Daemon, job: i64) -> Vec<Value> {
+    let response = daemon
+        .send(without_body(authed("GET", &format!("/api/jobs/{job}/events"))))
+        .await;
+
+    json_body(response).await["items"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn task_get_returns_the_job_and_its_ticket_as_the_handoff_packet() {
+    let (daemon, job) = daemon_with_running_job().await;
+    call(&daemon, "ticket_spec", json!({ "id": 1, "spec": "Login." })).await;
+
+    let packet = parsed(&call(&daemon, "task_get", json!({ "job": job })).await);
+    assert_eq!(packet["job"]["id"], job);
+    assert_eq!(packet["job"]["branch"], "kanban/1");
+    assert_eq!(packet["job"]["state"], "running");
+    assert_eq!(packet["ticket"]["title"], "Ticket");
+    assert_eq!(packet["ticket"]["spec"], "Login.");
+
+    assert_refused(
+        &call(&daemon, "task_get", json!({ "job": 42 })).await,
+        "job 42 was not found",
+    );
+}
+
+#[tokio::test]
+async fn task_update_and_task_ask_land_in_the_running_jobs_log() {
+    let (daemon, job) = daemon_with_running_job().await;
+
+    let row = parsed(&call(&daemon, "task_update", json!({ "job": job, "text": "halfway" })).await);
+    assert_eq!(row["kind"], "progress");
+    assert_eq!(row["data"]["text"], "halfway");
+
+    let asked = parsed(&call(&daemon, "task_ask", json!({ "job": job, "question": "Which DB?" })).await);
+    assert_eq!(asked["kind"], "ask");
+
+    let events = job_events(&daemon, job).await;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["kind"], "progress");
+    assert_eq!(events[1]["kind"], "ask");
+    assert_eq!(events[1]["data"]["question"], "Which DB?");
+
+    // The PM can answer the newest ask without naming it.
+    call(&daemon, "task_answer", json!({ "ticket": 1, "answer": "Postgres." })).await;
+    let rows = activity_rows(&daemon).await;
+    let answered = rows.iter().find(|row| row["kind"] == "task.answered").unwrap();
+    assert_eq!(answered["data"]["question"], "Which DB?");
+}
+
+#[tokio::test]
+async fn task_update_and_task_ask_refuse_a_job_that_is_not_running() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    let job = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
+
+    // Still queued: nothing is running yet.
+    let result = call(&daemon, "task_update", json!({ "job": job["id"], "text": "x" })).await;
+    assert_eq!(result["isError"], true);
+    assert!(text(&result).contains("not running"), "{}", text(&result));
+
+    let asked = call(&daemon, "task_ask", json!({ "job": job["id"], "question": "q" })).await;
+    assert_eq!(asked["isError"], true);
+
+    assert_refused(
+        &call(&daemon, "task_update", json!({ "job": 42, "text": "x" })).await,
+        "job 42 was not found",
+    );
+}
+
+#[tokio::test]
+async fn task_done_finishes_the_job_as_mcp_with_the_given_head() {
+    let (daemon, job) = daemon_with_running_job().await;
+
+    let done = parsed(
+        &call(
+            &daemon,
+            "task_done",
+            json!({ "job": job, "summary": "All done.", "head": "0123456789abcdef0123456789abcdef01234567" }),
+        )
+        .await,
+    );
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["result"], "All done.");
+    assert_eq!(done["head"], "0123456789abcdef0123456789abcdef01234567");
+
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "job.done");
+    assert_eq!(rows[0]["actor"], "mcp");
+
+    // A second task_done is refused: the job is not running any more.
+    let again = call(
+        &daemon,
+        "task_done",
+        json!({ "job": job, "summary": "x", "head": "abc" }),
+    )
+    .await;
+    assert_eq!(again["isError"], true);
+    assert!(text(&again).contains("not running"), "{}", text(&again));
+}
+
+#[tokio::test]
+async fn task_done_without_a_head_reads_the_branch_in_the_project_repository() {
+    use std::process::Command as StdCommand;
+
+    use harness_useful_kanban::project::Project;
+    use harness_useful_kanban::squad::Squad;
+    use tempfile::TempDir;
+
+    let repo = TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let output = StdCommand::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "first"]);
+    git(&["checkout", "--quiet", "-b", "kanban/1"]);
+    std::fs::write(repo.path().join("b.txt"), "b\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "the work"]);
+    let tip = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "--quiet", "main"]);
+
+    let daemon = Daemon::configured(Squad::default(), |state| {
+        state.with_project(Project {
+            repo: Some(repo.path().to_owned()),
+            base_ref: "main".to_owned(),
+            ..Project::default()
+        })
+    });
+    daemon.create("Ticket").await;
+    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
+    daemon
+        .state
+        .store
+        .claim_next(
+            &harness_useful_kanban::squad::Harness::ALL,
+            &[harness_useful_kanban_protocol::RuntimeKind::Process],
+        )
+        .await
+        .unwrap();
+
+    let done = parsed(&call(&daemon, "task_done", json!({ "job": 1, "summary": "Done." })).await);
+    assert_eq!(done["state"], "done");
+    assert_eq!(
+        done["head"], tip,
+        "the head is the branch tip in the project repository"
     );
 }

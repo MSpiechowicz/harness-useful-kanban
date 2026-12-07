@@ -25,7 +25,11 @@ Milestones follow [design.md](design.md) section 15.
       `ticket_spec` writes the ticket's `spec`/`acceptance` (migration 006) and logs `ticket.spec` with the fields that
       changed; `ticket_route` moves the ticket as actor `mcp`; `task_answer` logs `task.answered` with the question
       (given, or the newest `ask` event of the ticket's jobs) and the answer.
-- [ ] MCP tools for workers: `task_get`, `task_update`, `task_done`, `task_ask` (MCP, design 13)
+- [x] MCP tools for workers: `task_get`, `task_update`, `task_done`, `task_ask` (MCP, design 13). Delivered
+      2026-12-07: `task_get` returns the job and its ticket (the handoff packet); `task_update`/`task_ask` append
+      progress/ask events to a running job's log (refused when the job is not running); `task_done` finishes a running
+      job as done, logged as actor `mcp`, with `head` given or read from the project repository's branch
+      (`forge::branch_head`). Scoping the calls to the caller's own job waits for per-job tokens.
 - [ ] MCP tools for secrets: `secret_list`, `secret_request` (MCP, design 13)
 - [ ] `ticket_list` with filters over MCP (MCP)
 - [ ] Validate PM-driven moves against the section-5 flow; manual moves to any station bypass it today (WS risks)

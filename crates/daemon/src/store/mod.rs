@@ -310,8 +310,14 @@ impl Store {
     /// Ends a running job, logged as the runner's doing, and frees its seat. Any other job is a
     /// [`StoreError::Conflict`].
     pub async fn finish_job(&self, id: i64, outcome: JobOutcome) -> Result<Job, StoreError> {
+        self.finish_job_as(Actor::Runner, id, outcome).await
+    }
+
+    /// As [`Self::finish_job`], logged as `actor`'s doing (the runner reports through the socket, an agent through
+    /// MCP's `task_done`).
+    pub async fn finish_job_as(&self, actor: Actor, id: i64, outcome: JobOutcome) -> Result<Job, StoreError> {
         self.run(move |conn, hub| {
-            let finished = jobs::finish(conn, id, outcome, now_millis())?;
+            let finished = jobs::finish_as(conn, actor, id, outcome, now_millis())?;
 
             publish(hub, finished.event);
 

@@ -46,7 +46,10 @@ const MAX_BODY: usize = 64 * 1024;
 pub fn app(state: AppState) -> Router {
     Router::new()
         .nest("/api", api::routes())
-        .route_service(mcp::PATH, mcp::service(state.store.clone(), MAX_BODY))
+        .route_service(
+            mcp::PATH,
+            mcp::service(state.store.clone(), state.project.clone(), MAX_BODY),
+        )
         .route(runner::PATH, get(runner::upgrade))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(MAX_BODY))
