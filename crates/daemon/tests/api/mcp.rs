@@ -288,7 +288,7 @@ async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has(
 }
 
 #[tokio::test]
-async fn the_server_offers_exactly_the_six_board_tools() {
+async fn the_server_offers_exactly_the_nine_board_tools() {
     let daemon = Daemon::new();
 
     let reply = send(&daemon, "tools/list", json!({})).await;
@@ -302,9 +302,12 @@ async fn the_server_offers_exactly_the_six_board_tools() {
             "activity_list",
             "board_list",
             "job_dispatch",
+            "task_answer",
             "ticket_create",
             "ticket_get",
-            "ticket_move"
+            "ticket_move",
+            "ticket_route",
+            "ticket_spec"
         ]
     );
 
@@ -317,13 +320,17 @@ async fn the_server_offers_exactly_the_six_board_tools() {
     assert_eq!(by_name("ticket_get")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("activity_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("ticket_move")["annotations"]["idempotentHint"], true);
+    assert_eq!(by_name("ticket_route")["annotations"]["idempotentHint"], true);
+    assert_eq!(by_name("ticket_spec")["annotations"]["idempotentHint"], true);
 
-    let stations = by_name("ticket_move")["inputSchema"]["properties"]["station"]["enum"]
-        .as_array()
-        .unwrap();
-    assert_eq!(stations.len(), 9);
-    assert_eq!(stations[0], "backlog");
-    assert_eq!(stations[8], "done");
+    for tool in ["ticket_move", "ticket_route"] {
+        let stations = by_name(tool)["inputSchema"]["properties"]["station"]["enum"]
+            .as_array()
+            .unwrap();
+        assert_eq!(stations.len(), 9, "{tool}");
+        assert_eq!(stations[0], "backlog");
+        assert_eq!(stations[8], "done");
+    }
 }
 
 #[tokio::test]
@@ -642,4 +649,163 @@ async fn a_change_over_mcp_reaches_the_live_board() {
     assert_eq!(moved.activity.kind, "ticket.moved");
     assert_eq!(moved.activity.actor, "mcp");
     assert_eq!(moved.ticket.as_ref().unwrap().station.as_str(), "dev");
+}
+
+#[tokio::test]
+async fn ticket_spec_writes_the_spec_and_acceptance_and_logs_them() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+
+    let ticket = parsed(
+        &call(
+            &daemon,
+            "ticket_spec",
+            json!({ "id": 1, "spec": "Login with email.", "acceptance": "Works with SSO." }),
+        )
+        .await,
+    );
+    assert_eq!(ticket["spec"], "Login with email.");
+    assert_eq!(ticket["acceptance"], "Works with SSO.");
+
+    // ticket_get and the REST API show them.
+    let fetched = parsed(&call(&daemon, "ticket_get", json!({ "id": 1 })).await);
+    assert_eq!(fetched["spec"], "Login with email.");
+    let rest = json_body(daemon.send(without_body(authed("GET", "/api/tickets/1"))).await).await;
+    assert_eq!(rest["acceptance"], "Works with SSO.");
+
+    // Only the fields given change on a second call.
+    let updated = parsed(
+        &call(
+            &daemon,
+            "ticket_spec",
+            json!({ "id": 1, "acceptance": "Also without SSO." }),
+        )
+        .await,
+    );
+    assert_eq!(updated["spec"], "Login with email.");
+    assert_eq!(updated["acceptance"], "Also without SSO.");
+
+    // Newest first: the second write logs only the acceptance, the first logs both.
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "ticket.spec");
+    assert_eq!(rows[0]["actor"], "mcp");
+    assert_eq!(rows[0]["data"], json!({ "acceptance": "Also without SSO." }));
+    assert_eq!(
+        rows[1]["data"],
+        json!({ "spec": "Login with email.", "acceptance": "Works with SSO." })
+    );
+}
+
+#[tokio::test]
+async fn ticket_spec_without_a_field_is_refused_and_a_missing_ticket_is_a_tool_error() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+
+    assert_refused(
+        &call(&daemon, "ticket_spec", json!({ "id": 1 })).await,
+        "nothing to write: give `spec` and/or `acceptance`",
+    );
+    assert_refused(
+        &call(&daemon, "ticket_spec", json!({ "id": 42, "spec": "x" })).await,
+        "ticket 42 was not found",
+    );
+    assert_eq!(
+        activity_rows(&daemon).await.len(),
+        1,
+        "the refused calls logged nothing"
+    );
+}
+
+#[tokio::test]
+async fn ticket_route_moves_the_ticket_as_mcp() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+
+    let ticket = parsed(&call(&daemon, "ticket_route", json!({ "id": 1, "station": "spec" })).await);
+    assert_eq!(ticket["station"], "spec");
+
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "ticket.moved");
+    assert_eq!(rows[0]["actor"], "mcp");
+    assert_eq!(rows[0]["data"], json!({ "from": "backlog", "to": "spec" }));
+
+    let bad = call(&daemon, "ticket_route", json!({ "id": 1, "station": "limbo" })).await;
+    assert_eq!(bad["isError"], true);
+    assert!(text(&bad).starts_with("unknown station `limbo`"));
+}
+
+#[tokio::test]
+async fn task_answer_logs_the_answer_with_the_newest_asked_question() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+
+    // A worker's running job asks a question.
+    daemon
+        .state
+        .store
+        .dispatch_job(harness_useful_kanban::store::Actor::User, 1)
+        .await
+        .unwrap();
+    let claimed = daemon
+        .state
+        .store
+        .claim_next(
+            &harness_useful_kanban::squad::Harness::ALL,
+            &[harness_useful_kanban_protocol::RuntimeKind::Process],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    daemon
+        .state
+        .store
+        .append_job_event(
+            claimed.id,
+            harness_useful_kanban_protocol::JobEvent::Ask {
+                question: "Which DB?".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Without `question`, the newest ask of the ticket's jobs is answered.
+    let ticket = parsed(&call(&daemon, "task_answer", json!({ "ticket": 1, "answer": "Postgres." })).await);
+    assert_eq!(ticket["id"], 1);
+
+    let rows = activity_rows(&daemon).await;
+    let answered = rows.iter().find(|row| row["kind"] == "task.answered").unwrap();
+    assert_eq!(answered["actor"], "mcp");
+    assert_eq!(
+        answered["data"],
+        json!({ "question": "Which DB?", "answer": "Postgres." })
+    );
+
+    // With `question` given, that one is recorded.
+    call(
+        &daemon,
+        "task_answer",
+        json!({ "ticket": 1, "answer": "SQLite for tests.", "question": "And in tests?" }),
+    )
+    .await;
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(
+        rows[0]["data"],
+        json!({ "question": "And in tests?", "answer": "SQLite for tests." })
+    );
+}
+
+#[tokio::test]
+async fn task_answer_without_a_question_anywhere_is_refused() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+
+    let result = call(&daemon, "task_answer", json!({ "ticket": 1, "answer": "x" })).await;
+    assert_eq!(result["isError"], true);
+    assert!(text(&result).contains("no question to answer"), "{}", text(&result));
+
+    assert_refused(
+        &call(&daemon, "task_answer", json!({ "ticket": 42, "answer": "x" })).await,
+        "ticket 42 was not found",
+    );
 }

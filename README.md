@@ -110,7 +110,9 @@ not removed.
 
 The daemon serves MCP (Streamable HTTP, JSON responses, no sessions) at `http://127.0.0.1:4327/mcp`. It takes the same
 token as the API, as a bearer header; a session cookie is refused. The tools are `board_list`, `ticket_get`,
-`ticket_create`, `ticket_move`, `activity_list` and `job_dispatch`. A ticket made or moved this way, or a job queued
+`ticket_create`, `ticket_move`, `activity_list` and `job_dispatch`, plus the PM's `ticket_spec` (write the spec and
+acceptance criteria, stored on the ticket), `ticket_route` (move the ticket to its next station) and `task_answer`
+(answer a worker's question into the ticket's decisions log). A ticket made or moved this way, or a job queued
 this way, shows on the board at once and is logged with the actor `mcp`.
 
 With Claude Code:

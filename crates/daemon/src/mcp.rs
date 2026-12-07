@@ -85,6 +85,26 @@ struct MoveTicket {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct TicketSpec {
+    /// The ticket's id.
+    id: i64,
+    /// The spec of the ticket, at most 20000 characters. Left out to keep the current one.
+    spec: Option<String>,
+    /// The acceptance criteria of the ticket, at most 20000 characters. Left out to keep the current one.
+    acceptance: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TaskAnswer {
+    /// The ticket the question was asked on.
+    ticket: i64,
+    /// The answer, at most 20000 characters.
+    answer: String,
+    /// The question being answered. Left out to answer the newest `ask` of the ticket's jobs.
+    question: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ActivityFilter {
     /// Only the activity of this ticket.
     ticket: Option<i64>,
@@ -184,6 +204,29 @@ impl Kanban {
     }
 
     #[tool(
+        description = "Write the spec and/or the acceptance criteria of a ticket (the PM). Only the fields given change; the row lands in the ticket's activity as `ticket.spec`.",
+        annotations(idempotent_hint = true)
+    )]
+    async fn ticket_spec(&self, Parameters(args): Parameters<TicketSpec>) -> Result<CallToolResult, ErrorData> {
+        reply(self.spec(args).await)
+    }
+
+    #[tool(
+        description = "Route a ticket to its next station (the PM): spec, design, dev, test, review, awaiting_approval, merge or done.",
+        annotations(idempotent_hint = true)
+    )]
+    async fn ticket_route(&self, Parameters(args): Parameters<MoveTicket>) -> Result<CallToolResult, ErrorData> {
+        reply(self.move_to(args).await)
+    }
+
+    #[tool(
+        description = "Answer a question a worker asked on a ticket (the PM). The answer goes to the ticket's decisions log as `task.answered`. Without `question`, the newest ask of the ticket's jobs is answered."
+    )]
+    async fn task_answer(&self, Parameters(args): Parameters<TaskAnswer>) -> Result<CallToolResult, ErrorData> {
+        reply(self.answer(args).await)
+    }
+
+    #[tool(
         description = "Queue a job for a ticket at its current station: the role that works the station runs it. Only the spec, design, dev, test and review stations have a role, and a ticket can have one open job at a time. A job waits in the queue until a runner takes it."
     )]
     async fn job_dispatch(&self, Parameters(args): Parameters<DispatchJob>) -> Result<CallToolResult, ErrorData> {
@@ -228,6 +271,36 @@ impl Kanban {
             .move_ticket(Actor::Mcp, args.id, station)
             .await
             .map_err(|error| ticket_failure(error, args.id))
+    }
+
+    async fn spec(&self, args: TicketSpec) -> Result<crate::model::Ticket, Failure> {
+        if args.spec.is_none() && args.acceptance.is_none() {
+            return Err(Failure::Rejected(
+                "nothing to write: give `spec` and/or `acceptance`".to_owned(),
+            ));
+        }
+
+        if let Some(spec) = &args.spec {
+            validate::ticket_text("spec", spec)?;
+        }
+
+        if let Some(acceptance) = &args.acceptance {
+            validate::ticket_text("acceptance", acceptance)?;
+        }
+
+        self.store
+            .set_spec(Actor::Mcp, args.id, args.spec, args.acceptance)
+            .await
+            .map_err(|error| ticket_failure(error, args.id))
+    }
+
+    async fn answer(&self, args: TaskAnswer) -> Result<crate::model::Ticket, Failure> {
+        validate::ticket_text("answer", &args.answer)?;
+
+        self.store
+            .answer_question(Actor::Mcp, args.ticket, args.answer, args.question)
+            .await
+            .map_err(|error| ticket_failure(error, args.ticket))
     }
 
     async fn activity(&self, args: ActivityFilter) -> Result<ActivityPage, Failure> {

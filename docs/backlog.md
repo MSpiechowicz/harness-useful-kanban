@@ -21,7 +21,10 @@ Milestones follow [design.md](design.md) section 15.
       the MCP servers themselves: `[squad.<role>.agent.mcp_servers.<name>]` (stdio `command`/`args`/`env`, or http
       `url`) travels in `job.start` as `agent.mcp_servers` and the runner passes it as `--mcp-config` under
       `--strict-mcp-config`; with none configured the job still gets `{"mcpServers":{}}`. (RUNNER follow-up)
-- [ ] MCP tools for the PM: `ticket_spec`, `ticket_route`, `task_answer` (MCP, design 13)
+- [x] MCP tools for the PM: `ticket_spec`, `ticket_route`, `task_answer` (MCP, design 13). Delivered 2026-12-07:
+      `ticket_spec` writes the ticket's `spec`/`acceptance` (migration 006) and logs `ticket.spec` with the fields that
+      changed; `ticket_route` moves the ticket as actor `mcp`; `task_answer` logs `task.answered` with the question
+      (given, or the newest `ask` event of the ticket's jobs) and the answer.
 - [ ] MCP tools for workers: `task_get`, `task_update`, `task_done`, `task_ask` (MCP, design 13)
 - [ ] MCP tools for secrets: `secret_list`, `secret_request` (MCP, design 13)
 - [ ] `ticket_list` with filters over MCP (MCP)

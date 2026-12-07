@@ -173,18 +173,171 @@ pub(super) fn record(
 
 pub(super) fn get(conn: &Connection, id: i64) -> Result<Ticket, StoreError> {
     conn.query_row(
-        &format!("SELECT {SUMMARY_COLUMNS}, t.description, t.created_at FROM tickets t {SUMMARY_JOIN} WHERE t.id = ?1"),
+        &format!(
+            "SELECT {SUMMARY_COLUMNS}, t.description, t.spec, t.acceptance, t.created_at FROM tickets t {SUMMARY_JOIN} WHERE t.id = ?1"
+        ),
         [id],
         |row| {
             Ok(Ticket {
                 summary: summary_from_row(row, 0)?,
                 description: row.get(SUMMARY_WIDTH)?,
-                created_at: rfc3339(row.get(SUMMARY_WIDTH + 1)?),
+                spec: row.get(SUMMARY_WIDTH + 1)?,
+                acceptance: row.get(SUMMARY_WIDTH + 2)?,
+                created_at: rfc3339(row.get(SUMMARY_WIDTH + 3)?),
             })
         },
     )
     .optional()?
     .ok_or(StoreError::NotFound)
+}
+
+/// What [`set_spec`] changed: the ticket afterwards and the row it logged (none when nothing changed).
+pub(super) struct SpecSet {
+    pub ticket: Ticket,
+    pub event: Option<ActivityEvent>,
+}
+
+/// Writes the spec and/or the acceptance criteria of a ticket, logs a `ticket.spec` row with the fields that
+/// changed and bumps `updated_at`. Nothing given, or only values the ticket already has, changes nothing and writes
+/// no row.
+pub(super) fn set_spec(
+    conn: &mut Connection,
+    actor: Actor,
+    id: i64,
+    spec: Option<String>,
+    acceptance: Option<String>,
+    now: i64,
+) -> Result<SpecSet, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let before = get(&tx, id)?;
+
+    let spec_changed = spec.as_ref().is_some_and(|value| *value != before.spec);
+    let acceptance_changed = acceptance.as_ref().is_some_and(|value| *value != before.acceptance);
+
+    if !spec_changed && !acceptance_changed {
+        return Ok(SpecSet {
+            ticket: before,
+            event: None,
+        });
+    }
+
+    let spec = spec.unwrap_or_else(|| before.spec.clone());
+    let acceptance = acceptance.unwrap_or_else(|| before.acceptance.clone());
+
+    tx.execute(
+        "UPDATE tickets SET spec = ?2, acceptance = ?3, updated_at = ?4 WHERE id = ?1",
+        params![id, spec, acceptance, now],
+    )?;
+
+    let mut data = serde_json::Map::new();
+    let mut wrote = Vec::new();
+
+    if spec_changed {
+        data.insert("spec".to_owned(), serde_json::Value::String(spec.clone()));
+        wrote.push("spec");
+    }
+
+    if acceptance_changed {
+        data.insert("acceptance".to_owned(), serde_json::Value::String(acceptance.clone()));
+        wrote.push("acceptance");
+    }
+
+    let activity = activity::insert(
+        &tx,
+        now,
+        &NewActivity {
+            actor,
+            ticket_id: id,
+            kind: "ticket.spec",
+            station: before.summary.station,
+            round: before.summary.round,
+            summary: format!("Wrote the {} of #{id}", wrote.join(" and ")),
+            data: serde_json::Value::Object(data),
+        },
+    )?;
+    let ticket = get(&tx, id)?;
+    let summary = ticket.summary.clone();
+
+    tx.commit()?;
+
+    Ok(SpecSet {
+        ticket,
+        event: Some(ActivityEvent {
+            activity,
+            ticket: Some(summary),
+        }),
+    })
+}
+
+/// Answers a question a worker asked on a ticket, logging a `task.answered` row with the question and the answer —
+/// the ticket's decisions log entry. `question` is the caller's when given, else the newest `ask` event of the
+/// ticket's jobs; with neither, there is nothing to answer and it is a conflict.
+pub(super) fn answer(
+    conn: &mut Connection,
+    actor: Actor,
+    ticket_id: i64,
+    answer_text: String,
+    question: Option<String>,
+    now: i64,
+) -> Result<ActivityEvent, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let ticket = get(&tx, ticket_id)?;
+
+    let question = match question {
+        Some(question) => Some(question),
+        None => newest_ask(&tx, ticket_id)?,
+    };
+
+    let Some(question) = question else {
+        return Err(StoreError::Conflict(format!(
+            "#{ticket_id} has no question to answer; a worker asks with an ask event or task_ask"
+        )));
+    };
+
+    tx.execute(
+        "UPDATE tickets SET updated_at = ?1 WHERE id = ?2",
+        params![now, ticket_id],
+    )?;
+
+    let activity = activity::insert(
+        &tx,
+        now,
+        &NewActivity {
+            actor,
+            ticket_id,
+            kind: "task.answered",
+            station: ticket.summary.station,
+            round: ticket.summary.round,
+            summary: format!("Answered a question on #{ticket_id}"),
+            data: serde_json::json!({ "question": question, "answer": answer_text }),
+        },
+    )?;
+    let summary = get(&tx, ticket_id)?.summary;
+
+    tx.commit()?;
+
+    Ok(ActivityEvent {
+        activity,
+        ticket: Some(summary),
+    })
+}
+
+/// The newest `ask` event of the ticket's jobs, as its question text; none when no job asked.
+fn newest_ask(conn: &Connection, ticket_id: i64) -> Result<Option<String>, StoreError> {
+    let data: Option<String> = conn
+        .query_row(
+            "SELECT e.data FROM job_events e JOIN jobs j ON j.id = e.job_id
+             WHERE j.ticket_id = ?1 AND e.kind = 'ask' ORDER BY e.id DESC LIMIT 1",
+            [ticket_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    Ok(data.and_then(|data| {
+        serde_json::from_str::<serde_json::Value>(&data)
+            .ok()
+            .and_then(|event| event.get("question")?.as_str().map(str::to_owned))
+    }))
 }
 
 /// The tickets of `station`, or of every station, oldest first.

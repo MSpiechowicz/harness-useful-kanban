@@ -139,8 +139,8 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
 
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
-    assert_eq!(user_version(&conn), 5);
-    assert_eq!(db::supported_version(), 5);
+    assert_eq!(user_version(&conn), 6);
+    assert_eq!(db::supported_version(), 6);
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_data
         )
         .unwrap();
 
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_eq!(
         (runtime.as_str(), branch, head, effort, image),
         ("process", None, None, None, None)
@@ -256,7 +256,7 @@ fn migration_five_adds_the_agent_column_with_an_empty_default_and_keeps_the_jobs
         .query_row("SELECT agent FROM jobs WHERE id = 1", [], |row| row.get(0))
         .unwrap();
 
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_eq!(agent, "{}");
     // The JSON check is enforced.
     assert!(
@@ -302,4 +302,39 @@ fn the_database_rejects_a_second_open_job_for_a_ticket_but_not_a_second_finished
         [],
     );
     assert!(backlog.is_err());
+}
+
+#[test]
+fn migration_six_adds_the_spec_and_acceptance_columns_with_empty_defaults_and_keeps_the_tickets() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 5).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    let (spec, acceptance): (String, String) = conn
+        .query_row("SELECT spec, acceptance FROM tickets WHERE id = 1", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+
+    assert_eq!(user_version(&conn), 6);
+    assert_eq!(spec, "");
+    assert_eq!(acceptance, "");
 }

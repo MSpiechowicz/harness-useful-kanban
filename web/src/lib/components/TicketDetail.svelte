@@ -111,6 +111,16 @@
         <p class="text-sm break-words whitespace-pre-wrap text-fg">{ticket.description}</p>
       {/if}
 
+      {#if ticket && ticket.spec !== ''}
+        <p class="text-xs uppercase tracking-wide text-fg-3">Spec</p>
+        <p class="text-sm break-words whitespace-pre-wrap text-fg">{ticket.spec}</p>
+      {/if}
+
+      {#if ticket && ticket.acceptance !== ''}
+        <p class="text-xs uppercase tracking-wide text-fg-3">Acceptance</p>
+        <p class="text-sm break-words whitespace-pre-wrap text-fg">{ticket.acceptance}</p>
+      {/if}
+
       <MoveControl ticketId={id} current={shown.station} />
 
       <TicketJobs ticketId={id} station={shown.station} badge={summary?.job ?? null} updatedAt={summary?.updated_at} />

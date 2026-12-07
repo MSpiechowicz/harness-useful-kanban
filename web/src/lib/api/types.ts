@@ -106,6 +106,10 @@ export interface TicketSummary {
 
 export interface Ticket extends TicketSummary {
   description: string;
+  /** The PM's spec of the ticket; empty until written with `ticket_spec`. */
+  spec: string;
+  /** The acceptance criteria; empty until the PM writes them. */
+  acceptance: string;
   created_at: string;
 }
 

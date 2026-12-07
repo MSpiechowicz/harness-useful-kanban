@@ -205,6 +205,10 @@ pub struct Ticket {
     #[serde(flatten)]
     pub summary: TicketSummary,
     pub description: String,
+    /// The PM's spec of the ticket, written with `ticket_spec`; empty until then.
+    pub spec: String,
+    /// The acceptance criteria of the ticket; empty until the PM writes them.
+    pub acceptance: String,
     pub created_at: String,
 }
 

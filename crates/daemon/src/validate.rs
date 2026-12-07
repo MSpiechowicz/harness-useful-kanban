@@ -31,9 +31,14 @@ pub fn ticket_title(title: &str) -> Result<&str, String> {
 
 /// A description may be empty, and at most [`MAX_DESCRIPTION_CHARS`] characters.
 pub fn ticket_description(description: &str) -> Result<(), String> {
-    if description.chars().count() > MAX_DESCRIPTION_CHARS {
+    ticket_text("description", description)
+}
+
+/// A spec or acceptance text may be empty, and at most [`MAX_DESCRIPTION_CHARS`] characters.
+pub fn ticket_text(field: &str, text: &str) -> Result<(), String> {
+    if text.chars().count() > MAX_DESCRIPTION_CHARS {
         return Err(format!(
-            "the description must be at most {MAX_DESCRIPTION_CHARS} characters"
+            "the {field} must be at most {MAX_DESCRIPTION_CHARS} characters"
         ));
     }
 

@@ -167,6 +167,44 @@ impl Store {
         .await
     }
 
+    /// Writes the spec and/or the acceptance criteria of a ticket, logged as `actor`'s doing (`ticket.spec` with the
+    /// fields that changed). Nothing new changes nothing and writes no row.
+    pub async fn set_spec(
+        &self,
+        actor: Actor,
+        id: i64,
+        spec: Option<String>,
+        acceptance: Option<String>,
+    ) -> Result<Ticket, StoreError> {
+        self.run(move |conn, hub| {
+            let set = tickets::set_spec(conn, actor, id, spec, acceptance, now_millis())?;
+
+            publish(hub, set.event);
+
+            Ok(set.ticket)
+        })
+        .await
+    }
+
+    /// Answers a question on a ticket, logged as `actor`'s doing (`task.answered` with the question and the answer).
+    /// `question` is the caller's when given, else the newest `ask` event of the ticket's jobs; with neither it is a
+    /// [`StoreError::Conflict`]. Returns the ticket.
+    pub async fn answer_question(
+        &self,
+        actor: Actor,
+        ticket_id: i64,
+        answer: String,
+        question: Option<String>,
+    ) -> Result<Ticket, StoreError> {
+        self.run(move |conn, hub| {
+            let event = tickets::answer(conn, actor, ticket_id, answer, question, now_millis())?;
+            hub.publish(event);
+
+            tickets::get(conn, ticket_id)
+        })
+        .await
+    }
+
     /// The branch of the ticket's newest finished job that has one, with its head commit: what approving the ticket
     /// on the board merges. None when no job of the ticket finished with a branch.
     pub async fn mergeable_branch(&self, ticket_id: i64) -> Result<Option<(String, Option<String>)>, StoreError> {
