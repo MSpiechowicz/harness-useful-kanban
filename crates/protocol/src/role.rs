@@ -61,15 +61,16 @@ impl Role {
         matches!(self, Self::Developer | Self::Tester)
     }
 
-    /// The role that works `station`; none for a station nobody works (the backlog, the approval, the merge, done).
+    /// The role that works `station`; none for a station nobody works (the backlog, the approval, the merge, done,
+    /// cancelled). The security review is the reviewer's second pass.
     pub const fn for_station(station: Station) -> Option<Self> {
         match station {
             Station::Spec => Some(Self::Pm),
             Station::Design => Some(Self::Designer),
             Station::Dev => Some(Self::Developer),
             Station::Test => Some(Self::Tester),
-            Station::Review => Some(Self::Reviewer),
-            Station::Backlog | Station::AwaitingApproval | Station::Merge | Station::Done => None,
+            Station::Review | Station::SecurityReview => Some(Self::Reviewer),
+            Station::Backlog | Station::AwaitingApproval | Station::Merge | Station::Done | Station::Cancelled => None,
         }
     }
 }
@@ -121,9 +122,15 @@ mod tests {
             Station::AwaitingApproval,
             Station::Merge,
             Station::Done,
+            Station::Cancelled,
         ] {
             assert_eq!(Role::for_station(station), None);
         }
+    }
+
+    #[test]
+    fn the_security_review_is_the_reviewers_second_pass() {
+        assert_eq!(Role::for_station(Station::SecurityReview), Some(Role::Reviewer));
     }
 
     #[test]

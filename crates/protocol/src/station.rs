@@ -16,9 +16,11 @@ pub enum Station {
     Dev,
     Test,
     Review,
+    SecurityReview,
     AwaitingApproval,
     Merge,
     Done,
+    Cancelled,
 }
 
 /// The text is not the wire id of any station.
@@ -35,16 +37,18 @@ impl std::error::Error for UnknownStation {}
 
 impl Station {
     /// Every station in flow order.
-    pub const ALL: [Station; 9] = [
+    pub const ALL: [Station; 11] = [
         Station::Backlog,
         Station::Spec,
         Station::Design,
         Station::Dev,
         Station::Test,
         Station::Review,
+        Station::SecurityReview,
         Station::AwaitingApproval,
         Station::Merge,
         Station::Done,
+        Station::Cancelled,
     ];
 
     /// The id on the wire and in job ids.
@@ -56,9 +60,11 @@ impl Station {
             Self::Dev => "dev",
             Self::Test => "test",
             Self::Review => "review",
+            Self::SecurityReview => "security_review",
             Self::AwaitingApproval => "awaiting_approval",
             Self::Merge => "merge",
             Self::Done => "done",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -71,22 +77,30 @@ impl Station {
             Self::Dev => "Dev",
             Self::Test => "Test",
             Self::Review => "Review",
+            Self::SecurityReview => "Security review",
             Self::AwaitingApproval => "Awaiting approval",
             Self::Merge => "Merge",
             Self::Done => "Done",
+            Self::Cancelled => "Cancelled",
         }
     }
 
-    /// True when moving from `self` to `to` follows the train (design 5): one step forward along
-    /// `backlog → spec → design → dev → test → review → awaiting_approval → merge → done`, or back to `dev` from
-    /// `test`, `review`, `awaiting_approval` or `merge` — findings, failed tests, requested changes and merge
-    /// conflicts go back to Dev. Moves on the board itself bypass this; the PM's MCP moves are checked against it.
+    /// True when moving from `self` to `to` follows the train (design 5): forward to any later station — the PM
+    /// picks the stations per ticket, so `design` or `security_review` may be skipped when the task does not need
+    /// them — back to `dev` from `test`, `review`, `security_review`, `awaiting_approval` or `merge` (findings,
+    /// failed tests, requested changes and merge conflicts go back to Dev), or to `cancelled` from any station
+    /// (an agent found the ticket already implemented or no longer relevant). `done` and `cancelled` are terminal.
+    /// Moves on the board itself bypass this; the PM's MCP moves are checked against it.
     pub fn allows_flow_to(self, to: Station) -> bool {
+        if self == Station::Cancelled || to == Station::Cancelled {
+            return to == Station::Cancelled && self != Station::Cancelled;
+        }
+
         let position = |station: Station| Self::ALL.iter().position(|known| *known == station);
 
         match (position(self), position(to)) {
             (Some(from), Some(to)) => {
-                to == from + 1
+                to > from
                     || (to == position(Station::Dev).unwrap()
                         && from > position(Station::Dev).unwrap()
                         && from <= position(Station::Merge).unwrap())
@@ -134,38 +148,44 @@ mod tests {
     }
 
     #[test]
-    fn the_flow_allows_one_step_forward_and_back_to_dev_from_test_review_awaiting_approval_and_merge() {
+    fn the_flow_allows_forward_picks_back_to_dev_and_to_cancelled_from_anywhere() {
         use Station::*;
 
-        // One step forward along the train.
-        for pair in [
+        // Forward to any later station: the PM picks the stations per ticket, so design or security_review may
+        // be skipped when the task does not need them.
+        for (from, to) in [
             (Backlog, Spec),
-            (Spec, Design),
-            (Design, Dev),
-            (Dev, Test),
-            (Test, Review),
-            (Review, AwaitingApproval),
+            (Backlog, Dev),
+            (Spec, Test),
+            (Review, AwaitingApproval), // security_review skipped
+            (Review, SecurityReview),
+            (SecurityReview, AwaitingApproval),
             (AwaitingApproval, Merge),
             (Merge, Done),
         ] {
-            assert!(pair.0.allows_flow_to(pair.1), "{pair:?}");
+            assert!(from.allows_flow_to(to), "{from:?} -> {to:?}");
         }
 
         // Back to dev with findings, failed tests, requested changes or a merge conflict.
-        for from in [Test, Review, AwaitingApproval, Merge] {
+        for from in [Test, Review, SecurityReview, AwaitingApproval, Merge] {
             assert!(from.allows_flow_to(Dev), "{from:?} -> dev");
         }
 
-        // Anything else is not the flow: skipping stations, going backwards, out of done, into the train.
+        // To cancelled from any station (an agent found the ticket done already or no longer relevant).
+        for from in Station::ALL {
+            if from != Cancelled {
+                assert!(from.allows_flow_to(Cancelled), "{from:?} -> cancelled");
+            }
+        }
+
+        // Terminal stations go nowhere, and backwards moves that are not back-to-dev are not the flow.
         for (from, to) in [
-            (Backlog, Dev),
-            (Backlog, Done),
-            (Spec, Test),
-            (Dev, Backlog),
-            (Dev, Review),
-            (Test, Spec),
+            (Cancelled, Backlog),
+            (Cancelled, Done),
             (Done, Dev),
-            (Merge, Backlog),
+            (Dev, Backlog),
+            (Test, Spec),
+            (Merge, Review),
             (Dev, Dev),
         ] {
             assert!(!from.allows_flow_to(to), "{from:?} -> {to:?}");

@@ -7,9 +7,11 @@ export const STATION_IDS = [
   'dev',
   'test',
   'review',
+  'security_review',
   'awaiting_approval',
   'merge',
   'done',
+  'cancelled',
 ] as const;
 
 export type StationId = (typeof STATION_IDS)[number];

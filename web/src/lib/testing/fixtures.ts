@@ -27,9 +27,11 @@ const LABELS: Record<StationId, string> = {
   dev: 'Dev',
   test: 'Test',
   review: 'Review',
+  security_review: 'Security review',
   awaiting_approval: 'Awaiting approval',
   merge: 'Merge',
   done: 'Done',
+  cancelled: 'Cancelled',
 };
 
 export function ticket(id: number, station: StationId = 'backlog', overrides: Partial<TicketSummary> = {}): TicketSummary {

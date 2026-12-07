@@ -79,18 +79,23 @@ runner that has the CLI, the login and the labels.
 ## 5. The train: stations
 
 ```
-Backlog → Spec (PM) → Design → Dev → Test → Review → Awaiting approval → Merge → Done
-                               ▲       │       │            │
-                               └───────┴───────┴────────────┘
+Backlog → Spec (PM) → Design → Dev → Test → Review → Security review → Awaiting approval → Merge → Done
+                               ▲           │       │       │                 │
+                               └───────────┴───────┴───────┴─────────────────┘
                      findings, failed tests, requested changes and merge conflicts go back to Dev
+
+any station ──► Cancelled (terminal)
 ```
 
-- The PM pulls the next ticket from Backlog, writes the spec and acceptance criteria, and picks the stations. A
-  backend-only fix can skip Design.
-- Test or Review failing sends the ticket back to Dev with the findings attached. At most 3 rounds per ticket, then
-  the PM re-plans or escalates.
+- The PM pulls the next ticket from Backlog, writes the spec and acceptance criteria, and picks the stations per
+  ticket: a backend-only fix can skip Design, and the Security review runs only when the task needs it (the reviewer's
+  second pass on the same seat).
+- Test, Review or Security review failing sends the ticket back to Dev with the findings attached. At most 3 rounds
+  per ticket, then the PM re-plans or escalates.
+- An agent that finds a ticket already implemented or no longer relevant moves it to Cancelled, which is terminal.
 - Tester and reviewer are separate seats from the developer. Nobody grades their own work.
-- Awaiting approval is the only human step (section 10).
+- Awaiting approval is the only human step (section 10): the user reads the agents' reports (job results and the
+  activity log on the ticket) and gives the green light, which moves it to Merge.
 
 ### Overlapping tickets
 

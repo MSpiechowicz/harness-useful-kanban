@@ -373,7 +373,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Queue a job for a ticket at its current station: the role that works the station runs it. Only the spec, design, dev, test and review stations have a role, and a ticket can have one open job at a time. A job waits in the queue until a runner takes it."
+        description = "Queue a job for a ticket at its current station: the role that works the station runs it (spec, design, dev, test, review and security_review). A ticket can have one open job at a time. A job waits in the queue until a runner takes it."
     )]
     async fn job_dispatch(&self, Parameters(args): Parameters<DispatchJob>) -> Result<CallToolResult, ErrorData> {
         reply(

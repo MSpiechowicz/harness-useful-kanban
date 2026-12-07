@@ -10,6 +10,13 @@ Milestones follow [design.md](design.md) section 15.
 
 ## v0 (still open)
 
+- [x] The train gained `security_review` (between review and awaiting_approval; the PM picks the stations per ticket
+      and may skip it when the task does not need it) and `cancelled` (terminal; an agent that finds a ticket already
+      implemented or no longer relevant moves it there). Delivered 2026-12-07: protocol enum + migration 007
+      (tickets table rebuilt for the new CHECK), `security_review` runs the reviewer role, the MCP flow rule allows
+      forward picks, back-to-dev from test/review/security_review/awaiting_approval/merge, and to `cancelled` from
+      any station; `done` and `cancelled` are terminal over MCP. Board moves by hand stay unchecked.
+
 - [x] Plain-git forge: approve on the board, the daemon merges and pushes (WS, design 10). Delivered 2026-12-07:
       moving a ticket to `merge` merges its newest finished branch into `[project] remote`/`base_branch` (defaults
       `origin`/`main`) in a temporary worktree and pushes; the ticket lands in `done` (`forge.merged`) or back in

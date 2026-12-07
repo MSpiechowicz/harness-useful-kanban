@@ -71,6 +71,7 @@ async fn walk_to(daemon: &Daemon, id: i64, station: &str) {
         "dev",
         "test",
         "review",
+        "security_review",
         "awaiting_approval",
         "merge",
         "done",
@@ -367,9 +368,10 @@ async fn the_server_offers_exactly_the_sixteen_board_tools() {
         let stations = by_name(tool)["inputSchema"]["properties"]["station"]["enum"]
             .as_array()
             .unwrap();
-        assert_eq!(stations.len(), 9, "{tool}");
+        assert_eq!(stations.len(), 11, "{tool}");
         assert_eq!(stations[0], "backlog");
-        assert_eq!(stations[8], "done");
+        assert_eq!(stations[9], "done");
+        assert_eq!(stations[10], "cancelled");
     }
 }
 
@@ -458,11 +460,11 @@ async fn a_ticket_is_created_read_moved_and_listed() {
 
     let board = parsed(&call(&daemon, "board_list", json!({})).await);
     let stations = board["stations"].as_array().unwrap();
-    assert_eq!(stations.len(), 9);
-    assert_eq!(stations[6]["id"], "awaiting_approval");
-    assert_eq!(stations[6]["tickets"][0]["id"], 1);
-    // The creation plus the six steps of the walk.
-    assert_eq!(board["cursor"], 7);
+    assert_eq!(stations.len(), 11);
+    assert_eq!(stations[7]["id"], "awaiting_approval");
+    assert_eq!(stations[7]["tickets"][0]["id"], 1);
+    // The creation plus the seven steps of the walk.
+    assert_eq!(board["cursor"], 8);
 
     // The REST API shows the same ticket.
     let rest = json_body(daemon.send(without_body(authed("GET", "/api/tickets/1"))).await).await;
@@ -1142,52 +1144,51 @@ async fn ticket_list_lists_tickets_oldest_first_and_filters_by_station() {
 }
 
 #[tokio::test]
-async fn pm_moves_that_skip_the_flow_are_refused_and_log_nothing() {
+async fn pm_moves_follow_the_flow_forward_picks_back_to_dev_and_cancel() {
     let daemon = Daemon::new();
     daemon.create("Ticket").await;
 
-    // Jumping ahead is refused.
-    let jump = call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
-    assert_eq!(jump["isError"], true);
-    assert!(
-        text(&jump).contains("the flow does not allow #1 from Backlog to Dev"),
-        "{}",
-        text(&jump)
-    );
+    // Forward picks are the PM's to make: skipping stations (design, security_review) is allowed.
+    let jump = parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await);
+    assert_eq!(jump["station"], "dev");
 
-    // Going backwards is refused.
-    walk_to(&daemon, 1, "dev").await;
+    // Backwards moves are refused …
     let back = call(&daemon, "ticket_move", json!({ "id": 1, "station": "backlog" })).await;
     assert_eq!(back["isError"], true);
-    assert!(text(&back).contains("the flow does not allow"), "{}", text(&back));
+    assert!(
+        text(&back).contains("the flow does not allow #1 from Dev to Backlog"),
+        "{}",
+        text(&back)
+    );
 
-    // Out of done is refused.
-    walk_to(&daemon, 1, "done").await;
-    let out = call(&daemon, "ticket_route", json!({ "id": 1, "station": "dev" })).await;
-    assert_eq!(out["isError"], true);
-
-    // The refused moves logged nothing: only the walked steps are there (backlog→dev is 3 moves, dev→done is 5).
-    let rows = activity_rows(&daemon).await;
-    assert_eq!(rows.iter().filter(|row| row["kind"] == "ticket.moved").count(), 8);
-
-    // One step forward works, and back to dev with findings works.
-    let daemon2 = Daemon::new();
-    daemon2.create("Ticket").await;
-    let step = parsed(&call(&daemon2, "ticket_route", json!({ "id": 1, "station": "spec" })).await);
-    assert_eq!(step["station"], "spec");
-
-    walk_to(&daemon2, 1, "test").await;
-    let rework = parsed(&call(&daemon2, "ticket_move", json!({ "id": 1, "station": "dev" })).await);
+    // … except back to dev with findings, from test, review, security_review, awaiting_approval or merge.
+    walk_to(&daemon, 1, "security_review").await;
+    let rework = parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await);
     assert_eq!(rework["station"], "dev");
 
-    // Manual moves on the board (REST) are not checked: backlog straight to done works there.
-    daemon2.create("Manual").await;
-    let rest = daemon2
+    // To cancelled from anywhere: an agent found the ticket already implemented or no longer relevant.
+    let cancelled = parsed(&call(&daemon, "ticket_route", json!({ "id": 1, "station": "cancelled" })).await);
+    assert_eq!(cancelled["station"], "cancelled");
+
+    // Cancelled is terminal: nothing leaves it over MCP.
+    let out = call(&daemon, "ticket_move", json!({ "id": 1, "station": "backlog" })).await;
+    assert_eq!(out["isError"], true);
+    assert!(text(&out).contains("the flow does not allow"), "{}", text(&out));
+
+    // Done is terminal too (apart from cancelling, which is a forward pick to the last-but-one station).
+    let daemon2 = Daemon::new();
+    daemon2.create("Ticket").await;
+    walk_to(&daemon2, 1, "done").await;
+    let out = call(&daemon2, "ticket_route", json!({ "id": 1, "station": "dev" })).await;
+    assert_eq!(out["isError"], true);
+
+    // Manual moves on the board (REST) are not checked at all: cancelled can be moved out of by hand.
+    let rest = daemon
         .send(with_json(
-            authed("POST", "/api/tickets/2/move"),
-            &json!({ "station": "done" }),
+            authed("POST", "/api/tickets/1/move"),
+            &json!({ "station": "backlog" }),
         ))
         .await;
     assert_eq!(rest.status(), StatusCode::OK);
-    assert_eq!(json_body(rest).await["station"], "done");
+    assert_eq!(json_body(rest).await["station"], "backlog");
 }

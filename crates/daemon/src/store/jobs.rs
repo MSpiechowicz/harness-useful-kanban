@@ -172,9 +172,16 @@ pub(super) fn dispatch(
     let station = ticket.station;
 
     let Some(role) = Role::for_station(station) else {
+        let worked: Vec<&str> = Station::ALL
+            .iter()
+            .filter(|station| Role::for_station(**station).is_some())
+            .map(|station| station.as_str())
+            .collect();
+
         return Err(StoreError::Conflict(format!(
-            "the {} station has no role to run a job; jobs run at spec, design, dev, test and review",
-            station.label()
+            "the {} station has no role to run a job; jobs run at {}",
+            station.label(),
+            worked.join(", ")
         )));
     };
 

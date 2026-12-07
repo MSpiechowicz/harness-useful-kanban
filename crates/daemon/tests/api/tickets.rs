@@ -6,16 +6,18 @@ use serde_json::{Value, json};
 
 use crate::support::{Daemon, authed, json_body, with_json, without_body};
 
-const STATIONS: [&str; 9] = [
+const STATIONS: [&str; 11] = [
     "backlog",
     "spec",
     "design",
     "dev",
     "test",
     "review",
+    "security_review",
     "awaiting_approval",
     "merge",
     "done",
+    "cancelled",
 ];
 
 async fn activity_ids(daemon: &Daemon) -> Vec<i64> {
@@ -221,7 +223,7 @@ async fn the_board_groups_tickets_by_station_in_train_order() {
 
     let empty = json_body(daemon.send(without_body(authed("GET", "/api/board"))).await).await;
     assert_eq!(empty["cursor"], 0);
-    assert_eq!(empty["stations"].as_array().unwrap().len(), 9);
+    assert_eq!(empty["stations"].as_array().unwrap().len(), 11);
 
     daemon.create("First").await;
     daemon.create("Second").await;
@@ -238,7 +240,8 @@ async fn the_board_groups_tickets_by_station_in_train_order() {
     let ids: Vec<&str> = stations.iter().map(|station| station["id"].as_str().unwrap()).collect();
     assert_eq!(ids, STATIONS);
     assert_eq!(stations[2]["label"], "Design");
-    assert_eq!(stations[6]["label"], "Awaiting approval");
+    assert_eq!(stations[7]["label"], "Awaiting approval");
+    assert_eq!(stations[10]["label"], "Cancelled");
 
     let titles = |index: usize| -> Vec<&str> {
         stations[index]["tickets"]

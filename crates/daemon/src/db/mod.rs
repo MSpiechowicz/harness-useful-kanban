@@ -13,13 +13,14 @@ use rusqlite::{Connection, TransactionBehavior};
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The migrations in order; the schema version is the number of them applied.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("migrations/001_init.sql"),
     include_str!("migrations/002_sessions.sql"),
     include_str!("migrations/003_jobs.sql"),
     include_str!("migrations/004_runner.sql"),
     include_str!("migrations/005_agent.sql"),
     include_str!("migrations/006_spec.sql"),
+    include_str!("migrations/007_stations.sql"),
 ];
 
 /// Why the database could not be opened.
@@ -44,10 +45,13 @@ pub fn open(path: &Path) -> Result<Connection, DbError> {
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
+    // Migrations may rebuild a table (007 does); foreign keys are off while they run and on for the connection after.
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
 
     migrate(&mut conn)?;
+
+    conn.pragma_update(None, "foreign_keys", "ON")?;
 
     Ok(conn)
 }

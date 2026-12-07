@@ -29,10 +29,10 @@ function card(id: number): HTMLElement {
 }
 
 describe('Board', () => {
-  it('renders the nine station columns', () => {
+  it('renders the eleven station columns', () => {
     render(Board);
 
-    expect(screen.getAllByRole('region')).toHaveLength(9);
+    expect(screen.getAllByRole('region')).toHaveLength(11);
   });
 
   it('shows a round only when it is above zero', () => {
