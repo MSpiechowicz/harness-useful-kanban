@@ -438,22 +438,6 @@ async fn a_running_job_is_recorded_for_the_next_runner_and_the_record_goes_with_
     .expect("the record of the cancelled job is still there");
 }
 
-/// `path` as git prints it in `worktree list --porcelain`: resolved, without the verbatim prefix, forward slashes.
-fn as_git_prints(path: &Path) -> String {
-    let text = path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_owned())
-        .display()
-        .to_string();
-    let text = text
-        .strip_prefix(r"\\?\UNC\")
-        .map(|rest| format!(r"\\{rest}"))
-        .or_else(|| text.strip_prefix(r"\\?").map(str::to_owned))
-        .unwrap_or(text);
-
-    text.replace('\\', "/")
-}
-
 /// A worktree on `branch` under `work_dir`, as a job that was aborted leaves it.
 fn leftover(work_dir: &Path, repo: &Path, branch: &str) -> PathBuf {
     std::fs::create_dir_all(work_dir).unwrap();
@@ -502,8 +486,12 @@ async fn a_dirty_worktree_an_aborted_job_left_on_the_branch_fails_the_next_job_n
     let reason = failed.result.unwrap();
 
     assert_eq!(failed.state, JobState::Failed);
-    // git names the worktree with resolved names and forward slashes, whatever the platform's separators are.
-    assert!(reason.replace('\\', "/").contains(&as_git_prints(&stale)), "{reason}");
+    // The message names the stale worktree; compare branch and folder name, not the path formatting,
+    // which differs per platform (git prints forward slashes and resolved names).
+    assert!(
+        reason.contains("kanban/1") && reason.contains("job-0-0"),
+        "the failure should name the stale worktree: {reason}"
+    );
     assert!(stale.join("wip.txt").exists());
 }
 
