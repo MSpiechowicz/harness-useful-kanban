@@ -1,6 +1,7 @@
 import {
   STATION_IDS,
   type Activity,
+  type AgentConfig,
   type BoardSnapshot,
   type Job,
   type JobBadge,
@@ -8,6 +9,15 @@ import {
   type StationId,
   type TicketSummary,
 } from '$lib/api/types';
+
+/** The safe defaults: the client set nothing. */
+export const AGENT_DEFAULTS: AgentConfig = {
+  permission_mode: null,
+  allowed_tools: [],
+  disallowed_tools: [],
+  claude_md: false,
+  prompt: null,
+};
 
 const LABELS: Record<StationId, string> = {
   backlog: 'Backlog',
@@ -56,6 +66,7 @@ export function job(id: number, overrides: Partial<Job> = {}): Job {
     effort: null,
     runtime: 'process',
     image: null,
+    agent: AGENT_DEFAULTS,
     state: 'queued',
     result: null,
     branch: null,

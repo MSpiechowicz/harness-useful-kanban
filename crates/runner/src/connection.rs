@@ -80,7 +80,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
     let shared = Arc::new(Shared {
         work_dir: settings.work_dir,
         claude: settings.claude,
-        permissions: settings.permissions,
+        floor: settings.floor,
         env: child_env(&settings.env),
     });
 
@@ -307,7 +307,7 @@ impl Jobs {
     /// Acts on a message of the daemon; the answer to send back, if there is one.
     fn handle(&mut self, message: DaemonMessage, offers: &Offers) -> Option<RunnerMessage> {
         match message {
-            DaemonMessage::Start(start) => self.start(start, offers),
+            DaemonMessage::Start(start) => self.start(*start, offers),
             DaemonMessage::Cancel { job_id } => {
                 if let Some(cancel) = self.cancels.get(&job_id) {
                     cancel.send_replace(true);
@@ -320,7 +320,7 @@ impl Jobs {
     }
 
     fn start(&mut self, start: JobStart, offers: &Offers) -> Option<RunnerMessage> {
-        if let Some(message) = offers.refusal(&start) {
+        if let Some(message) = offers.refusal(&start, &self.shared.floor) {
             return Some(RunnerMessage::Error {
                 job_id: start.job_id,
                 message,

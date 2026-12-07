@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent::AgentConfig;
 use crate::handshake::{DaemonWelcome, Refusal, RunnerHello};
 use crate::harness::{Effort, Harness, Runtime};
 use crate::role::Role;
@@ -37,7 +38,7 @@ pub enum DaemonMessage {
     /// The runner is not accepted; the daemon closes the socket after this.
     Refusal(Refusal),
     /// Run this job.
-    Start(JobStart),
+    Start(Box<JobStart>),
     /// Stop this job and everything it started.
     Cancel { job_id: i64 },
 }
@@ -70,6 +71,10 @@ pub struct JobStart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     pub runtime: Runtime,
+    /// What the role's agent may do and is asked to do, beyond the harness's safe defaults; omitted when the client
+    /// set nothing and the defaults apply.
+    #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
+    pub agent: AgentConfig,
     /// The repository the job works in, an absolute path on the runner's machine.
     pub repo: String,
     /// The ref the job's branch starts from when it does not exist yet.
@@ -145,6 +150,7 @@ mod tests {
             model: Some("opus".to_owned()),
             effort: Some(Effort::High),
             runtime: Runtime::Process,
+            agent: AgentConfig::default(),
             repo: "/work/app".to_owned(),
             base_ref: "HEAD".to_owned(),
             branch: "kanban/12".to_owned(),
@@ -167,7 +173,7 @@ mod tests {
 
     #[test]
     fn start_is_one_flat_object_tagged_by_type() {
-        let json = round_trip(&DaemonMessage::Start(start()));
+        let json = round_trip(&DaemonMessage::Start(Box::new(start())));
 
         assert_eq!(
             json,
@@ -204,6 +210,45 @@ mod tests {
         assert!(json.get("model").is_none());
         assert!(json.get("effort").is_none());
         assert_eq!(json["runtime"], json!({ "kind": "docker", "image": "rust:1" }));
+    }
+
+    #[test]
+    fn a_default_agent_config_is_omitted_and_a_start_without_it_reads_back() {
+        let json = round_trip(&start());
+
+        assert!(json.get("agent").is_none());
+
+        // A daemon that predates the field sends no `agent`; it reads back as the default.
+        let mut without = json.clone();
+        without.as_object_mut().unwrap().remove("agent");
+        let back: JobStart = serde_json::from_value(without).unwrap();
+
+        assert_eq!(back.agent, AgentConfig::default());
+    }
+
+    #[test]
+    fn a_start_with_an_agent_config_carries_it() {
+        let mut job = start();
+        job.agent = AgentConfig {
+            permission_mode: Some("dontAsk".to_owned()),
+            allowed_tools: vec!["Bash(cargo test:*)".to_owned()],
+            disallowed_tools: vec!["Bash(git push:*)".to_owned()],
+            claude_md: true,
+            prompt: Some("Run the tests.".to_owned()),
+        };
+
+        let json = round_trip(&job);
+
+        assert_eq!(
+            json["agent"],
+            json!({
+                "permission_mode": "dontAsk",
+                "allowed_tools": ["Bash(cargo test:*)"],
+                "disallowed_tools": ["Bash(git push:*)"],
+                "claude_md": true,
+                "prompt": "Run the tests."
+            })
+        );
     }
 
     #[test]

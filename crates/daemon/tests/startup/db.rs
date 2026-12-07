@@ -139,8 +139,8 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
 
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
-    assert_eq!(user_version(&conn), 4);
-    assert_eq!(db::supported_version(), 4);
+    assert_eq!(user_version(&conn), 5);
+    assert_eq!(db::supported_version(), 5);
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_data
         )
         .unwrap();
 
-    assert_eq!(user_version(&conn), 4);
+    assert_eq!(user_version(&conn), 5);
     assert_eq!(
         (runtime.as_str(), branch, head, effort, image),
         ("process", None, None, None, None)
@@ -221,6 +221,48 @@ fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_data
         "a job event needs its job"
     );
     assert!(conn.execute("UPDATE jobs SET runtime = 'vm' WHERE id = 1", []).is_err());
+}
+
+#[test]
+fn migration_five_adds_the_agent_column_with_an_empty_default_and_keeps_the_jobs() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.execute(
+        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
+         VALUES (1, 'dev', 'developer', 0, 1, 'claude', 'done', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 4).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    let agent: String = conn
+        .query_row("SELECT agent FROM jobs WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+
+    assert_eq!(user_version(&conn), 5);
+    assert_eq!(agent, "{}");
+    // The JSON check is enforced.
+    assert!(
+        conn.execute("UPDATE jobs SET agent = 'not json' WHERE id = 1", [])
+            .is_err()
+    );
 }
 
 #[test]

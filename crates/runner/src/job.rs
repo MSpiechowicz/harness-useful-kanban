@@ -11,7 +11,7 @@ use tokio::process::ChildStderr;
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::{sleep, timeout};
 
-use crate::claude::{self, Permissions};
+use crate::claude::{self, Floor};
 use crate::env::Vars;
 use crate::git::{Cleanup, Worktree};
 use crate::lines::{Line, LineReader};
@@ -27,7 +27,7 @@ const STDERR_WAIT: Duration = Duration::from_secs(2);
 pub struct Shared {
     pub work_dir: PathBuf,
     pub claude: PathBuf,
-    pub permissions: Permissions,
+    pub floor: Floor,
     /// The environment the agent gets, already cut down to what it may see.
     pub env: Vars,
 }
@@ -176,9 +176,9 @@ async fn run_agent(
         return Agent::Cancelled;
     }
 
-    let args = match claude::args(start, &shared.permissions) {
+    let args = match claude::args(start, &shared.floor, worktree.path()) {
         Ok(args) => args,
-        Err(message) => return Agent::Failed(message),
+        Err(error) => return Agent::Failed(error.to_string()),
     };
 
     let (process, pipes) = match Process::spawn(
@@ -362,6 +362,7 @@ mod tests {
             model: None,
             effort: None,
             runtime: Runtime::Process,
+            agent: harness_useful_kanban_protocol::AgentConfig::default(),
             repo: "/work/app".to_owned(),
             base_ref: "main".to_owned(),
             branch: "kanban/1".to_owned(),

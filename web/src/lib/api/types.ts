@@ -24,6 +24,23 @@ export type RuntimeKind = 'process' | 'docker';
 
 export type JobState = 'queued' | 'running' | 'parked' | 'done' | 'failed' | 'cancelled';
 
+/**
+ * What a role's agent may do and is asked to do, beyond the harness's safe defaults. Empty fields mean the defaults
+ * apply. Set per role on the daemon's board side (`[squad.<role>.agent]` in the config file for now).
+ */
+export interface AgentConfig {
+  /** The permission mode of the roles that write code; the read-only roles always run non-editing. */
+  permission_mode: string | null;
+  /** Extra tools a writing role's agent may use unasked, on top of the adapter's git allowlist. */
+  allowed_tools: string[];
+  /** Tools the agent may not use at all, on top of the adapter's defaults. */
+  disallowed_tools: string[];
+  /** Load the repository's CLAUDE.md into the agent's prompt (as prompt text, never as settings). */
+  claude_md: boolean;
+  /** An extra instruction for the role, appended to the role prompt. */
+  prompt: string | null;
+}
+
 /** One unit of work a role's seat does on a ticket. Times are RFC 3339 strings, like the rest of the API. */
 export interface Job {
   id: number;
@@ -43,6 +60,8 @@ export interface Job {
   runtime: RuntimeKind;
   /** The container image of a `docker` job. */
   image: string | null;
+  /** What the job's agent may do and is asked to do; copied from the role when the job was queued. */
+  agent: AgentConfig;
   state: JobState;
   result: string | null;
   /** The git branch the job works on; set when a runner takes it. */

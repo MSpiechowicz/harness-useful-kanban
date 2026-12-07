@@ -439,7 +439,7 @@ impl Session {
 
         self.owned.insert(job.id);
 
-        send(&mut self.socket, &DaemonMessage::Start(start))
+        send(&mut self.socket, &DaemonMessage::Start(Box::new(start)))
             .await
             .map_err(|_| Stop)
     }
@@ -495,6 +495,7 @@ async fn job_start(state: &AppState, job: &Job) -> Result<JobStart, String> {
         model: job.model.clone(),
         effort: job.effort,
         runtime,
+        agent: job.agent.clone(),
         repo: repo.to_string_lossy().into_owned(),
         base_ref: state.project.base_ref.clone(),
         branch,

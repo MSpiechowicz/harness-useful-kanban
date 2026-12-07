@@ -7,7 +7,7 @@ use harness_useful_kanban::cli::Flags;
 use harness_useful_kanban::config::{Config, ConfigError, DEFAULT_LISTEN};
 use harness_useful_kanban::project::Project;
 use harness_useful_kanban::squad::{Harness, RoleConfig, Squad};
-use harness_useful_kanban_protocol::{Effort, Runtime};
+use harness_useful_kanban_protocol::{AgentConfig, Effort, Runtime};
 use tempfile::TempDir;
 
 fn resolve(flags: &Flags, env: &[(&str, &str)]) -> Result<Config, ConfigError> {
@@ -380,4 +380,66 @@ fn a_bad_project_is_an_error_that_names_the_field() {
 
     let unknown = resolve_file("[project]\nbranch = \"x\"\n").unwrap_err();
     assert!(matches!(unknown, ConfigError::Parse { .. }));
+}
+
+#[test]
+fn the_agent_config_is_read_per_role_and_a_missing_table_gets_the_defaults() {
+    let config = resolve_file(
+        "[squad.developer.agent]\n\
+         permission_mode = \"dontAsk\"\n\
+         allowed_tools = [\"Bash(cargo test:*)\"]\n\
+         disallowed_tools = [\"Bash(git push:*)\"]\n\
+         claude_md = true\n\
+         prompt = \"Run the tests.\"\n\
+         \n\
+         [squad.reviewer.agent]\n\
+         disallowed_tools = [\"Bash\"]\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        config.squad.developer.agent,
+        AgentConfig {
+            permission_mode: Some("dontAsk".to_owned()),
+            allowed_tools: vec!["Bash(cargo test:*)".to_owned()],
+            disallowed_tools: vec!["Bash(git push:*)".to_owned()],
+            claude_md: true,
+            prompt: Some("Run the tests.".to_owned()),
+        }
+    );
+    assert_eq!(
+        config.squad.reviewer.agent,
+        AgentConfig {
+            disallowed_tools: vec!["Bash".to_owned()],
+            ..AgentConfig::default()
+        }
+    );
+    assert_eq!(config.squad.pm.agent, AgentConfig::default());
+}
+
+#[test]
+fn a_bad_agent_config_is_an_error_that_names_the_role() {
+    // A read-only role takes no permission mode and no allowlist.
+    let error = resolve_file("[squad.reviewer.agent]\npermission_mode = \"acceptEdits\"\n").unwrap_err();
+    assert!(error.to_string().contains("squad.reviewer.agent"), "{error}");
+    assert!(error.to_string().contains("only reads"), "{error}");
+
+    let error = resolve_file("[squad.pm.agent]\nallowed_tools = [\"Bash(git log:*)\"]\n").unwrap_err();
+    assert!(error.to_string().contains("squad.pm.agent"), "{error}");
+
+    // Unsafe CLI arguments are refused.
+    for (field, value) in [
+        ("permission_mode", "\"-p\""),
+        ("permission_mode", "\"two words\""),
+        ("allowed_tools", "[\"--dangerously-skip-permissions\"]"),
+        ("disallowed_tools", "[\"bad\\ntool\"]"),
+    ] {
+        let error = resolve_file(&format!("[squad.developer.agent]\n{field} = {value}\n")).unwrap_err();
+        assert!(error.to_string().contains("squad.developer.agent"), "{field}: {error}");
+    }
+
+    // Unknown keys are refused.
+    let error = resolve_file("[squad.developer.agent]\nspeed = 3\n").unwrap_err();
+    assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+    assert!(error.to_string().contains("speed"), "{error}");
 }

@@ -13,7 +13,7 @@ use harness_useful_kanban::project::Project;
 use harness_useful_kanban::squad::{RoleConfig, Squad};
 use harness_useful_kanban::store::{Actor, Store};
 use harness_useful_kanban_protocol::{Effort, Station};
-use harness_useful_runner::{DaemonUrl, Permissions, Settings, TokenSource};
+use harness_useful_runner::{DaemonUrl, Floor, Settings, TokenSource};
 use tempfile::TempDir;
 use tokio::sync::{broadcast, oneshot};
 use tokio::time::{sleep, timeout};
@@ -95,7 +95,7 @@ impl World {
             token: TokenSource::Value(TOKEN.to_owned()),
             claude: env!("CARGO_BIN_EXE_fake-claude").into(),
             work_dir: work_dir.clone(),
-            permissions: Permissions::default(),
+            floor: Floor::default(),
             // What a real runner would have: its own secrets next to what the agent needs.
             env: vec![
                 ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),

@@ -1,10 +1,12 @@
-//! The squad: what each role runs on (harness, model, effort and runtime) and how many seats it has.
+//! The squad: what each role runs on (harness, model, effort and runtime), what its agent may do and is asked to do
+//! (`agent`), and how many seats it has.
 //!
 //! In v0 the squad is the `[squad.<role>]` tables of the config file, read when the daemon starts. A role the file does
-//! not mention gets one seat and the `claude` harness with no model, no effort and the `process` runtime.
+//! not mention gets one seat, the `claude` harness with no model, no effort, the `process` runtime and the safe
+//! agent defaults.
 
 pub use harness_useful_kanban_protocol::Harness;
-use harness_useful_kanban_protocol::{Effort, Role, Runtime, RuntimeKind};
+use harness_useful_kanban_protocol::{AgentConfig, AgentError, Effort, Role, Runtime, RuntimeKind};
 use serde::Deserialize;
 
 /// The longest model name, in characters.
@@ -23,6 +25,8 @@ pub struct RoleConfig {
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub runtime: Runtime,
+    /// What the role's agent may do and is asked to do, beyond the harness's safe defaults; travels in `job.start`.
+    pub agent: AgentConfig,
     pub seats: u32,
 }
 
@@ -33,6 +37,7 @@ impl Default for RoleConfig {
             model: None,
             effort: None,
             runtime: Runtime::Process,
+            agent: AgentConfig::default(),
             seats: SEATS,
         }
     }
@@ -65,6 +70,9 @@ pub enum SquadError {
 
     #[error("`squad.{role}.image` must be 1 to {MAX_IMAGE_CHARS} characters without whitespace, not starting with `-`")]
     Image { role: Role },
+
+    #[error("`squad.{role}.agent` is invalid: {source}")]
+    Agent { role: Role, source: AgentError },
 }
 
 /// The config of every role.
@@ -115,6 +123,37 @@ struct RoleFile {
     effort: Option<String>,
     runtime: Option<String>,
     image: Option<String>,
+    agent: Option<AgentFile>,
+}
+
+/// A `[squad.<role>.agent]` table as the file writes it: what the role's agent may do and is asked to do, beyond the
+/// safe defaults. Everything left out keeps the default.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentFile {
+    permission_mode: Option<String>,
+    allowed_tools: Option<Vec<String>>,
+    disallowed_tools: Option<Vec<String>>,
+    claude_md: Option<bool>,
+    prompt: Option<String>,
+}
+
+impl AgentFile {
+    fn resolve(self, role: Role) -> Result<AgentConfig, SquadError> {
+        let agent = AgentConfig {
+            permission_mode: self.permission_mode,
+            allowed_tools: self.allowed_tools.unwrap_or_default(),
+            disallowed_tools: self.disallowed_tools.unwrap_or_default(),
+            claude_md: self.claude_md.unwrap_or(false),
+            prompt: self.prompt,
+        };
+
+        agent
+            .validate(role)
+            .map_err(|source| SquadError::Agent { role, source })?;
+
+        Ok(agent)
+    }
 }
 
 impl SquadFile {
@@ -157,6 +196,11 @@ fn resolve_role(role: Role, file: Option<RoleFile>) -> Result<RoleConfig, SquadE
         model: file.model,
         effort,
         runtime: resolve_runtime(role, file.runtime, file.image)?,
+        agent: file
+            .agent
+            .map(|agent| agent.resolve(role))
+            .transpose()?
+            .unwrap_or_default(),
         seats: SEATS,
     })
 }

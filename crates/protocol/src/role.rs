@@ -56,6 +56,11 @@ impl Role {
         }
     }
 
+    /// True for the roles that change the repository (the developer and the tester); the others only read.
+    pub const fn writes(self) -> bool {
+        matches!(self, Self::Developer | Self::Tester)
+    }
+
     /// The role that works `station`; none for a station nobody works (the backlog, the approval, the merge, done).
     pub const fn for_station(station: Station) -> Option<Self> {
         match station {
@@ -99,6 +104,13 @@ mod tests {
             let json = serde_json::to_string(&role).unwrap();
             assert_eq!(json, format!("\"{}\"", role.as_str()));
             assert_eq!(serde_json::from_str::<Role>(&json).unwrap(), role);
+        }
+    }
+
+    #[test]
+    fn only_the_developer_and_the_tester_write() {
+        for role in Role::ALL {
+            assert_eq!(role.writes(), matches!(role, Role::Developer | Role::Tester));
         }
     }
 

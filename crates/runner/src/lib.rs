@@ -21,7 +21,7 @@ pub mod token;
 use std::future::Future;
 use std::path::PathBuf;
 
-pub use claude::Permissions;
+pub use claude::Floor;
 pub use connection::Backoff;
 pub use daemon_url::DaemonUrl;
 pub use token::{TokenError, TokenSource};
@@ -38,7 +38,9 @@ pub struct Settings {
     pub claude: PathBuf,
     /// Where jobs make their worktrees.
     pub work_dir: PathBuf,
-    pub permissions: Permissions,
+    /// The machine owner's safety floor: what a job may ask for beyond the safe defaults (e.g. `bypassPermissions`
+    /// with `--allow-bypass`). What each role's agent is configured with arrives per job, from the daemon.
+    pub floor: Floor,
     /// The runner's own environment. The agent CLI gets only an allowlisted part of it (see [`env::child_env`]).
     pub env: env::Vars,
 }

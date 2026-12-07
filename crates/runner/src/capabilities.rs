@@ -8,6 +8,7 @@ use harness_useful_kanban_protocol::{Capabilities, CliInfo, Harness, JobStart, R
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::claude::{self, Floor};
 use crate::env::{Vars, child_env};
 
 /// How long `claude --version` may take.
@@ -51,8 +52,9 @@ impl Offers {
             .any(|cli| cli.name == Harness::Claude.as_str())
     }
 
-    /// Why this runner cannot run `start`, if it cannot.
-    pub fn refusal(&self, start: &JobStart) -> Option<String> {
+    /// Why this runner cannot run `start`, if it cannot: a CLI or runtime it does not offer, or an agent
+    /// configuration that asks for more than the machine owner's `floor` allows.
+    pub fn refusal(&self, start: &JobStart, floor: &Floor) -> Option<String> {
         let harness = start.harness.as_str();
 
         if !self.capabilities.clis.iter().any(|cli| cli.name == harness) {
@@ -63,6 +65,12 @@ impl Offers {
 
         if !self.capabilities.runtimes.contains(&runtime) {
             return Some(format!("this runner does not offer {runtime}"));
+        }
+
+        if start.harness == Harness::Claude
+            && let Err(error) = claude::check(start, floor)
+        {
+            return Some(error.to_string());
         }
 
         None
@@ -95,7 +103,7 @@ async fn claude_version(claude: &Path, env: &Vars) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use harness_useful_kanban_protocol::{Limits, Role, Runtime, TicketBrief};
+    use harness_useful_kanban_protocol::{AgentConfig, Limits, Role, Runtime, TicketBrief};
 
     use super::*;
 
@@ -132,6 +140,7 @@ mod tests {
             model: None,
             effort: None,
             runtime,
+            agent: AgentConfig::default(),
             repo: "/work/app".to_owned(),
             base_ref: "main".to_owned(),
             branch: "kanban/1".to_owned(),
@@ -142,14 +151,17 @@ mod tests {
 
     #[test]
     fn a_claude_process_job_is_accepted_when_claude_is_offered() {
-        assert_eq!(offers(true).refusal(&start(Harness::Claude, Runtime::Process)), None);
+        assert_eq!(
+            offers(true).refusal(&start(Harness::Claude, Runtime::Process), &Floor::default()),
+            None
+        );
     }
 
     #[test]
     fn another_harness_is_refused_by_name() {
         assert_eq!(
             offers(true)
-                .refusal(&start(Harness::Codex, Runtime::Process))
+                .refusal(&start(Harness::Codex, Runtime::Process), &Floor::default())
                 .as_deref(),
             Some("this runner does not offer codex")
         );
@@ -162,7 +174,9 @@ mod tests {
         };
 
         assert_eq!(
-            offers(true).refusal(&start(Harness::Claude, docker)).as_deref(),
+            offers(true)
+                .refusal(&start(Harness::Claude, docker), &Floor::default())
+                .as_deref(),
             Some("this runner does not offer docker")
         );
     }
@@ -171,9 +185,27 @@ mod tests {
     fn claude_is_refused_when_it_was_not_found() {
         assert_eq!(
             offers(false)
-                .refusal(&start(Harness::Claude, Runtime::Process))
+                .refusal(&start(Harness::Claude, Runtime::Process), &Floor::default())
                 .as_deref(),
             Some("this runner does not offer claude")
         );
+    }
+
+    #[test]
+    fn a_job_that_asks_past_the_floor_is_refused_like_an_offered_cli() {
+        let mut job = start(Harness::Claude, Runtime::Process);
+        job.agent.permission_mode = Some("bypassPermissions".to_owned());
+
+        assert_eq!(
+            offers(true).refusal(&job, &Floor::default()).as_deref(),
+            Some(
+                "the permission mode bypassPermissions switches every check off; start the runner with --allow-bypass to allow it"
+            )
+        );
+        assert_eq!(offers(true).refusal(&job, &Floor { allow_bypass: true }), None);
+
+        let mut bad = start(Harness::Claude, Runtime::Process);
+        bad.agent.allowed_tools = vec!["--dangerously-skip-permissions".to_owned()];
+        assert!(offers(true).refusal(&bad, &Floor { allow_bypass: true }).is_some());
     }
 }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use harness_useful_kanban_protocol::PROTOCOL_VERSION;
 
-use crate::claude::Permissions;
+use crate::claude::Floor;
 use crate::daemon_url::{DEFAULT_URL, DaemonUrl};
 use crate::env::Vars;
 use crate::token::{TokenSource, default_token_file, var};
@@ -41,9 +41,10 @@ pub fn usage() -> String {
          \x20 --token-file <path>        the file that holds the daemon's token (the token itself goes in HARNESS_KANBAN_TOKEN)\n\
          \x20 --claude <path>            the claude program (default: claude)\n\
          \x20 --work-dir <path>          where jobs make their worktrees (default: <data folder>/{APP_FOLDER}/work)\n\
-         \x20 --permission-mode <mode>   the permission mode of the roles that write code (default: acceptEdits)\n\
-         \x20 --allowed-tool <tool>      a tool the roles that write code may use unasked; repeatable\n\
-         \x20 --allow-bypass             allow --permission-mode bypassPermissions"
+         \x20 --allow-bypass             the safety floor: allow a job to ask for the bypassPermissions permission mode\n\
+         \n\
+         What an agent may do beyond the safe defaults is configured per role on the daemon's board\n\
+         ([squad.<role>.agent]); it arrives with every job. This runner only adds its floor on top."
     )
 }
 
@@ -71,8 +72,6 @@ struct Flags {
     token_file: Option<PathBuf>,
     claude: Option<PathBuf>,
     work_dir: Option<PathBuf>,
-    permission_mode: Option<String>,
-    allowed_tools: Vec<String>,
     allow_bypass: bool,
 }
 
@@ -101,10 +100,7 @@ fn parse_run(args: Vec<OsString>, env: Vars) -> Result<Settings, UsageError> {
             continue;
         }
 
-        if !matches!(
-            name,
-            "--daemon" | "--token-file" | "--claude" | "--work-dir" | "--permission-mode" | "--allowed-tool"
-        ) {
+        if !matches!(name, "--daemon" | "--token-file" | "--claude" | "--work-dir") {
             return Err(UsageError(format!("unknown option `{text}`")));
         }
 
@@ -130,9 +126,7 @@ fn store(flags: &mut Flags, name: &str, value: OsString) -> Result<(), UsageErro
         "--daemon" => flags.daemon = Some(text(value)?),
         "--token-file" => flags.token_file = Some(PathBuf::from(value)),
         "--claude" => flags.claude = Some(PathBuf::from(value)),
-        "--work-dir" => flags.work_dir = Some(PathBuf::from(value)),
-        "--permission-mode" => flags.permission_mode = Some(text(value)?),
-        _ => flags.allowed_tools.push(text(value)?),
+        _ => flags.work_dir = Some(PathBuf::from(value)),
     }
 
     Ok(())
@@ -166,15 +160,16 @@ fn settings(flags: Flags, env: Vars) -> Result<Settings, UsageError> {
             .ok_or_else(|| UsageError("cannot find a data folder for the worktrees; pass --work-dir".to_owned()))?,
     };
 
-    let permissions = Permissions::new(flags.permission_mode, flags.allowed_tools, flags.allow_bypass)
-        .map_err(|error| UsageError(error.to_string()))?;
+    let floor = Floor {
+        allow_bypass: flags.allow_bypass,
+    };
 
     Ok(Settings {
         daemon,
         token,
         claude: flags.claude.unwrap_or_else(|| PathBuf::from("claude")),
         work_dir,
-        permissions,
+        floor,
         env,
     })
 }
@@ -270,8 +265,7 @@ mod tests {
                 "--claude",
                 "/bin/fake",
                 "--work-dir=/w",
-                "--allowed-tool",
-                "Bash(cargo test:*)",
+                "--allow-bypass",
             ],
             &[],
         )
@@ -279,6 +273,7 @@ mod tests {
 
         assert_eq!(settings.daemon.runner_url(), "ws://127.0.0.1:1/runner");
         assert_eq!(settings.claude, PathBuf::from("/bin/fake"));
+        assert_eq!(settings.floor, Floor { allow_bypass: true });
     }
 
     #[test]
@@ -301,19 +296,22 @@ mod tests {
     }
 
     #[test]
-    fn bypass_needs_its_own_flag() {
-        let base = [
-            "run",
-            "--token-file",
-            "/t",
-            "--work-dir",
-            "/w",
-            "--permission-mode",
-            "bypassPermissions",
-        ];
+    fn the_floor_defaults_to_refusing_bypass() {
+        let settings = run(&["run", "--token-file", "/t", "--work-dir", "/w"], &[]).unwrap();
 
-        assert!(run(&base, &[]).is_err());
-        assert!(run(&[&base[..], &["--allow-bypass"]].concat(), &[]).is_ok());
+        assert_eq!(settings.floor, Floor { allow_bypass: false });
+    }
+
+    #[test]
+    fn the_permission_flags_moved_to_the_role_config_and_are_unknown_here() {
+        for arguments in [
+            &["run", "--permission-mode", "bypassPermissions"][..],
+            &["run", "--allowed-tool", "Bash(cargo test:*)"][..],
+        ] {
+            let error = run(&[arguments, &["--token-file", "/t", "--work-dir", "/w"]].concat(), &[]).unwrap_err();
+
+            assert!(error.0.contains("unknown option"), "{arguments:?}: {error}");
+        }
     }
 
     #[test]

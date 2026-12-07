@@ -41,6 +41,28 @@ repo = "/home/me/app"  # an existing folder: the git repository the jobs work in
 base_ref = "HEAD"      # optional: the ref a job's branch starts from
 ```
 
+### Agent configuration per role
+
+Each role's agent can be configured on top of the safe defaults (`[squad.<role>.agent]`). Everything left out keeps
+the default, and the whole config travels with the job in `job.start`, so a runner needs no per-role setup:
+
+```toml
+[squad.developer.agent]
+permission_mode = "dontAsk"                  # optional; only the roles that write code (developer, tester) take one
+allowed_tools = ["Bash(cargo test:*)"]      # optional; extra tools a writing role may use unasked
+disallowed_tools = ["Bash(git push:*)"]      # optional; tools no role may use at all
+claude_md = true                             # optional; append the repo's CLAUDE.md to the prompt (as prompt text, never as settings)
+prompt = "Always run the tests first."      # optional; an extra role instruction appended to the role prompt
+```
+
+The safe defaults every job gets, which this config only narrows or extends: no settings files, no customizations
+(`--safe-mode`), no MCP servers, the git-only Bash allowlist for writing roles, and no Edit/Write tools for the
+read-only roles (pm, designer, reviewer). A read-only role cannot take a permission mode or an allowlist.
+
+The runner keeps a hard safety floor of its own, set by the machine owner at start: `bypassPermissions` is refused
+unless the runner runs with `--allow-bypass`, and a job asking for more than the floor (or for an unsafe value) is
+refused, like a CLI the runner does not offer. The env allowlist and the process kill always apply.
+
 A runner takes the oldest queued job whose harness and runtime it offers. A `docker` job waits until a runner that
 offers docker connects; no runner does yet. A job fails when a runner takes it and the config has no `[project] repo`.
 

@@ -6,7 +6,7 @@
 use std::error::Error;
 use std::str::FromStr;
 
-use harness_useful_kanban_protocol::{Effort, Harness, JobKey, Role, Runtime, RuntimeKind, Station};
+use harness_useful_kanban_protocol::{AgentConfig, Effort, Harness, JobKey, Role, Runtime, RuntimeKind, Station};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::json;
@@ -18,7 +18,7 @@ use crate::model::{ActivityEvent, Job, JobPage, JobState, RoleStatus, SeatStatus
 use crate::squad::{Squad, seat_ids};
 
 const JOB_COLUMNS: &str = "id, ticket_id, station, role, round, attempt, seat, harness, model, state, result, \
-                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image";
+                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image, agent";
 
 /// A job after a mutation, and the row that logged it (none when nothing changed).
 pub(super) struct Changed {
@@ -46,6 +46,10 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let started_at: Option<i64> = row.get(12)?;
     let finished_at: Option<i64> = row.get(13)?;
     let effort: Option<String> = row.get(17)?;
+    let agent: String = row.get(20)?;
+
+    let agent: AgentConfig = serde_json::from_str(&agent)
+        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(20, Type::Text, Box::new(error)))?;
 
     Ok(Job {
         id: row.get(0)?,
@@ -71,6 +75,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
             .transpose()?,
         runtime: parsed(row, 18)?,
         image: row.get(19)?,
+        agent,
         state: parsed(row, 9)?,
         result: row.get(10)?,
         branch: row.get(15)?,
@@ -136,8 +141,8 @@ pub(super) fn page(conn: &Connection, query: JobQuery) -> Result<JobPage, StoreE
     Ok(JobPage { items, next_before })
 }
 
-/// Queues a job for the ticket at its current station, on what the station's role runs on: its harness, model, effort
-/// and runtime.
+/// Queues a job for the ticket at its current station, on what the station's role runs on: its harness, model, effort,
+/// runtime and agent config, all copied into the job so a later config change does not move what is already queued.
 pub(super) fn dispatch(
     conn: &mut Connection,
     squad: &Squad,
@@ -177,10 +182,13 @@ pub(super) fn dispatch(
         Runtime::Docker { image } => Some(image.as_str()),
     };
 
+    let agent = serde_json::to_string(&config.agent)
+        .map_err(|error| StoreError::Conflict(format!("cannot store the {role} agent config: {error}")))?;
+
     tx.execute(
-        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, model, effort, runtime, image, state,
-                           created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', ?11, ?11)",
+        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, model, effort, runtime, image, agent,
+                           state, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?12)",
         params![
             ticket_id,
             station.as_str(),
@@ -192,6 +200,7 @@ pub(super) fn dispatch(
             config.effort.map(Effort::as_str),
             config.runtime.kind().as_str(),
             image,
+            agent,
             now
         ],
     )?;
@@ -458,6 +467,7 @@ pub(super) fn squad_status(conn: &Connection, squad: &Squad) -> Result<SquadStat
                     Runtime::Process => None,
                     Runtime::Docker { image } => Some(image.clone()),
                 },
+                agent: config.agent.clone(),
                 seats,
                 queued,
             }

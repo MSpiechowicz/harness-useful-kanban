@@ -1,9 +1,12 @@
 //! The Claude Code adapter: the command line a job runs with, and the prompt it is given on stdin.
 //!
-//! The flags are the ones `claude --help` shows for Claude Code 2.1.337. Anything the agent might do beyond reading
-//! the repository is decided here by the role and the runner's permission policy, never by the daemon.
+//! The flags are the ones `claude --help` shows for Claude Code 2.1.337. What the agent may do beyond the safe
+//! defaults comes with the job (`JobStart::agent`, set per role on the board side); what the runner lets it ask for
+//! at all is the machine owner's safety floor ([`Floor`]), never the daemon's.
 
-use harness_useful_kanban_protocol::{JobStart, Role};
+use std::path::Path;
+
+use harness_useful_kanban_protocol::{AgentError, JobStart, Role};
 
 /// The values `claude --permission-mode` accepts.
 pub const PERMISSION_MODES: [&str; 6] = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
@@ -46,7 +49,7 @@ const SAFE_MODE: &str = "--safe-mode";
 /// The MCP configuration of every job: no servers, so the user's own (which may hold the board's token) stay unloaded.
 const NO_MCP_SERVERS: &str = r#"{"mcpServers":{}}"#;
 
-/// Why the runner's permission flags are refused.
+/// Why a job's agent configuration is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PermissionError {
     #[error(
@@ -58,56 +61,63 @@ pub enum PermissionError {
         "the permission mode bypassPermissions switches every check off; start the runner with --allow-bypass to allow it"
     )]
     BypassNotAllowed,
+
+    #[error("the job's agent configuration is invalid: {0}")]
+    Config(#[from] AgentError),
+
+    #[error("refusing the model name `{0}`")]
+    Model(String),
 }
 
-/// What the runner lets the agent do, as the operator chose.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Permissions {
-    edit_mode: String,
-    extra_tools: Vec<String>,
+/// The runner's hard safety floor, set by the machine owner when the runner starts: the only thing beyond the safe
+/// defaults a job may ask for. The env allowlist and the process kill always apply and are not part of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Floor {
+    /// Allow a job to ask for the `bypassPermissions` permission mode, which switches every check off.
+    pub allow_bypass: bool,
 }
 
-impl Default for Permissions {
-    fn default() -> Self {
-        Self {
-            edit_mode: EDIT_MODE.to_owned(),
-            extra_tools: Vec::new(),
-        }
+/// The floor on what `start` asks for: the agent config must be well formed for the role and within what `floor`
+/// allows. A job that asks for more is refused, like a CLI the runner does not offer.
+pub fn check(start: &JobStart, floor: &Floor) -> Result<(), PermissionError> {
+    start.agent.validate(start.role)?;
+
+    mode_of(start, floor).map(|_| ())
+}
+
+/// The permission mode the job runs in, after the floor: a writing role's configured mode (or the default), a
+/// read-only role always the non-editing one, whatever it asks for.
+fn mode_of<'a>(start: &'a JobStart, floor: &Floor) -> Result<&'a str, PermissionError> {
+    if !start.role.writes() {
+        return Ok(READ_ONLY_MODE);
     }
-}
 
-impl Permissions {
-    /// `mode` and `tools` apply to the roles that write; the others always read only. `bypassPermissions` is
-    /// refused unless `allow_bypass` is set.
-    pub fn new(mode: Option<String>, tools: Vec<String>, allow_bypass: bool) -> Result<Self, PermissionError> {
-        let edit_mode = match mode {
-            None => EDIT_MODE.to_owned(),
-            Some(mode) if !PERMISSION_MODES.contains(&mode.as_str()) => return Err(PermissionError::UnknownMode(mode)),
-            Some(mode) if mode == BYPASS_MODE && !allow_bypass => return Err(PermissionError::BypassNotAllowed),
-            Some(mode) => mode,
-        };
+    let mode = start.agent.permission_mode.as_deref().unwrap_or(EDIT_MODE);
 
-        Ok(Self {
-            edit_mode,
-            extra_tools: tools,
-        })
+    if !PERMISSION_MODES.contains(&mode) {
+        return Err(PermissionError::UnknownMode(mode.to_owned()));
     }
+
+    if mode == BYPASS_MODE && !floor.allow_bypass {
+        return Err(PermissionError::BypassNotAllowed);
+    }
+
+    Ok(mode)
 }
 
-/// True for the roles that change the repository.
-pub const fn writes(role: Role) -> bool {
-    matches!(role, Role::Developer | Role::Tester)
-}
+/// The arguments of `claude` for `start`, in the worktree at `worktree`. The prompt is not among them: it goes on
+/// stdin.
+pub fn args(start: &JobStart, floor: &Floor, worktree: &Path) -> Result<Vec<String>, PermissionError> {
+    start.agent.validate(start.role)?;
+    let mode = mode_of(start, floor)?;
 
-/// The arguments of `claude` for `start`. The prompt is not among them: it goes on stdin.
-pub fn args(start: &JobStart, permissions: &Permissions) -> Result<Vec<String>, String> {
     let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose"]
         .map(str::to_owned)
         .into();
 
     if let Some(model) = &start.model {
         if model.is_empty() || model.starts_with('-') {
-            return Err(format!("refusing the model name `{model}`"));
+            return Err(PermissionError::Model(model.clone()));
         }
 
         args.extend(["--model".to_owned(), model.clone()]);
@@ -117,12 +127,6 @@ pub fn args(start: &JobStart, permissions: &Permissions) -> Result<Vec<String>, 
         args.extend(["--effort".to_owned(), effort.to_string()]);
     }
 
-    let mode = if writes(start.role) {
-        permissions.edit_mode.as_str()
-    } else {
-        READ_ONLY_MODE
-    };
-
     // Nobody answers a permission question in a job: what would ask is denied.
     args.extend([
         "--permission-mode".to_owned(),
@@ -131,16 +135,29 @@ pub fn args(start: &JobStart, permissions: &Permissions) -> Result<Vec<String>, 
         "none".to_owned(),
     ]);
 
-    if writes(start.role) {
+    if start.role.writes() {
         args.push("--allowedTools".to_owned());
         args.extend(GIT_ALLOWLIST.map(str::to_owned));
-        args.extend(permissions.extra_tools.iter().cloned());
-    } else {
-        // Bash stays, for the read-only git commands; the editing tools do not.
-        args.push("--disallowedTools".to_owned());
-        args.extend(EDIT_TOOLS.map(str::to_owned));
+        args.extend(start.agent.allowed_tools.iter().cloned());
     }
 
+    // Bash stays for the read-only roles, for the read-only git commands; the editing tools do not.
+    let disallowed: Vec<String> = if start.role.writes() {
+        start.agent.disallowed_tools.clone()
+    } else {
+        EDIT_TOOLS
+            .map(str::to_owned)
+            .into_iter()
+            .chain(start.agent.disallowed_tools.iter().cloned())
+            .collect()
+    };
+
+    if !disallowed.is_empty() {
+        args.push("--disallowedTools".to_owned());
+        args.extend(disallowed);
+    }
+
+    // The safe defaults, never overridden: no settings files, no customizations, no MCP servers.
     args.extend(["--setting-sources".to_owned(), SETTING_SOURCES.to_owned()]);
     args.push(SAFE_MODE.to_owned());
 
@@ -149,6 +166,17 @@ pub fn args(start: &JobStart, permissions: &Permissions) -> Result<Vec<String>, 
         "--mcp-config".to_owned(),
         NO_MCP_SERVERS.to_owned(),
     ]);
+
+    // The repository's CLAUDE.md, when the role asks for it: appended as prompt text, never loaded as settings, so
+    // it cannot grant permissions or hooks.
+    if start.agent.claude_md {
+        let docs = worktree.join("CLAUDE.md");
+
+        if docs.is_file() {
+            args.push("--append-system-prompt-file".to_owned());
+            args.push(docs.to_string_lossy().into_owned());
+        }
+    }
 
     Ok(args)
 }
@@ -179,7 +207,11 @@ pub fn prompt(start: &JobStart) -> String {
         instruction = instruction(role),
     );
 
-    if writes(role) {
+    if let Some(extra) = &start.agent.prompt {
+        prompt.push_str(&format!("\nRole instruction from the squad config:\n{extra}\n"));
+    }
+
+    if role.writes() {
         prompt.push_str(&format!(
             "- Put these trailers on every commit message, after a blank line:\n\
              Kanban-Ticket: #{id}\n\
@@ -218,7 +250,7 @@ fn instruction(role: Role) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use harness_useful_kanban_protocol::{Effort, Harness, Limits, Runtime, TicketBrief};
+    use harness_useful_kanban_protocol::{AgentConfig, Effort, Harness, Limits, Role, Runtime, TicketBrief};
 
     use super::*;
 
@@ -236,6 +268,7 @@ mod tests {
             model: Some("opus".to_owned()),
             effort: Some(Effort::High),
             runtime: Runtime::Process,
+            agent: AgentConfig::default(),
             repo: "/work/app".to_owned(),
             base_ref: "main".to_owned(),
             branch: "kanban/12".to_owned(),
@@ -244,8 +277,13 @@ mod tests {
         }
     }
 
+    /// The worktree a job would run in; it holds no CLAUDE.md unless a test makes one.
+    fn worktree() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
     fn args_of(role: Role) -> Vec<String> {
-        args(&start(role), &Permissions::default()).unwrap()
+        args(&start(role), &Floor::default(), worktree().path()).unwrap()
     }
 
     fn after<'a>(args: &'a [String], flag: &str) -> &'a str {
@@ -314,7 +352,7 @@ mod tests {
         job.model = None;
         job.effort = None;
 
-        let args = args(&job, &Permissions::default()).unwrap();
+        let args = args(&job, &Floor::default(), worktree().path()).unwrap();
 
         assert!(!args.contains(&"--model".to_owned()));
         assert!(!args.contains(&"--effort".to_owned()));
@@ -323,13 +361,7 @@ mod tests {
     #[test]
     fn a_read_only_role_gets_a_non_editing_mode_and_no_allowlist() {
         for role in [Role::Pm, Role::Designer, Role::Reviewer] {
-            let permissions = Permissions::new(
-                Some("acceptEdits".to_owned()),
-                vec!["Bash(cargo test:*)".to_owned()],
-                false,
-            )
-            .unwrap();
-            let args = args(&start(role), &permissions).unwrap();
+            let args = args_of(role);
 
             assert_eq!(after(&args, "--permission-mode"), "manual");
             assert!(!args.contains(&"--allowedTools".to_owned()));
@@ -363,41 +395,98 @@ mod tests {
     }
 
     #[test]
-    fn the_operators_mode_and_tools_apply_to_the_writing_roles() {
-        let permissions =
-            Permissions::new(Some("dontAsk".to_owned()), vec!["Bash(cargo test:*)".to_owned()], false).unwrap();
-        let args = args(&start(Role::Tester), &permissions).unwrap();
+    fn the_role_configs_mode_and_tools_apply_to_the_writing_roles() {
+        let mut job = start(Role::Tester);
+        job.agent.permission_mode = Some("dontAsk".to_owned());
+        job.agent.allowed_tools = vec!["Bash(cargo test:*)".to_owned()];
+
+        let args = args(&job, &Floor::default(), worktree().path()).unwrap();
 
         assert_eq!(after(&args, "--permission-mode"), "dontAsk");
         assert!(args.contains(&"Bash(cargo test:*)".to_owned()));
     }
 
     #[test]
-    fn bypass_permissions_is_refused_unless_allowed() {
+    fn disallowed_tools_reach_the_command_line_for_any_role() {
+        let mut writer = start(Role::Developer);
+        writer.agent.disallowed_tools = vec!["Bash(git push:*)".to_owned()];
+        let writer_args = args(&writer, &Floor::default(), worktree().path()).unwrap();
+
+        assert_eq!(after(&writer_args, "--disallowedTools"), "Bash(git push:*)");
+
+        let mut reader = start(Role::Reviewer);
+        reader.agent.disallowed_tools = vec!["Bash".to_owned()];
+        let reader_args = args(&reader, &Floor::default(), worktree().path()).unwrap();
+        let at = reader_args.iter().position(|arg| arg == "--disallowedTools").unwrap();
+
+        assert_eq!(reader_args[at + 1..at + 5], ["Edit", "Write", "NotebookEdit", "Bash"]);
+    }
+
+    #[test]
+    fn bypass_permissions_is_refused_unless_the_floor_allows_it() {
+        let mut job = start(Role::Developer);
+        job.agent.permission_mode = Some("bypassPermissions".to_owned());
+
         assert_eq!(
-            Permissions::new(Some("bypassPermissions".to_owned()), Vec::new(), false),
+            args(&job, &Floor::default(), worktree().path()),
             Err(PermissionError::BypassNotAllowed)
         );
+        assert_eq!(check(&job, &Floor::default()), Err(PermissionError::BypassNotAllowed));
 
-        let allowed = Permissions::new(Some("bypassPermissions".to_owned()), Vec::new(), true).unwrap();
-
+        let floor = Floor { allow_bypass: true };
         assert_eq!(
-            after(&args(&start(Role::Developer), &allowed).unwrap(), "--permission-mode"),
+            after(&args(&job, &floor, worktree().path()).unwrap(), "--permission-mode"),
             "bypassPermissions"
         );
+
         // Even then a reviewer only reads.
+        let mut reader = start(Role::Reviewer);
+        reader.agent.permission_mode = None;
         assert_eq!(
-            after(&args(&start(Role::Reviewer), &allowed).unwrap(), "--permission-mode"),
+            after(&args(&reader, &floor, worktree().path()).unwrap(), "--permission-mode"),
             "manual"
         );
     }
 
     #[test]
     fn an_unknown_mode_is_refused() {
+        let mut job = start(Role::Developer);
+        job.agent.permission_mode = Some("yolo".to_owned());
+
         assert_eq!(
-            Permissions::new(Some("yolo".to_owned()), Vec::new(), true),
+            args(&job, &Floor { allow_bypass: true }, worktree().path()),
             Err(PermissionError::UnknownMode("yolo".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_read_only_role_cannot_ask_for_a_mode_or_an_allowlist() {
+        let mut job = start(Role::Reviewer);
+        job.agent.permission_mode = Some("acceptEdits".to_owned());
+
+        assert!(matches!(
+            args(&job, &Floor { allow_bypass: true }, worktree().path()),
+            Err(PermissionError::Config(_))
+        ));
+
+        let mut job = start(Role::Pm);
+        job.agent.allowed_tools = vec!["Bash(git log:*)".to_owned()];
+
+        assert!(matches!(
+            check(&job, &Floor { allow_bypass: true }),
+            Err(PermissionError::Config(_))
+        ));
+    }
+
+    #[test]
+    fn an_unsafe_tool_pattern_is_refused() {
+        let mut job = start(Role::Developer);
+        job.agent.allowed_tools = vec!["--dangerously-skip-permissions".to_owned()];
+
+        assert!(matches!(
+            args(&job, &Floor { allow_bypass: true }, worktree().path()),
+            Err(PermissionError::Config(_))
+        ));
     }
 
     #[test]
@@ -405,7 +494,36 @@ mod tests {
         let mut job = start(Role::Developer);
         job.model = Some("--dangerously-skip-permissions".to_owned());
 
-        assert!(args(&job, &Permissions::default()).is_err());
+        assert_eq!(
+            args(&job, &Floor::default(), worktree().path()),
+            Err(PermissionError::Model("--dangerously-skip-permissions".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_repo_claude_md_is_appended_as_prompt_text_only_when_asked_and_present() {
+        let dir = worktree();
+        let mut job = start(Role::Developer);
+
+        // Not asked: no flag, even when the file is there.
+        std::fs::write(dir.path().join("CLAUDE.md"), "# Rules\n").unwrap();
+        let plain = args(&job, &Floor::default(), dir.path()).unwrap();
+        assert!(!plain.contains(&"--append-system-prompt-file".to_owned()));
+
+        // Asked and present: appended by path, with the other safe defaults still on.
+        job.agent.claude_md = true;
+        let with_docs = args(&job, &Floor::default(), dir.path()).unwrap();
+        assert_eq!(
+            after(&with_docs, "--append-system-prompt-file"),
+            dir.path().join("CLAUDE.md").to_string_lossy().as_ref()
+        );
+        assert_eq!(after(&with_docs, "--setting-sources"), "");
+        assert!(with_docs.iter().any(|arg| arg == "--safe-mode"));
+
+        // Asked but missing: no flag, no error.
+        let empty = worktree();
+        let missing = args(&job, &Floor::default(), empty.path()).unwrap();
+        assert!(!missing.contains(&"--append-system-prompt-file".to_owned()));
     }
 
     #[test]
@@ -425,5 +543,15 @@ mod tests {
         let prompt = prompt(&start(Role::Reviewer));
 
         assert!(!prompt.contains("Kanban-Ticket:"));
+    }
+
+    #[test]
+    fn the_extra_role_prompt_is_appended() {
+        let mut job = start(Role::Developer);
+        job.agent.prompt = Some("Always run cargo test.".to_owned());
+
+        let prompt = prompt(&job);
+
+        assert!(prompt.contains("Role instruction from the squad config:\nAlways run cargo test.\n"));
     }
 }

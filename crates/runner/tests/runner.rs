@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use harness_useful_runner::{DaemonUrl, Permissions, RunError, Settings, TokenSource};
+use harness_useful_runner::{DaemonUrl, Floor, RunError, Settings, TokenSource};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::{TcpListener, TcpStream};
@@ -87,7 +87,7 @@ fn settings(mock: &Mock, claude: &str, work_dir: &TempDir) -> Settings {
         token: TokenSource::Value(TOKEN.to_owned()),
         claude: claude.into(),
         work_dir: work_dir.path().to_owned(),
-        permissions: Permissions::default(),
+        floor: Floor::default(),
         env: Vec::new(),
     }
 }
@@ -460,7 +460,7 @@ fn a_settings_value_does_not_print_the_token() {
         token: TokenSource::Value(TOKEN.to_owned()),
         claude: "claude".into(),
         work_dir: "/w".into(),
-        permissions: Permissions::default(),
+        floor: Floor::default(),
         env: vec![(OsString::from("A"), OsString::from("b"))],
     };
 

@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use harness_useful_kanban::model::Job;
 use harness_useful_kanban::project::Project;
 use harness_useful_kanban::squad::{Harness, RoleConfig, Squad};
-use harness_useful_kanban_protocol::{DaemonMessage, Effort, JobStart, Role, Runtime};
+use harness_useful_kanban_protocol::{AgentConfig, DaemonMessage, Effort, JobStart, Role, Runtime};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
@@ -332,7 +332,7 @@ async fn a_runner_is_given_a_dispatched_job_with_everything_it_needs() {
     let parsed: DaemonMessage = serde_json::from_value(start).unwrap();
     assert!(matches!(
         parsed,
-        DaemonMessage::Start(JobStart {
+        DaemonMessage::Start(boxed) if matches!(&*boxed, JobStart {
             role: Role::Developer,
             runtime: Runtime::Process,
             ..
@@ -364,6 +364,65 @@ async fn a_job_queued_before_the_runner_connects_is_given_to_it_on_welcome() {
     let mut client = runner(addr).await;
 
     assert_eq!(next(&mut client).await.unwrap()["type"], "start");
+}
+
+#[tokio::test]
+async fn the_roles_agent_config_travels_in_job_start_and_stays_with_the_queued_job() {
+    let agent = AgentConfig {
+        permission_mode: Some("dontAsk".to_owned()),
+        allowed_tools: vec!["Bash(cargo test:*)".to_owned()],
+        disallowed_tools: vec!["Bash(git push:*)".to_owned()],
+        claude_md: true,
+        prompt: Some("Run the tests.".to_owned()),
+    };
+    let daemon = Daemon::configured(
+        Squad {
+            developer: RoleConfig {
+                agent: agent.clone(),
+                ..RoleConfig::default()
+            },
+            ..Squad::default()
+        },
+        |state| {
+            state.with_project(Project {
+                repo: Some("/work/app".into()),
+                base_ref: "main".to_owned(),
+            })
+        },
+    );
+    let addr = daemon.listen().await;
+    let ticket = ticket_at(&daemon, "dev").await;
+    dispatch(&daemon, ticket).await;
+
+    let mut client = runner(addr).await;
+    let start = next(&mut client).await.unwrap();
+
+    assert_eq!(
+        start["agent"],
+        json!({
+            "permission_mode": "dontAsk",
+            "allowed_tools": ["Bash(cargo test:*)"],
+            "disallowed_tools": ["Bash(git push:*)"],
+            "claude_md": true,
+            "prompt": "Run the tests."
+        })
+    );
+
+    // What the runner is sent is what the protocol crate reads, and the job row keeps the snapshot.
+    let parsed: DaemonMessage = serde_json::from_value(start.clone()).unwrap();
+    let DaemonMessage::Start(parsed_start) = parsed else {
+        panic!("not a start");
+    };
+    assert_eq!(parsed_start.agent, agent);
+
+    let response = daemon
+        .send(without_body(authed(
+            "GET",
+            &format!("/api/jobs/{}", parsed_start.job_id),
+        )))
+        .await;
+    let job = json_body(response).await;
+    assert_eq!(job["agent"], start["agent"]);
 }
 
 #[tokio::test]

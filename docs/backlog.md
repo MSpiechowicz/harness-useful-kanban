@@ -11,18 +11,10 @@ Milestones follow [design.md](design.md) section 15.
 ## v0 (still open)
 
 - [ ] Plain-git forge: approve on the board, the daemon merges and pushes (WS, design 10)
-- [ ] Agent configuration per role (user decision 2026-12-07; order against the forge not decided yet). Three levels:
-      1. Safe defaults shipped by us: what the Claude adapter hard-codes today (`--safe-mode`,
-         `--setting-sources ""`, `--strict-mcp-config` with no servers, env allowlist, no Edit/Write for read-only
-         roles, git-only Bash allowlist for writing roles, the role prompt). A client who sets nothing gets these.
-      2. The client overrides per role on the board side (`[squad.<role>]`, later Settings → Squad): permission mode,
-         allowed / disallowed tools, whether to load the repo's CLAUDE.md, an extra prompt or role instruction, MCP
-         servers for the agent (later our `task_*`). All of it travels in `job.start` with harness, model, effort
-         and runtime.
-      3. The runner keeps only a hard safety floor set by the machine owner (e.g. `bypassPermissions` only with
-         `--allow-bypass`; the env allowlist and process kill always apply) and refuses a job that asks for more,
-         like it refuses a CLI it does not offer. The runner flags `--permission-mode` and `--allowed-tool` move into
-         the role config. (RUNNER follow-up)
+- [ ] MCP servers for the agent, configured per role and traveling in `job.start` (later our `task_*`). Delivered
+      2026-12-07 with the rest of "Agent configuration per role" (`[squad.<role>.agent]`: permission mode, allowed /
+      disallowed tools, `claude_md`, extra prompt; the runner floor is `--allow-bypass`); only the MCP servers stayed
+      out, so every job still runs with `--strict-mcp-config --mcp-config {"mcpServers":{}}`. (RUNNER follow-up)
 - [ ] MCP tools for the PM: `ticket_spec`, `ticket_route`, `task_answer` (MCP, design 13)
 - [ ] MCP tools for workers: `task_get`, `task_update`, `task_done`, `task_ask` (MCP, design 13)
 - [ ] MCP tools for secrets: `secret_list`, `secret_request` (MCP, design 13)
@@ -60,7 +52,8 @@ Milestones follow [design.md](design.md) section 15.
       worktree. Stream-json shapes match the parser. Still to do: save a sanitized raw transcript as a parser fixture
       (RUNNER smoke)
 - [ ] Jobs run with `--setting-sources ""` and `--safe-mode` (fixed 2026-12-07 after the real run): the repository's
-      own CLAUDE.md is no longer loaded either; pass it in through `--append-system-prompt-file` if agents need it.
+      own CLAUDE.md is no longer loaded either; a role that needs it sets `squad.<role>.agent.claude_md = true`, which
+      appends it via `--append-system-prompt-file` (added 2026-12-07 with the agent configuration per role).
       Claude Code's built-in Co-Authored-By trailer is still added (setting via `--settings` if unwanted) (RUNNER smoke)
 - [ ] Execute `runtime = "docker"` jobs (contract is in place; the v0 runner offers only `process`) (RUNNER)
 
