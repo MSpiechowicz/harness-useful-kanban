@@ -54,7 +54,11 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
 
     prepare_data_dir(&config.data_dir)?;
     let token = token::resolve(&config.data_dir, config.token.as_deref())?;
-    let store = Store::open(&config.data_dir.join(DATABASE_FILE), EventHub::new())?;
+    let store = Store::open(
+        &config.data_dir.join(DATABASE_FILE),
+        EventHub::new(),
+        config.squad.clone(),
+    )?;
 
     let listener = TcpListener::bind(config.listen)
         .await

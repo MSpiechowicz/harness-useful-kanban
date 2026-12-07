@@ -81,6 +81,20 @@ describe('connectEvents', () => {
     expect(source.closed).toBe(true);
   });
 
+  it('delivers every job event kind, not only ticket ones', async () => {
+    start();
+    await flush();
+
+    const [source] = FakeSource.instances;
+    const kinds = ['job.queued', 'job.started', 'job.done', 'job.failed', 'job.cancelled'] as const;
+
+    kinds.forEach((kind, index) => {
+      source.emit(kind, { activity: activity(6 + index, { kind }), ticket: ticket(1) });
+    });
+
+    expect(events.map((event) => event.activity.kind)).toEqual([...kinds]);
+  });
+
   it('reconnects after an error with a fresh board and the new cursor', async () => {
     start();
     await flush();

@@ -3,8 +3,10 @@
 mod activity;
 mod error;
 mod extract;
+mod jobs;
 mod preferences;
 mod session;
+mod squad;
 mod sse;
 mod tickets;
 mod version;
@@ -26,11 +28,15 @@ pub fn routes() -> Router<AppState> {
         .route("/tickets/{id}/move", post(tickets::move_to))
         .route("/tickets/{id}/activity", get(activity::for_ticket))
         .route("/activity", get(activity::list))
+        .route("/jobs", get(jobs::list).post(jobs::dispatch))
+        .route("/jobs/{id}", get(jobs::show))
+        .route("/jobs/{id}/cancel", post(jobs::cancel))
+        .route("/squad", get(squad::show))
         .route("/preferences", get(preferences::show).put(preferences::update))
         .route("/events", get(sse::stream))
 }
 
-/// A ticket id from the path; text that is no id names no ticket.
+/// A ticket or job id from the path; text that is no id names nothing.
 fn parse_id(text: &str) -> Result<i64, ApiError> {
     text.parse().map_err(|_| ApiError::NotFound)
 }

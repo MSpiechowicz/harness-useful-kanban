@@ -18,6 +18,8 @@ pub enum ApiError {
     Forbidden(&'static str),
     /// 404.
     NotFound,
+    /// 409: the board's state refuses the call, for example a second open job for a ticket.
+    Conflict(String),
     /// 413.
     PayloadTooLarge,
     /// 415: a body that is not declared as `application/json`.
@@ -41,6 +43,7 @@ impl ApiError {
             ),
             Self::Forbidden(message) => (StatusCode::FORBIDDEN, "forbidden", (*message).to_owned()),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".to_owned()),
+            Self::Conflict(message) => (StatusCode::CONFLICT, "conflict", message.clone()),
             Self::PayloadTooLarge => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
@@ -64,6 +67,7 @@ impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::NotFound => Self::NotFound,
+            StoreError::Conflict(message) => Self::Conflict(message),
             other => {
                 tracing::error!("store failure: {other}");
 

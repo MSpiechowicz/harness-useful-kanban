@@ -108,5 +108,76 @@ fn migration_two_adds_sessions_to_a_version_one_database_and_keeps_its_data() {
 
     assert_eq!(kept, 1);
     assert_eq!(sessions, 0);
-    assert_eq!(user_version(&conn), 2);
+    assert_eq!(user_version(&conn), db::supported_version());
+}
+
+#[test]
+fn migration_three_adds_jobs_to_a_version_two_database_and_keeps_its_data() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch(include_str!("../../src/db/migrations/001_init.sql"))
+        .unwrap();
+    old.execute_batch(include_str!("../../src/db/migrations/002_sessions.sql"))
+        .unwrap();
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 2).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    let kept: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tickets", [], |row| row.get(0))
+        .unwrap();
+    let jobs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+        .unwrap();
+
+    assert_eq!(kept, 1);
+    assert_eq!(jobs, 0);
+    assert_eq!(user_version(&conn), 3);
+    assert_eq!(db::supported_version(), 3);
+}
+
+#[test]
+fn the_database_rejects_a_second_open_job_for_a_ticket_but_not_a_second_finished_one() {
+    let dir = TempDir::new().unwrap();
+    let conn = db::open(&dir.path().join("kanban.sqlite3")).unwrap();
+    conn.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+
+    let insert = |attempt: i64, state: &str| {
+        conn.execute(
+            "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
+             VALUES (1, 'dev', 'developer', 0, ?1, 'claude', ?2, 1, 1)",
+            rusqlite::params![attempt, state],
+        )
+    };
+
+    insert(1, "failed").unwrap();
+    insert(2, "cancelled").unwrap();
+    insert(3, "queued").unwrap();
+
+    for (attempt, state) in [(4, "queued"), (5, "running"), (6, "parked")] {
+        assert!(insert(attempt, state).is_err(), "{state}");
+    }
+
+    // The same ticket, station, round and attempt is never twice.
+    assert!(insert(1, "done").is_err());
+
+    // Neither is a state or a station outside the lists.
+    assert!(insert(7, "sleeping").is_err());
+    let backlog = conn.execute(
+        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
+         VALUES (1, 'backlog', 'developer', 0, 1, 'claude', 'done', 1, 1)",
+        [],
+    );
+    assert!(backlog.is_err());
 }

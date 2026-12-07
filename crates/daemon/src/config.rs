@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::cli::Flags;
+use crate::squad::{Squad, SquadError, SquadFile};
 
 pub const ENV_CONFIG: &str = "HARNESS_KANBAN_CONFIG";
 pub const ENV_LISTEN: &str = "HARNESS_KANBAN_LISTEN";
@@ -30,6 +31,7 @@ const CONFIG_FILE: &str = "config.toml";
 struct FileConfig {
     listen: Option<String>,
     data_dir: Option<PathBuf>,
+    squad: Option<SquadFile>,
 }
 
 /// The settings the daemon runs with.
@@ -37,6 +39,8 @@ struct FileConfig {
 pub struct Config {
     pub listen: SocketAddr,
     pub data_dir: PathBuf,
+    /// The harness, model and seats of each role; they change with a restart.
+    pub squad: Squad,
     /// The token `HARNESS_KANBAN_TOKEN` sets, if any. It is a secret: see the `Debug` impl.
     pub token: Option<String>,
 }
@@ -46,6 +50,7 @@ impl std::fmt::Debug for Config {
         f.debug_struct("Config")
             .field("listen", &self.listen)
             .field("data_dir", &self.data_dir)
+            .field("squad", &self.squad)
             .field("token", &self.token.as_ref().map(|_| "<set>"))
             .finish()
     }
@@ -59,6 +64,9 @@ pub enum ConfigError {
 
     #[error("invalid config file {}: {source}", path.display())]
     Parse { path: PathBuf, source: toml::de::Error },
+
+    #[error("invalid squad in the config file: {0}")]
+    Squad(#[from] SquadError),
 
     #[error("`{0}` is not a listen address; use IP:PORT, for example 127.0.0.1:4327")]
     InvalidListen(String),
@@ -100,9 +108,12 @@ impl Config {
             .or_else(default_data_dir)
             .ok_or(ConfigError::NoDataDir)?;
 
+        let squad = file.squad.unwrap_or_default().resolve()?;
+
         Ok(Self {
             listen,
             data_dir,
+            squad,
             token: var(ENV_TOKEN),
         })
     }

@@ -1,4 +1,12 @@
-import { STATION_IDS, type Activity, type BoardSnapshot, type StationId, type TicketSummary } from '$lib/api/types';
+import {
+  STATION_IDS,
+  type Activity,
+  type BoardSnapshot,
+  type Job,
+  type JobBadge,
+  type StationId,
+  type TicketSummary,
+} from '$lib/api/types';
 
 const LABELS: Record<StationId, string> = {
   backlog: 'Backlog',
@@ -13,7 +21,7 @@ const LABELS: Record<StationId, string> = {
 };
 
 export function ticket(id: number, station: StationId = 'backlog', overrides: Partial<TicketSummary> = {}): TicketSummary {
-  return { id, title: `Ticket ${id}`, station, round: 0, updated_at: '2026-12-07T10:00:00Z', ...overrides };
+  return { id, title: `Ticket ${id}`, station, round: 0, updated_at: '2026-12-07T10:00:00Z', job: null, ...overrides };
 }
 
 export function activity(id: number, overrides: Partial<Activity> = {}): Activity {
@@ -29,6 +37,33 @@ export function activity(id: number, overrides: Partial<Activity> = {}): Activit
     data: {},
     ...overrides,
   };
+}
+
+/** A job on ticket 1 at the dev station, queued unless overridden. */
+export function job(id: number, overrides: Partial<Job> = {}): Job {
+  return {
+    id,
+    key: `#1/dev/r1`,
+    ticket_id: 1,
+    station: 'dev',
+    role: 'developer',
+    round: 0,
+    attempt: 1,
+    seat: null,
+    harness: 'claude',
+    model: null,
+    state: 'queued',
+    result: null,
+    created_at: '2026-12-07T10:00:00Z',
+    started_at: null,
+    finished_at: null,
+    updated_at: '2026-12-07T10:00:00Z',
+    ...overrides,
+  };
+}
+
+export function badge(source: Job): JobBadge {
+  return { id: source.id, key: source.key, role: source.role, seat: source.seat, state: source.state };
 }
 
 /** A board snapshot with the nine stations in train order, holding the given tickets. */

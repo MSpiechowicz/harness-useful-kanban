@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { jsonResponse, snapshot } from '$lib/testing/fixtures';
+import { job, jsonResponse, snapshot } from '$lib/testing/fixtures';
 import { session } from '$lib/stores/session.svelte';
 
 import { api, UnauthorizedError } from './client';
@@ -47,5 +47,33 @@ describe('api client', () => {
     await session.signOut();
 
     expect(session.state).toBe('signed-out');
+  });
+
+  it('lists a ticket\'s jobs, dispatches and cancels with the CSRF header on changes', async () => {
+    const fetchMock = vi.fn(async (path: string, _init?: RequestInit) =>
+      path.startsWith('/api/jobs?') ? jsonResponse({ items: [job(3)], next_before: null }) : jsonResponse(job(3), 201),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api.jobs({ ticket: 12 })).resolves.toEqual({ items: [job(3)], next_before: null });
+    await api.dispatchJob(12);
+    await api.cancelJob(3);
+
+    const [list, dispatch, cancel] = fetchMock.mock.calls;
+
+    expect(list[0]).toBe('/api/jobs?ticket=12');
+    expect(list[1]!.headers).not.toHaveProperty('X-Harness-Kanban');
+    expect(dispatch[0]).toBe('/api/jobs');
+    expect(dispatch[1]).toMatchObject({ method: 'POST', body: JSON.stringify({ ticket: 12 }) });
+    expect(dispatch[1]!.headers).toHaveProperty('X-Harness-Kanban', '1');
+    expect(cancel[0]).toBe('/api/jobs/3/cancel');
+    expect(cancel[1]).toMatchObject({ method: 'POST' });
+    expect(cancel[1]!.headers).toHaveProperty('X-Harness-Kanban', '1');
+  });
+
+  it('surfaces a 409 conflict message', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'conflict', message: 'job already open' }, 409)));
+
+    await expect(api.dispatchJob(1)).rejects.toMatchObject({ status: 409, code: 'conflict', message: 'job already open' });
   });
 });

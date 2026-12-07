@@ -2,6 +2,8 @@ import type {
   ActivityPage,
   ApiErrorBody,
   BoardSnapshot,
+  Job,
+  JobPage,
   Preferences,
   StationId,
   Ticket,
@@ -58,6 +60,25 @@ export class ApiClient {
     const query = before === undefined ? '' : `?before=${before}`;
 
     return this.request('GET', `/api/tickets/${id}/activity${query}`);
+  }
+
+  /** A ticket's jobs, newest first. */
+  jobs(options: { ticket: number; before?: number }): Promise<JobPage> {
+    const query = new URLSearchParams({ ticket: String(options.ticket) });
+
+    if (options.before !== undefined) {
+      query.set('before', String(options.before));
+    }
+
+    return this.request('GET', `/api/jobs?${query}`);
+  }
+
+  dispatchJob(ticketId: number): Promise<Job> {
+    return this.request('POST', '/api/jobs', { body: { ticket: ticketId } });
+  }
+
+  cancelJob(id: number): Promise<Job> {
+    return this.request('POST', `/api/jobs/${id}/cancel`);
   }
 
   preferences(): Promise<Preferences> {

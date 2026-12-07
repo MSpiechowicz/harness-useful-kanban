@@ -2,12 +2,17 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { board } from '$lib/stores/board.svelte';
-import { jsonResponse, snapshot, ticket } from '$lib/testing/fixtures';
+import { badge, job, jsonResponse, snapshot, ticket } from '$lib/testing/fixtures';
 
 import Board from './Board.svelte';
 import { nextTicketId } from './boardNavigation';
 
-const tickets = [ticket(1, 'backlog'), ticket(2, 'backlog'), ticket(3, 'dev'), ticket(4, 'done', { round: 2 })];
+const tickets = [
+  ticket(1, 'backlog'),
+  ticket(2, 'backlog'),
+  ticket(3, 'dev', { job: badge(job(1, { state: 'running', seat: 'developer-1' })) }),
+  ticket(4, 'done', { round: 2 }),
+];
 
 beforeEach(async () => {
   vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(snapshot(tickets, 4))));
@@ -36,6 +41,14 @@ describe('Board', () => {
     expect(card(1)).not.toHaveTextContent(/round/i);
     expect(card(4)).toHaveTextContent('2');
     expect(card(4)).toHaveTextContent(/round/i);
+  });
+
+  it('shows the job role and state on a card that has a job, and nothing on one that has none', () => {
+    render(Board);
+
+    expect(card(3)).toHaveTextContent('Developer');
+    expect(card(3)).toHaveTextContent(/job running/i);
+    expect(card(1)).not.toHaveTextContent(/job/i);
   });
 
   it('moves focus with the arrow keys', async () => {
@@ -71,5 +84,16 @@ describe('nextTicketId', () => {
     expect(nextTicketId(columns, 4, 'ArrowLeft')).toBe(1);
     expect(nextTicketId(columns, 3, 'ArrowDown')).toBeNull();
     expect(nextTicketId(columns, 4, 'ArrowRight')).toBeNull();
+  });
+});
+
+describe('job badge', () => {
+  it.each(['queued', 'running', 'parked', 'done', 'failed', 'cancelled'] as const)('names the %s state in text', (state) => {
+    board.stations = snapshot([ticket(1, 'review', { job: badge(job(1, { role: 'reviewer', state })) })]).stations;
+    render(Board);
+
+    expect(card(1)).toHaveTextContent('Reviewer');
+    expect(card(1)).toHaveTextContent(new RegExp(`job ${state}`, 'i'));
+    expect(card(1).querySelector(`[data-job-state="${state}"]`)).not.toBeNull();
   });
 });

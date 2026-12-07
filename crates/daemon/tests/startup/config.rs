@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use harness_useful_kanban::cli::Flags;
 use harness_useful_kanban::config::{Config, ConfigError, DEFAULT_LISTEN};
+use harness_useful_kanban::squad::{Harness, RoleConfig, Squad};
 use tempfile::TempDir;
 
 fn resolve(flags: &Flags, env: &[(&str, &str)]) -> Result<Config, ConfigError> {
@@ -168,4 +169,87 @@ fn only_loopback_addresses_may_be_served() {
             "{open}"
         );
     }
+}
+
+/// Resolves a config file with `text` in it.
+fn resolve_file(text: &str) -> Result<Config, ConfigError> {
+    let dir = TempDir::new().unwrap();
+    let flags = Flags {
+        config: Some(write(&dir, "config.toml", text)),
+        data_dir: Some(dir.path().to_owned()),
+        ..Flags::default()
+    };
+
+    resolve(&flags, &[])
+}
+
+#[test]
+fn the_squad_is_read_from_the_file_and_a_missing_role_gets_the_defaults() {
+    let config = resolve_file(
+        "[squad.developer]\nseats = 1\nharness = \"codex\"\nmodel = \"gpt-5\"\n\n[squad.tester]\nharness = \"gemini\"\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        config.squad.developer,
+        RoleConfig {
+            harness: Harness::Codex,
+            model: Some("gpt-5".to_owned()),
+            seats: 1,
+        }
+    );
+    assert_eq!(config.squad.tester.harness, Harness::Gemini);
+    assert_eq!(config.squad.tester.model, None);
+    assert_eq!(config.squad.pm, RoleConfig::default());
+    assert_eq!(config.squad.reviewer.harness, Harness::Claude);
+    assert_eq!(config.squad.reviewer.seats, 1);
+
+    let without = resolve_file("").unwrap();
+    assert_eq!(without.squad, Squad::default());
+}
+
+#[test]
+fn a_bad_squad_is_an_error_that_names_the_field() {
+    let seats = resolve_file("[squad.developer]\nseats = 2\n").unwrap_err();
+    assert!(matches!(seats, ConfigError::Squad(_)));
+    assert!(seats.to_string().contains("squad.developer.seats"), "{seats}");
+    assert!(seats.to_string().contains("v0"), "{seats}");
+
+    let zero = resolve_file("[squad.pm]\nseats = 0\n").unwrap_err();
+    assert!(zero.to_string().contains("squad.pm.seats"), "{zero}");
+
+    for (text, field) in [
+        ("[squad.developer]\nharness = \"emacs\"\n", "harness"),
+        ("[squad.manager]\nharness = \"claude\"\n", "manager"),
+        ("[squad.developer]\nspeed = 3\n", "speed"),
+        ("[squad.developer]\nseats = \"one\"\n", "seats"),
+    ] {
+        let error = resolve_file(text).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Parse { .. }), "{text}");
+        assert!(error.to_string().contains(field), "{error}");
+    }
+
+    let empty = resolve_file("[squad.designer]\nmodel = \"\"\n").unwrap_err();
+    assert!(empty.to_string().contains("squad.designer.model"), "{empty}");
+
+    for bad in ["   ", "--dangerously-skip-permissions", "gpt 5", "a;b", "$(x)"] {
+        let error = resolve_file(&format!("[squad.designer]\nmodel = \"{bad}\"\n")).unwrap_err();
+        assert!(error.to_string().contains("squad.designer.model"), "{bad}: {error}");
+    }
+
+    for good in [
+        "claude-opus-5-5",
+        "openrouter/anthropic/claude-sonnet-5-5",
+        "us.anthropic.model:0",
+        "x@v1_2",
+    ] {
+        resolve_file(&format!("[squad.designer]\nmodel = \"{good}\"\n")).unwrap();
+    }
+
+    let long = resolve_file(&format!("[squad.designer]\nmodel = \"{}\"\n", "m".repeat(101))).unwrap_err();
+    assert!(long.to_string().contains("squad.designer.model"), "{long}");
+
+    let longest = resolve_file(&format!("[squad.designer]\nmodel = \"{}\"\n", "m".repeat(100))).unwrap();
+    assert_eq!(longest.squad.designer.model.as_deref().map(str::len), Some(100));
 }

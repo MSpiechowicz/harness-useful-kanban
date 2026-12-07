@@ -1,0 +1,410 @@
+//! Jobs: dispatching one for a ticket, cancelling it, and the seats that take and finish them.
+//!
+//! Each mutation changes the job, bumps its ticket's `updated_at` (the card changed) and logs a `job.*` row in one
+//! transaction. The row's `data` is `{"job": <the job after the change>}`.
+
+use std::error::Error;
+use std::str::FromStr;
+
+use harness_useful_kanban_protocol::{JobKey, Role, Station};
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use serde_json::json;
+
+use super::activity::{self, Actor, NewActivity};
+use super::tickets;
+use super::{JobOutcome, JobQuery, StoreError};
+use crate::model::{ActivityEvent, Job, JobPage, JobState, RoleStatus, SeatStatus, SquadStatus, rfc3339};
+use crate::squad::{Squad, seat_ids};
+
+const JOB_COLUMNS: &str = "id, ticket_id, station, role, round, attempt, seat, harness, model, state, result, \
+                           created_at, started_at, finished_at, updated_at";
+
+/// A job after a mutation, and the row that logged it (none when nothing changed).
+pub(super) struct Changed {
+    pub job: Job,
+    pub event: Option<ActivityEvent>,
+}
+
+/// Reads a text column and parses it; a value the database should never hold is a conversion error.
+pub(super) fn parsed<T>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
+where
+    T: FromStr,
+    T::Err: Error + Send + Sync + 'static,
+{
+    let text: String = row.get(index)?;
+
+    text.parse()
+        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(error)))
+}
+
+fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
+    let ticket_id: i64 = row.get(1)?;
+    let station: Station = parsed(row, 2)?;
+    let round: i64 = row.get(4)?;
+    let attempt: i64 = row.get(5)?;
+    let started_at: Option<i64> = row.get(12)?;
+    let finished_at: Option<i64> = row.get(13)?;
+
+    Ok(Job {
+        id: row.get(0)?,
+        key: JobKey {
+            ticket: ticket_id,
+            station,
+            round,
+            attempt,
+        },
+        ticket_id,
+        station,
+        role: parsed(row, 3)?,
+        round,
+        attempt,
+        seat: row.get(6)?,
+        harness: row.get(7)?,
+        model: row.get(8)?,
+        state: parsed(row, 9)?,
+        result: row.get(10)?,
+        created_at: rfc3339(row.get(11)?),
+        started_at: started_at.map(rfc3339),
+        finished_at: finished_at.map(rfc3339),
+        updated_at: rfc3339(row.get(14)?),
+    })
+}
+
+pub(super) fn get(conn: &Connection, id: i64) -> Result<Job, StoreError> {
+    conn.query_row(
+        &format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?1"),
+        [id],
+        job_from_row,
+    )
+    .optional()?
+    .ok_or(StoreError::NotFound)
+}
+
+/// The job that holds the ticket, if it has one.
+pub(super) fn open_job(conn: &Connection, ticket_id: i64) -> Result<Option<Job>, StoreError> {
+    let job = conn
+        .query_row(
+            &format!("SELECT {JOB_COLUMNS} FROM jobs WHERE ticket_id = ?1 AND state IN ('queued','running','parked')"),
+            [ticket_id],
+            job_from_row,
+        )
+        .optional()?;
+
+    Ok(job)
+}
+
+/// A page of jobs newest first, from below `before`, for one ticket or all, in one state or any.
+pub(super) fn page(conn: &Connection, query: JobQuery) -> Result<JobPage, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {JOB_COLUMNS} FROM jobs
+         WHERE (?1 IS NULL OR id < ?1) AND (?2 IS NULL OR ticket_id = ?2) AND (?3 IS NULL OR state = ?3)
+         ORDER BY id DESC LIMIT ?4"
+    ))?;
+
+    // One row more than the page tells whether there is a next page.
+    let mut items: Vec<Job> = statement
+        .query_map(
+            params![
+                query.before,
+                query.ticket,
+                query.state.map(JobState::as_str),
+                (query.limit + 1) as i64
+            ],
+            job_from_row,
+        )?
+        .collect::<Result<_, _>>()?;
+
+    let next_before = if items.len() > query.limit {
+        items.truncate(query.limit);
+        items.last().map(|last| last.id)
+    } else {
+        None
+    };
+
+    Ok(JobPage { items, next_before })
+}
+
+/// Queues a job for the ticket at its current station, on the harness and model of the station's role.
+pub(super) fn dispatch(
+    conn: &mut Connection,
+    squad: &Squad,
+    actor: Actor,
+    ticket_id: i64,
+    now: i64,
+) -> Result<Changed, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let ticket = tickets::get(&tx, ticket_id)?.summary;
+    let station = ticket.station;
+
+    let Some(role) = Role::for_station(station) else {
+        return Err(StoreError::Conflict(format!(
+            "the {} station has no role to run a job; jobs run at spec, design, dev, test and review",
+            station.label()
+        )));
+    };
+
+    if let Some(open) = open_job(&tx, ticket_id)? {
+        return Err(StoreError::Conflict(format!(
+            "#{ticket_id} already has the open job {} ({})",
+            open.key,
+            open.state.as_str()
+        )));
+    }
+
+    let attempt: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(attempt), 0) + 1 FROM jobs WHERE ticket_id = ?1 AND station = ?2 AND round = ?3",
+        params![ticket_id, station.as_str(), ticket.round],
+        |row| row.get(0),
+    )?;
+
+    let config = squad.role(role);
+
+    tx.execute(
+        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, model, state, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8, ?8)",
+        params![
+            ticket_id,
+            station.as_str(),
+            role.as_str(),
+            ticket.round,
+            attempt,
+            config.harness.as_str(),
+            config.model,
+            now
+        ],
+    )?;
+
+    let job = get(&tx, tx.last_insert_rowid())?;
+    let event = record(
+        &tx,
+        actor,
+        "job.queued",
+        &job,
+        format!("Queued {} for the {role}", job.key),
+        now,
+    )?;
+
+    tx.commit()?;
+
+    Ok(Changed {
+        job,
+        event: Some(event),
+    })
+}
+
+/// Cancels a queued or running job. One that is cancelled already stays so and logs nothing; a finished one is a
+/// conflict.
+pub(super) fn cancel_job(conn: &mut Connection, actor: Actor, id: i64, now: i64) -> Result<Changed, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let job = get(&tx, id)?;
+
+    match job.state {
+        JobState::Cancelled => Ok(Changed { job, event: None }),
+        JobState::Done | JobState::Failed => Err(StoreError::Conflict(format!(
+            "{} is {} and cannot be cancelled",
+            job.key,
+            job.state.as_str()
+        ))),
+        JobState::Queued | JobState::Running | JobState::Parked => {
+            let cancelled = cancel(&tx, actor, &job, now)?;
+
+            tx.commit()?;
+
+            Ok(cancelled)
+        }
+    }
+}
+
+/// Cancels an open job and logs `job.cancelled`, inside the caller's transaction. Its seat is free from then on.
+pub(super) fn cancel(conn: &Connection, actor: Actor, job: &Job, now: i64) -> Result<Changed, StoreError> {
+    conn.execute(
+        "UPDATE jobs SET state = 'cancelled', finished_at = ?1, updated_at = ?1 WHERE id = ?2",
+        params![now, job.id],
+    )?;
+
+    let cancelled = get(conn, job.id)?;
+    let event = record(
+        conn,
+        actor,
+        "job.cancelled",
+        &cancelled,
+        format!("Cancelled {}", cancelled.key),
+        now,
+    )?;
+
+    Ok(Changed {
+        job: cancelled,
+        event: Some(event),
+    })
+}
+
+/// Takes the oldest queued job of `role` and starts it on a free seat; none when no seat is free or nothing waits.
+pub(super) fn claim(conn: &mut Connection, squad: &Squad, role: Role, now: i64) -> Result<Option<Changed>, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let busy: Vec<String> = tx
+        .prepare("SELECT seat FROM jobs WHERE role = ?1 AND state = 'running' AND seat IS NOT NULL")?
+        .query_map([role.as_str()], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+
+    let Some(seat) = seat_ids(role, squad.role(role).seats).find(|seat| !busy.contains(seat)) else {
+        return Ok(None);
+    };
+
+    let next: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM jobs WHERE role = ?1 AND state = 'queued' ORDER BY id LIMIT 1",
+            [role.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    let Some(id) = next else {
+        return Ok(None);
+    };
+
+    tx.execute(
+        "UPDATE jobs SET state = 'running', seat = ?1, started_at = ?2, updated_at = ?2 WHERE id = ?3",
+        params![seat, now, id],
+    )?;
+
+    let job = get(&tx, id)?;
+    let event = record(
+        &tx,
+        Actor::Runner,
+        "job.started",
+        &job,
+        format!("Started {} on {seat}", job.key),
+        now,
+    )?;
+
+    tx.commit()?;
+
+    Ok(Some(Changed {
+        job,
+        event: Some(event),
+    }))
+}
+
+/// Ends a running job as done or failed.
+pub(super) fn finish(conn: &mut Connection, id: i64, outcome: JobOutcome, now: i64) -> Result<Changed, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let running = get(&tx, id)?;
+
+    if running.state != JobState::Running {
+        return Err(StoreError::Conflict(format!(
+            "{} is {}, not running",
+            running.key,
+            running.state.as_str()
+        )));
+    }
+
+    let (state, kind, result, summary) = match outcome {
+        JobOutcome::Done { summary } => (JobState::Done, "job.done", summary, format!("Finished {}", running.key)),
+        JobOutcome::Failed { message } => (
+            JobState::Failed,
+            "job.failed",
+            message,
+            format!("{} failed", running.key),
+        ),
+    };
+
+    tx.execute(
+        "UPDATE jobs SET state = ?1, result = ?2, finished_at = ?3, updated_at = ?3 WHERE id = ?4",
+        params![state.as_str(), result, now, id],
+    )?;
+
+    let job = get(&tx, id)?;
+    let event = record(&tx, Actor::Runner, kind, &job, summary, now)?;
+
+    tx.commit()?;
+
+    Ok(Changed {
+        job,
+        event: Some(event),
+    })
+}
+
+/// Every role in flow order with its seats, the job running on each and the count of jobs waiting.
+pub(super) fn squad_status(conn: &Connection, squad: &Squad) -> Result<SquadStatus, StoreError> {
+    let running: Vec<Job> = conn
+        .prepare(&format!(
+            "SELECT {JOB_COLUMNS} FROM jobs WHERE state = 'running' ORDER BY id"
+        ))?
+        .query_map([], job_from_row)?
+        .collect::<Result<_, _>>()?;
+
+    let waiting: Vec<(String, i64)> = conn
+        .prepare("SELECT role, COUNT(*) FROM jobs WHERE state = 'queued' GROUP BY role")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+
+    let roles = Role::ALL
+        .into_iter()
+        .map(|role| {
+            let config = squad.role(role);
+
+            let seats = seat_ids(role, config.seats)
+                .map(|id| {
+                    let job = running.iter().find(|job| job.seat.as_deref() == Some(&id)).cloned();
+
+                    SeatStatus { id, job }
+                })
+                .collect();
+
+            let queued = waiting
+                .iter()
+                .find(|(name, _)| name == role.as_str())
+                .map_or(0, |(_, count)| *count);
+
+            RoleStatus {
+                role,
+                stations: vec![role.station()],
+                harness: config.harness.as_str().to_owned(),
+                model: config.model.clone(),
+                seats,
+                queued,
+            }
+        })
+        .collect();
+
+    Ok(SquadStatus { roles })
+}
+
+/// Bumps the job's ticket and appends the `job.*` row for the job as it is now.
+fn record(
+    conn: &Connection,
+    actor: Actor,
+    kind: &'static str,
+    job: &Job,
+    summary: String,
+    now: i64,
+) -> Result<ActivityEvent, StoreError> {
+    conn.execute(
+        "UPDATE tickets SET updated_at = ?1 WHERE id = ?2",
+        params![now, job.ticket_id],
+    )?;
+
+    let activity = activity::insert(
+        conn,
+        now,
+        &NewActivity {
+            actor,
+            ticket_id: job.ticket_id,
+            kind,
+            station: job.station,
+            round: job.round,
+            summary,
+            data: json!({ "job": job }),
+        },
+    )?;
+
+    Ok(ActivityEvent {
+        activity,
+        ticket: Some(tickets::get(conn, job.ticket_id)?.summary),
+    })
+}

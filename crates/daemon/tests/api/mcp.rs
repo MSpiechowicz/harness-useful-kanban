@@ -288,7 +288,7 @@ async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has(
 }
 
 #[tokio::test]
-async fn the_server_offers_exactly_the_five_board_tools() {
+async fn the_server_offers_exactly_the_six_board_tools() {
     let daemon = Daemon::new();
 
     let reply = send(&daemon, "tools/list", json!({})).await;
@@ -301,6 +301,7 @@ async fn the_server_offers_exactly_the_five_board_tools() {
         [
             "activity_list",
             "board_list",
+            "job_dispatch",
             "ticket_create",
             "ticket_get",
             "ticket_move"
@@ -323,6 +324,64 @@ async fn the_server_offers_exactly_the_five_board_tools() {
     assert_eq!(stations.len(), 9);
     assert_eq!(stations[0], "backlog");
     assert_eq!(stations[8], "done");
+}
+
+#[tokio::test]
+async fn a_job_is_dispatched_over_mcp_as_mcp() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+
+    let job = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
+    assert_eq!(job["id"], 1);
+    assert_eq!(job["key"], "#1/dev/r1");
+    assert_eq!(job["role"], "developer");
+    assert_eq!(job["state"], "queued");
+
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "job.queued");
+    assert_eq!(rows[0]["actor"], "mcp");
+
+    // The card shows it on the board tool.
+    let board = parsed(&call(&daemon, "board_list", json!({})).await);
+    assert_eq!(board["stations"][3]["tickets"][0]["job"]["key"], "#1/dev/r1");
+
+    let rest = json_body(daemon.send(without_body(authed("GET", "/api/jobs/1"))).await).await;
+    assert_eq!(rest, job);
+}
+
+#[tokio::test]
+async fn a_job_the_board_refuses_is_a_tool_error() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+
+    assert_refused(
+        &call(&daemon, "job_dispatch", json!({ "ticket": 42 })).await,
+        "ticket 42 was not found",
+    );
+
+    let backlog = call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await;
+    assert_eq!(backlog["isError"], true);
+    assert!(
+        text(&backlog).contains("Backlog station has no role"),
+        "{}",
+        text(&backlog)
+    );
+
+    call(&daemon, "ticket_move", json!({ "id": 1, "station": "test" })).await;
+    parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
+
+    let open = call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await;
+    assert_eq!(open["isError"], true);
+    assert!(
+        text(&open).contains("already has the open job #1/test/r1"),
+        "{}",
+        text(&open)
+    );
+
+    let missing = call(&daemon, "job_dispatch", json!({})).await;
+    assert_eq!(missing["isError"], true);
+    assert!(text(&missing).contains("missing field `ticket`"));
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { activity, snapshot, ticket } from '$lib/testing/fixtures';
+import { activity, badge, job, snapshot, ticket } from '$lib/testing/fixtures';
 
 import { applyEvent, type BoardState } from './board.svelte';
 
@@ -56,5 +56,29 @@ describe('applyEvent', () => {
     expect(next).toBe(newer);
     expect(stationOf(next, 'dev').tickets).toHaveLength(1);
     expect(next.cursor).toBe(7);
+  });
+
+  it('shows a job transition on the card and clears the badge after a move', () => {
+    const start = applyEvent(empty, { activity: activity(1), ticket: ticket(1, 'dev') });
+    const queued = job(1);
+    const running = job(1, { state: 'running', seat: 'developer-1' });
+
+    const afterQueued = applyEvent(start, {
+      activity: activity(2, { kind: 'job.queued', data: { job: queued } }),
+      ticket: ticket(1, 'dev', { updated_at: '2026-12-07T10:01:00Z', job: badge(queued) }),
+    });
+    expect(stationOf(afterQueued, 'dev').tickets[0].job).toEqual(badge(queued));
+
+    const afterStarted = applyEvent(afterQueued, {
+      activity: activity(3, { kind: 'job.started', data: { job: running } }),
+      ticket: ticket(1, 'dev', { updated_at: '2026-12-07T10:02:00Z', job: badge(running) }),
+    });
+    expect(stationOf(afterStarted, 'dev').tickets[0].job).toMatchObject({ state: 'running', seat: 'developer-1' });
+
+    const afterMove = applyEvent(afterStarted, {
+      activity: activity(4, { kind: 'ticket.moved' }),
+      ticket: ticket(1, 'test', { updated_at: '2026-12-07T10:03:00Z' }),
+    });
+    expect(stationOf(afterMove, 'test').tickets[0].job).toBeNull();
   });
 });

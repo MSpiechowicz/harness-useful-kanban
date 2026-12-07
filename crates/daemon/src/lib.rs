@@ -13,6 +13,7 @@ mod headers;
 pub mod mcp;
 pub mod model;
 pub mod server;
+pub mod squad;
 pub mod state;
 pub mod store;
 pub mod token;

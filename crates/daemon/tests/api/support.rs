@@ -8,6 +8,7 @@ use axum::http::request::Builder;
 use axum::http::{Request, Response};
 use harness_useful_kanban::AppState;
 use harness_useful_kanban::events::{EventHub, Shutdown};
+use harness_useful_kanban::squad::Squad;
 use harness_useful_kanban::store::Store;
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -24,8 +25,13 @@ pub struct Daemon {
 
 impl Daemon {
     pub fn new() -> Self {
+        Self::with_squad(Squad::default())
+    }
+
+    /// A daemon whose roles run on `squad`.
+    pub fn with_squad(squad: Squad) -> Self {
         let dir = TempDir::new().unwrap();
-        let store = Store::open(&dir.path().join("kanban.sqlite3"), EventHub::new()).unwrap();
+        let store = Store::open(&dir.path().join("kanban.sqlite3"), EventHub::new(), squad).unwrap();
         let state = AppState::new(
             store,
             TOKEN.to_owned(),

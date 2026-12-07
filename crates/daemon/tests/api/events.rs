@@ -270,3 +270,82 @@ async fn open_streams_end_when_the_daemon_shuts_down() {
 
     assert!(stream.next().await.is_none());
 }
+
+#[tokio::test]
+async fn job_rows_stream_with_the_ticket_badge_live_and_in_replay() {
+    let daemon = Daemon::new();
+    daemon.create("Login form").await;
+    daemon
+        .send(with_json(
+            authed("POST", "/api/tickets/1/move"),
+            &json!({ "station": "dev" }),
+        ))
+        .await;
+    let mut live = connect(&daemon, "/api/events").await;
+
+    daemon
+        .send(with_json(authed("POST", "/api/jobs"), &json!({ "ticket": 1 })))
+        .await;
+    daemon
+        .send(with_json(
+            authed("POST", "/api/tickets/1/move"),
+            &json!({ "station": "test" }),
+        ))
+        .await;
+
+    let badge = json!({ "id": 1, "key": "#1/dev/r1", "role": "developer", "seat": null, "state": "queued" });
+
+    let queued = live.next().await.unwrap();
+    assert_eq!(queued.event, "job.queued");
+    assert_eq!(queued.id.as_deref(), Some("3"));
+    assert_eq!(queued.data["activity"]["data"]["job"]["key"], "#1/dev/r1");
+    assert_eq!(queued.data["ticket"]["job"], badge);
+
+    let cancelled = live.next().await.unwrap();
+    assert_eq!(cancelled.event, "job.cancelled");
+    assert_eq!(cancelled.data["ticket"]["station"], "dev");
+    assert_eq!(cancelled.data["ticket"]["job"]["state"], "cancelled");
+
+    let moved = live.next().await.unwrap();
+    assert_eq!(moved.event, "ticket.moved");
+    assert_eq!(moved.data["ticket"]["job"], Value::Null);
+
+    // A replay reads the ticket as it is now, so the rows before the move show the station it has now: no badge.
+    let mut replay = connect(&daemon, "/api/events?after=2").await;
+    let first = replay.next().await.unwrap();
+    assert_eq!(first.event, "job.queued");
+    assert_eq!(first.data["ticket"]["station"], "test");
+    assert_eq!(first.data["ticket"]["job"], Value::Null);
+
+    // The activity row's own columns are intact after the join: the job's station, and the ticket's title.
+    assert_eq!(first.data["activity"]["station"], "dev");
+    assert_eq!(first.data["activity"]["round"], 0);
+    assert_eq!(first.data["ticket"]["title"], "Login form");
+}
+
+#[tokio::test]
+async fn a_replay_carries_the_badge_of_a_job_still_at_its_station() {
+    let daemon = Daemon::new();
+    daemon.create("Login form").await;
+    daemon
+        .send(with_json(
+            authed("POST", "/api/tickets/1/move"),
+            &json!({ "station": "review" }),
+        ))
+        .await;
+    daemon
+        .send(with_json(authed("POST", "/api/jobs"), &json!({ "ticket": 1 })))
+        .await;
+
+    let mut replay = connect(&daemon, "/api/events?after=0").await;
+    for _ in 0..2 {
+        replay.next().await.unwrap();
+    }
+    let queued = replay.next().await.unwrap();
+
+    assert_eq!(queued.event, "job.queued");
+    assert_eq!(
+        queued.data["ticket"]["job"],
+        json!({ "id": 1, "key": "#1/review/r1", "role": "reviewer", "seat": null, "state": "queued" })
+    );
+}

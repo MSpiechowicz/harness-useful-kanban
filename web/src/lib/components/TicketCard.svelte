@@ -1,6 +1,9 @@
 <script lang="ts">
   import type { TicketSummary } from '$lib/api/types';
+  import { ROLE_LABELS, STATE_LABELS } from '$lib/jobs';
   import { ticketHref } from '$lib/stores/route.svelte';
+
+  import JobStateDot from './JobStateDot.svelte';
 
   let { ticket, tabbable }: { ticket: TicketSummary; tabbable: boolean } = $props();
 </script>
@@ -13,4 +16,11 @@
     {/if}
   </span>
   <span class="mt-1 line-clamp-3 block text-sm text-fg">{ticket.title}</span>
+  {#if ticket.job}
+    <span class="mt-2 flex items-center gap-2 text-xs text-fg-2" data-job-state={ticket.job.state}>
+      <JobStateDot state={ticket.job.state} />
+      <span>{ROLE_LABELS[ticket.job.role]}</span>
+      <span class="sr-only">job {STATE_LABELS[ticket.job.state].toLowerCase()}</span>
+    </span>
+  {/if}
 </a>

@@ -1,8 +1,11 @@
-//! The shapes the API sends and receives: tickets, activity rows, the board and the preferences.
+//! The shapes the API sends and receives: tickets, jobs, the squad, activity rows, the board and the preferences.
 //!
 //! Times are stored as unix milliseconds and sent as RFC 3339 UTC strings.
 
-use harness_useful_kanban_protocol::Station;
+use std::fmt;
+use std::str::FromStr;
+
+use harness_useful_kanban_protocol::{JobKey, Role, Station};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -14,6 +17,141 @@ pub struct TicketSummary {
     pub station: Station,
     pub round: i64,
     pub updated_at: String,
+    /// The newest job at the ticket's current station, in any state.
+    pub job: Option<JobBadge>,
+}
+
+/// What a card shows of a job.
+#[derive(Debug, Clone, Serialize)]
+pub struct JobBadge {
+    pub id: i64,
+    pub key: JobKey,
+    pub role: Role,
+    pub seat: Option<String>,
+    pub state: JobState,
+}
+
+/// Where a job is in its life: `queued`, then `running`, then `done` or `failed`; `cancelled` from `queued` or
+/// `running`. `parked` is reserved and no job enters it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Queued,
+    Running,
+    Parked,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// The text is not the name of a job state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownJobState(pub String);
+
+impl fmt::Display for UnknownJobState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unknown job state `{}`; the states are queued, running, parked, done, failed, cancelled",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownJobState {}
+
+impl JobState {
+    pub const ALL: [JobState; 6] = [
+        Self::Queued,
+        Self::Running,
+        Self::Parked,
+        Self::Done,
+        Self::Failed,
+        Self::Cancelled,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Parked => "parked",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// True while the job still holds its ticket: no other job can be dispatched for it.
+    pub const fn is_open(self) -> bool {
+        matches!(self, Self::Queued | Self::Running | Self::Parked)
+    }
+}
+
+impl FromStr for JobState {
+    type Err = UnknownJobState;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|state| state.as_str() == text)
+            .ok_or_else(|| UnknownJobState(text.to_owned()))
+    }
+}
+
+/// A job: one role's work on one ticket at one station.
+#[derive(Debug, Clone, Serialize)]
+pub struct Job {
+    pub id: i64,
+    pub key: JobKey,
+    pub ticket_id: i64,
+    pub station: Station,
+    pub role: Role,
+    /// The ticket's stored round, from 0; the key shows it from 1.
+    pub round: i64,
+    pub attempt: i64,
+    pub seat: Option<String>,
+    pub harness: String,
+    pub model: Option<String>,
+    pub state: JobState,
+    /// The summary of a job that is `done`, or the message of one that `failed`.
+    pub result: Option<String>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub updated_at: String,
+}
+
+/// One page of jobs, newest first.
+#[derive(Debug, Serialize)]
+pub struct JobPage {
+    pub items: Vec<Job>,
+    /// Pass it as `before` to get the next page; `None` on the last page.
+    pub next_before: Option<i64>,
+}
+
+/// The squad as it stands: every role in flow order.
+#[derive(Debug, Serialize)]
+pub struct SquadStatus {
+    pub roles: Vec<RoleStatus>,
+}
+
+/// One role: what it runs on, its seats and how many jobs wait for it.
+#[derive(Debug, Serialize)]
+pub struct RoleStatus {
+    pub role: Role,
+    /// The stations the role works.
+    pub stations: Vec<Station>,
+    pub harness: String,
+    pub model: Option<String>,
+    pub seats: Vec<SeatStatus>,
+    pub queued: i64,
+}
+
+/// A seat and the job running on it, if any.
+#[derive(Debug, Serialize)]
+pub struct SeatStatus {
+    pub id: String,
+    pub job: Option<Job>,
 }
 
 /// A ticket with everything the detail view shows.

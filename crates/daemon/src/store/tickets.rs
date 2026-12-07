@@ -1,16 +1,26 @@
-//! Ticket queries and the two mutations, each of which writes its activity row in the same transaction.
+//! Ticket queries and the two mutations, each of which writes its activity rows in the same transaction.
 
-use harness_useful_kanban_protocol::Station;
-use rusqlite::types::Type;
+use harness_useful_kanban_protocol::{JobKey, Role, Station};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::json;
 
 use super::StoreError;
 use super::activity::{self, Actor, NewActivity};
-use crate::model::{ActivityEvent, Board, BoardStation, Ticket, TicketSummary, rfc3339};
+use super::jobs::{self, parsed};
+use crate::model::{ActivityEvent, Board, BoardStation, JobBadge, JobState, Ticket, TicketSummary, rfc3339};
 
-/// The columns [`summary_from_row`] reads.
-pub(super) const SUMMARY_COLUMNS: &str = "id, title, station, round, updated_at";
+/// The columns [`summary_from_row`] reads, from `tickets t` with [`SUMMARY_JOIN`]: the ticket, then the badge of its
+/// newest job at its current station.
+pub(super) const SUMMARY_COLUMNS: &str =
+    "t.id, t.title, t.station, t.round, t.updated_at, j.id, j.station, j.round, j.attempt, j.role, j.seat, j.state";
+
+/// How many columns [`SUMMARY_COLUMNS`] has.
+const SUMMARY_WIDTH: usize = 12;
+
+/// Joins the job whose badge a card shows: the newest at the ticket's current station, in any state. A ticket that
+/// moved to another station shows none.
+pub(super) const SUMMARY_JOIN: &str = "LEFT JOIN jobs j ON j.id =
+    (SELECT MAX(id) FROM jobs WHERE ticket_id = t.id AND station = t.station)";
 
 /// What a mutation changed: the ticket afterwards, and the row it logged (none when nothing changed).
 pub(super) struct Created {
@@ -20,7 +30,9 @@ pub(super) struct Created {
 
 pub(super) struct Moved {
     pub ticket: Ticket,
-    pub event: Option<ActivityEvent>,
+    /// The rows it logged in order: `job.cancelled` when the ticket had an open job, then `ticket.moved`. None when
+    /// the ticket was in that station already.
+    pub events: Vec<ActivityEvent>,
 }
 
 /// Inserts a ticket in the backlog and logs `ticket.created`.
@@ -66,7 +78,8 @@ pub(super) fn create(
     })
 }
 
-/// Moves a ticket and logs `ticket.moved`; to the station it is in already, it does neither.
+/// Moves a ticket and logs `ticket.moved`, after `job.cancelled` when the ticket has an open job: the job belongs to
+/// the station it was dispatched at. To the station the ticket is in already, it does nothing.
 pub(super) fn move_to(
     conn: &mut Connection,
     actor: Actor,
@@ -82,8 +95,15 @@ pub(super) fn move_to(
     if from == to {
         return Ok(Moved {
             ticket: before,
-            event: None,
+            events: Vec::new(),
         });
+    }
+
+    let mut events = Vec::new();
+
+    if let Some(open) = jobs::open_job(&tx, id)? {
+        // The row carries the ticket as it is before the move; `ticket.moved` follows with the ticket after it.
+        events.extend(jobs::cancel(&tx, actor, &open, now)?.event);
     }
 
     tx.execute(
@@ -108,24 +128,23 @@ pub(super) fn move_to(
 
     tx.commit()?;
 
-    Ok(Moved {
-        event: Some(ActivityEvent {
-            activity,
-            ticket: Some(ticket.summary.clone()),
-        }),
-        ticket,
-    })
+    events.push(ActivityEvent {
+        activity,
+        ticket: Some(ticket.summary.clone()),
+    });
+
+    Ok(Moved { ticket, events })
 }
 
 pub(super) fn get(conn: &Connection, id: i64) -> Result<Ticket, StoreError> {
     conn.query_row(
-        "SELECT id, title, station, round, updated_at, description, created_at FROM tickets WHERE id = ?1",
+        &format!("SELECT {SUMMARY_COLUMNS}, t.description, t.created_at FROM tickets t {SUMMARY_JOIN} WHERE t.id = ?1"),
         [id],
         |row| {
             Ok(Ticket {
                 summary: summary_from_row(row, 0)?,
-                description: row.get(5)?,
-                created_at: rfc3339(row.get(6)?),
+                description: row.get(SUMMARY_WIDTH)?,
+                created_at: rfc3339(row.get(SUMMARY_WIDTH + 1)?),
             })
         },
     )
@@ -136,7 +155,7 @@ pub(super) fn get(conn: &Connection, id: i64) -> Result<Ticket, StoreError> {
 /// The tickets of `station`, or of every station, oldest first.
 pub(super) fn list(conn: &Connection, station: Option<Station>) -> Result<Vec<TicketSummary>, StoreError> {
     let mut statement = conn.prepare(&format!(
-        "SELECT {SUMMARY_COLUMNS} FROM tickets WHERE (?1 IS NULL OR station = ?1) ORDER BY id"
+        "SELECT {SUMMARY_COLUMNS} FROM tickets t {SUMMARY_JOIN} WHERE (?1 IS NULL OR t.station = ?1) ORDER BY t.id"
     ))?;
 
     let tickets = statement
@@ -171,15 +190,34 @@ pub(super) fn board(conn: &Connection) -> Result<Board, StoreError> {
 
 /// Reads the [`SUMMARY_COLUMNS`] that start at column `offset`.
 pub(super) fn summary_from_row(row: &Row<'_>, offset: usize) -> rusqlite::Result<TicketSummary> {
-    let station: String = row.get(offset + 2)?;
+    let id: i64 = row.get(offset)?;
 
     Ok(TicketSummary {
-        id: row.get(offset)?,
+        id,
         title: row.get(offset + 1)?,
-        station: station
-            .parse()
-            .map_err(|error| rusqlite::Error::FromSqlConversionFailure(offset + 2, Type::Text, Box::new(error)))?,
+        station: parsed(row, offset + 2)?,
         round: row.get(offset + 3)?,
         updated_at: rfc3339(row.get(offset + 4)?),
+        job: badge_from_row(row, offset + 5, id)?,
     })
+}
+
+/// The badge columns of [`SUMMARY_COLUMNS`] from `offset` on: none when the ticket has no job at its station.
+fn badge_from_row(row: &Row<'_>, offset: usize, ticket_id: i64) -> rusqlite::Result<Option<JobBadge>> {
+    let Some(id) = row.get::<_, Option<i64>>(offset)? else {
+        return Ok(None);
+    };
+
+    Ok(Some(JobBadge {
+        id,
+        key: JobKey {
+            ticket: ticket_id,
+            station: parsed::<Station>(row, offset + 1)?,
+            round: row.get(offset + 2)?,
+            attempt: row.get(offset + 3)?,
+        },
+        role: parsed::<Role>(row, offset + 4)?,
+        seat: row.get(offset + 5)?,
+        state: parsed::<JobState>(row, offset + 6)?,
+    }))
 }

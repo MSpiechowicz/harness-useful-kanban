@@ -1,10 +1,11 @@
-//! The ticket store over one SQLite connection.
+//! The ticket and job store over one SQLite connection.
 //!
 //! The connection sits behind a mutex and every call runs on a blocking thread. A mutation commits the ticket and its
 //! activity row in one transaction, then publishes the new row to the hub while it still holds the connection, so the
 //! stream sees rows in id order and never sees one that is not committed.
 
 mod activity;
+mod jobs;
 mod preferences;
 mod sessions;
 mod tickets;
@@ -12,7 +13,7 @@ mod tickets;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use harness_useful_kanban_protocol::Station;
+use harness_useful_kanban_protocol::{Role, Station};
 use rusqlite::Connection;
 use tokio::sync::broadcast;
 
@@ -20,7 +21,11 @@ pub use activity::Actor;
 
 use crate::db::{self, DbError};
 use crate::events::EventHub;
-use crate::model::{ActivityEvent, ActivityPage, Board, Preferences, Theme, Ticket, TicketSummary, now_millis};
+use crate::model::{
+    ActivityEvent, ActivityPage, Board, Job, JobPage, JobState, Preferences, SquadStatus, Theme, Ticket, TicketSummary,
+    now_millis,
+};
+use crate::squad::Squad;
 
 /// How many missed rows an event stream replays before it asks the board to reload instead.
 pub const REPLAY_CAP: usize = 500;
@@ -31,11 +36,21 @@ pub enum StoreError {
     #[error("not found")]
     NotFound,
 
+    /// The call is well formed but the state of the board refuses it, for example a second open job for a ticket.
+    #[error("{0}")]
+    Conflict(String),
+
     #[error("database error: {0}")]
     Sql(#[from] rusqlite::Error),
 
     #[error("a store task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
+}
+
+fn publish(hub: &EventHub, event: Option<ActivityEvent>) {
+    if let Some(event) = event {
+        hub.publish(event);
+    }
 }
 
 /// What a replay found after a cursor.
@@ -54,24 +69,45 @@ pub struct ActivityQuery {
     pub ticket: Option<i64>,
 }
 
-/// The tickets, the activity log and the preferences. Cheap to clone; clones share the connection.
+/// The paging and filters of a job listing.
+#[derive(Debug, Clone, Copy)]
+pub struct JobQuery {
+    pub before: Option<i64>,
+    pub limit: usize,
+    pub ticket: Option<i64>,
+    pub state: Option<JobState>,
+}
+
+/// How a running job ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobOutcome {
+    /// It finished; `summary` becomes the job's `result`.
+    Done { summary: String },
+    /// It failed; `message` becomes the job's `result`.
+    Failed { message: String },
+}
+
+/// The tickets, the jobs, the activity log and the preferences. Cheap to clone; clones share the connection.
 #[derive(Debug, Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
     hub: EventHub,
+    squad: Arc<Squad>,
 }
 
 impl Store {
-    pub fn new(conn: Connection, hub: EventHub) -> Self {
+    /// A store over `conn` that publishes changes to `hub`. `squad` says what each role runs on.
+    pub fn new(conn: Connection, hub: EventHub, squad: Squad) -> Self {
         Self {
             conn: Arc::new(Mutex::new(conn)),
             hub,
+            squad: Arc::new(squad),
         }
     }
 
     /// Opens the database at `path` (creating and migrating it) and publishes changes to `hub`.
-    pub fn open(path: &Path, hub: EventHub) -> Result<Self, DbError> {
-        Ok(Self::new(db::open(path)?, hub))
+    pub fn open(path: &Path, hub: EventHub, squad: Squad) -> Result<Self, DbError> {
+        Ok(Self::new(db::open(path)?, hub, squad))
     }
 
     /// Receives every activity row committed from now on.
@@ -90,13 +126,14 @@ impl Store {
         .await
     }
 
-    /// Moves a ticket to `station`, logged as `actor`'s doing. Moving it to the station it is in changes nothing and
-    /// writes no row.
+    /// Moves a ticket to `station`, logged as `actor`'s doing. A job the ticket has open is cancelled first, in the
+    /// same transaction, so the log reads `job.cancelled` then `ticket.moved`. Moving it to the station it is in
+    /// changes nothing and writes no row.
     pub async fn move_ticket(&self, actor: Actor, id: i64, station: Station) -> Result<Ticket, StoreError> {
         self.run(move |conn, hub| {
             let moved = tickets::move_to(conn, actor, id, station, now_millis())?;
 
-            if let Some(event) = moved.event {
+            for event in moved.events {
                 hub.publish(event);
             }
 
@@ -116,6 +153,81 @@ impl Store {
 
     pub async fn board(&self) -> Result<Board, StoreError> {
         self.run(|conn, _| tickets::board(conn)).await
+    }
+
+    /// Queues a job for the ticket at its current station, logged as `actor`'s doing. A missing ticket is
+    /// [`StoreError::NotFound`]; a station without a role, or a ticket that has an open job, is
+    /// [`StoreError::Conflict`].
+    pub async fn dispatch_job(&self, actor: Actor, ticket: i64) -> Result<Job, StoreError> {
+        let squad = Arc::clone(&self.squad);
+
+        self.run(move |conn, hub| {
+            let queued = jobs::dispatch(conn, &squad, actor, ticket, now_millis())?;
+
+            publish(hub, queued.event);
+
+            Ok(queued.job)
+        })
+        .await
+    }
+
+    /// Cancels a queued or running job, freeing its seat. A job cancelled already is returned as it is and logs
+    /// nothing; one that is done or failed is a [`StoreError::Conflict`].
+    pub async fn cancel_job(&self, actor: Actor, id: i64) -> Result<Job, StoreError> {
+        self.run(move |conn, hub| {
+            let cancelled = jobs::cancel_job(conn, actor, id, now_millis())?;
+
+            publish(hub, cancelled.event);
+
+            Ok(cancelled.job)
+        })
+        .await
+    }
+
+    pub async fn job(&self, id: i64) -> Result<Job, StoreError> {
+        self.run(move |conn, _| jobs::get(conn, id)).await
+    }
+
+    /// A page of jobs, newest first.
+    pub async fn jobs(&self, query: JobQuery) -> Result<JobPage, StoreError> {
+        self.run(move |conn, _| jobs::page(conn, query)).await
+    }
+
+    /// The roles in flow order with their harness, model, seats and queue.
+    pub async fn squad(&self) -> Result<SquadStatus, StoreError> {
+        let squad = Arc::clone(&self.squad);
+
+        self.run(move |conn, _| jobs::squad_status(conn, &squad)).await
+    }
+
+    /// Starts the oldest queued job of `role` on its free seat, logged as the runner's doing. None when every seat of
+    /// the role is busy or nothing waits.
+    pub async fn claim_job(&self, role: Role) -> Result<Option<Job>, StoreError> {
+        let squad = Arc::clone(&self.squad);
+
+        self.run(move |conn, hub| {
+            let Some(started) = jobs::claim(conn, &squad, role, now_millis())? else {
+                return Ok(None);
+            };
+
+            publish(hub, started.event);
+
+            Ok(Some(started.job))
+        })
+        .await
+    }
+
+    /// Ends a running job, logged as the runner's doing, and frees its seat. Any other job is a
+    /// [`StoreError::Conflict`].
+    pub async fn finish_job(&self, id: i64, outcome: JobOutcome) -> Result<Job, StoreError> {
+        self.run(move |conn, hub| {
+            let finished = jobs::finish(conn, id, outcome, now_millis())?;
+
+            publish(hub, finished.event);
+
+            Ok(finished.job)
+        })
+        .await
     }
 
     /// A page of the activity log, newest first.

@@ -5,7 +5,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, Row, params};
 use serde_json::Value;
 
-use super::tickets::summary_from_row;
+use super::tickets::{SUMMARY_COLUMNS, SUMMARY_JOIN, summary_from_row};
 use super::{ActivityQuery, REPLAY_CAP, Replay, StoreError};
 use crate::model::{Activity, ActivityEvent, ActivityPage, TicketSummary, rfc3339};
 
@@ -16,6 +16,8 @@ pub enum Actor {
     User,
     /// An agent, through the MCP server.
     Mcp,
+    /// A runner, as it takes a job and reports it finished.
+    Runner,
 }
 
 impl Actor {
@@ -23,6 +25,7 @@ impl Actor {
         match self {
             Self::User => "user",
             Self::Mcp => "mcp",
+            Self::Runner => "runner",
         }
     }
 }
@@ -97,12 +100,12 @@ pub(super) fn page(conn: &Connection, query: ActivityQuery) -> Result<ActivityPa
 
 /// The rows after `after`, oldest first, each with its ticket as it is now.
 pub(super) fn replay(conn: &Connection, after: i64) -> Result<Replay, StoreError> {
-    let mut statement = conn.prepare(
-        "SELECT a.id, a.at, a.ticket_id, a.kind, a.actor, a.station, a.round, a.summary, a.data,
-                t.id, t.title, t.station, t.round, t.updated_at
-         FROM activity a LEFT JOIN tickets t ON t.id = a.ticket_id
-         WHERE a.id > ?1 ORDER BY a.id LIMIT ?2",
-    )?;
+    // The ticket columns start at 9, after the nine of the activity row.
+    let mut statement = conn.prepare(&format!(
+        "SELECT a.id, a.at, a.ticket_id, a.kind, a.actor, a.station, a.round, a.summary, a.data, {SUMMARY_COLUMNS}
+         FROM activity a LEFT JOIN tickets t ON t.id = a.ticket_id {SUMMARY_JOIN}
+         WHERE a.id > ?1 ORDER BY a.id LIMIT ?2"
+    ))?;
 
     let events: Vec<ActivityEvent> = statement
         .query_map(params![after, (REPLAY_CAP + 1) as i64], |row| {

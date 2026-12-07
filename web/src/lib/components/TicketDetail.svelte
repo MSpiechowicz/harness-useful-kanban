@@ -8,6 +8,7 @@
 
   import ActivityTimeline from './ActivityTimeline.svelte';
   import MoveControl from './MoveControl.svelte';
+  import TicketJobs from './TicketJobs.svelte';
 
   let { id, onClose }: { id: number; onClose: () => void } = $props();
 
@@ -111,6 +112,8 @@
       {/if}
 
       <MoveControl ticketId={id} current={shown.station} />
+
+      <TicketJobs ticketId={id} station={shown.station} badge={summary?.job ?? null} updatedAt={summary?.updated_at} />
     {/if}
 
     <ActivityTimeline items={activity} hasMore={nextBefore !== null} onLoadMore={() => void loadOlder()} />

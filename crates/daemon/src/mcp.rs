@@ -70,6 +70,12 @@ struct NewTicket {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct DispatchJob {
+    /// The id of the ticket to run a job for.
+    ticket: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct MoveTicket {
     /// The ticket's id.
     id: i64,
@@ -107,9 +113,14 @@ enum Failure {
 
 impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
-        tracing::error!("store failure: {error}");
+        match error {
+            StoreError::Conflict(message) => Self::Rejected(message),
+            other => {
+                tracing::error!("store failure: {other}");
 
-        Self::Broken
+                Self::Broken
+            }
+        }
     }
 }
 
@@ -139,7 +150,7 @@ fn reply<T: Serialize>(result: Result<T, Failure>) -> Result<CallToolResult, Err
 #[tool_router]
 impl Kanban {
     #[tool(
-        description = "List the board: every station in flow order with its tickets, and the id of the newest activity row.",
+        description = "List the board: every station in flow order with its tickets (each with the badge of its newest job at that station, or null), and the id of the newest activity row.",
         annotations(read_only_hint = true)
     )]
     async fn board_list(&self) -> Result<CallToolResult, ErrorData> {
@@ -170,6 +181,18 @@ impl Kanban {
     )]
     async fn ticket_move(&self, Parameters(args): Parameters<MoveTicket>) -> Result<CallToolResult, ErrorData> {
         reply(self.move_to(args).await)
+    }
+
+    #[tool(
+        description = "Queue a job for a ticket at its current station: the role that works the station runs it. Only the spec, design, dev, test and review stations have a role, and a ticket can have one open job at a time. A job waits in the queue until a runner takes it."
+    )]
+    async fn job_dispatch(&self, Parameters(args): Parameters<DispatchJob>) -> Result<CallToolResult, ErrorData> {
+        reply(
+            self.store
+                .dispatch_job(Actor::Mcp, args.ticket)
+                .await
+                .map_err(|error| ticket_failure(error, args.ticket)),
+        )
     }
 
     #[tool(
