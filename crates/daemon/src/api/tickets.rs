@@ -12,9 +12,8 @@ use super::extract::{ApiJson, ApiQuery};
 use super::{ApiError, parse_id};
 use crate::model::{Board, Ticket, TicketSummary};
 use crate::state::AppState;
-
-const MAX_TITLE_CHARS: usize = 200;
-const MAX_DESCRIPTION_CHARS: usize = 20_000;
+use crate::store::Actor;
+use crate::validate;
 
 #[derive(Deserialize)]
 pub struct NewTicket {
@@ -55,22 +54,15 @@ pub async fn list(
 
 /// `POST /api/tickets`: 201 with the ticket in the backlog at round 0.
 pub async fn create(State(state): State<AppState>, ApiJson(body): ApiJson<NewTicket>) -> Result<Response, ApiError> {
-    let title = body.title.trim();
+    let title = validate::ticket_title(&body.title).map_err(ApiError::invalid)?;
     let description = body.description.unwrap_or_default();
 
-    if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {
-        return Err(ApiError::invalid(format!(
-            "the title must be 1 to {MAX_TITLE_CHARS} characters"
-        )));
-    }
+    validate::ticket_description(&description).map_err(ApiError::invalid)?;
 
-    if description.chars().count() > MAX_DESCRIPTION_CHARS {
-        return Err(ApiError::invalid(format!(
-            "the description must be at most {MAX_DESCRIPTION_CHARS} characters"
-        )));
-    }
-
-    let ticket = state.store.create_ticket(title.to_owned(), description).await?;
+    let ticket = state
+        .store
+        .create_ticket(Actor::User, title.to_owned(), description)
+        .await?;
     let location = format!("/api/tickets/{}", ticket.summary.id);
 
     Ok((StatusCode::CREATED, [(LOCATION, location)], Json(ticket)).into_response())
@@ -86,5 +78,10 @@ pub async fn move_to(
     Path(id): Path<String>,
     ApiJson(body): ApiJson<Move>,
 ) -> Result<Json<Ticket>, ApiError> {
-    Ok(Json(state.store.move_ticket(parse_id(&id)?, body.station).await?))
+    Ok(Json(
+        state
+            .store
+            .move_ticket(Actor::User, parse_id(&id)?, body.station)
+            .await?,
+    ))
 }

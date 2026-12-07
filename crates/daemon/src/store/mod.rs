@@ -16,6 +16,8 @@ use harness_useful_kanban_protocol::Station;
 use rusqlite::Connection;
 use tokio::sync::broadcast;
 
+pub use activity::Actor;
+
 use crate::db::{self, DbError};
 use crate::events::EventHub;
 use crate::model::{ActivityEvent, ActivityPage, Board, Preferences, Theme, Ticket, TicketSummary, now_millis};
@@ -77,10 +79,10 @@ impl Store {
         self.hub.subscribe()
     }
 
-    /// Creates a ticket in the backlog.
-    pub async fn create_ticket(&self, title: String, description: String) -> Result<Ticket, StoreError> {
+    /// Creates a ticket in the backlog, logged as `actor`'s doing.
+    pub async fn create_ticket(&self, actor: Actor, title: String, description: String) -> Result<Ticket, StoreError> {
         self.run(move |conn, hub| {
-            let created = tickets::create(conn, &title, &description, now_millis())?;
+            let created = tickets::create(conn, actor, &title, &description, now_millis())?;
             hub.publish(created.event);
 
             Ok(created.ticket)
@@ -88,10 +90,11 @@ impl Store {
         .await
     }
 
-    /// Moves a ticket to `station`. Moving it to the station it is in changes nothing and writes no row.
-    pub async fn move_ticket(&self, id: i64, station: Station) -> Result<Ticket, StoreError> {
+    /// Moves a ticket to `station`, logged as `actor`'s doing. Moving it to the station it is in changes nothing and
+    /// writes no row.
+    pub async fn move_ticket(&self, actor: Actor, id: i64, station: Station) -> Result<Ticket, StoreError> {
         self.run(move |conn, hub| {
-            let moved = tickets::move_to(conn, id, station, now_millis())?;
+            let moved = tickets::move_to(conn, actor, id, station, now_millis())?;
 
             if let Some(event) = moved.event {
                 hub.publish(event);

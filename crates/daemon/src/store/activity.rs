@@ -9,13 +9,29 @@ use super::tickets::summary_from_row;
 use super::{ActivityQuery, REPLAY_CAP, Replay, StoreError};
 use crate::model::{Activity, ActivityEvent, ActivityPage, TicketSummary, rfc3339};
 
-/// The user is the only actor until agents run.
-const ACTOR: &str = "user";
+/// Who made a change; the activity log stores it as text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actor {
+    /// The person at the board, through the REST API.
+    User,
+    /// An agent, through the MCP server.
+    Mcp,
+}
+
+impl Actor {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Mcp => "mcp",
+        }
+    }
+}
 
 const ACTIVITY_COLUMNS: &str = "id, at, ticket_id, kind, actor, station, round, summary, data";
 
 /// A row to append.
 pub(super) struct NewActivity {
+    pub actor: Actor,
     pub ticket_id: i64,
     pub kind: &'static str,
     pub station: Station,
@@ -33,7 +49,7 @@ pub(super) fn insert(conn: &Connection, at: i64, row: &NewActivity) -> Result<Ac
             at,
             row.ticket_id,
             row.kind,
-            ACTOR,
+            row.actor.as_str(),
             row.station.as_str(),
             row.round,
             row.summary,
@@ -46,7 +62,7 @@ pub(super) fn insert(conn: &Connection, at: i64, row: &NewActivity) -> Result<Ac
         at: rfc3339(at),
         ticket_id: Some(row.ticket_id),
         kind: row.kind.to_owned(),
-        actor: ACTOR.to_owned(),
+        actor: row.actor.as_str().to_owned(),
         station: Some(row.station.as_str().to_owned()),
         round: Some(row.round),
         summary: row.summary.clone(),

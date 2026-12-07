@@ -1,0 +1,586 @@
+//! The MCP server at `/mcp`: who may call it, the handshake, the tools, and what a call leaves on the live board.
+
+use std::time::Duration;
+
+use axum::http::header::{ACCEPT, ALLOW, COOKIE, HOST, WWW_AUTHENTICATE};
+use axum::http::request::Builder;
+use axum::http::{Request, StatusCode};
+use serde_json::{Value, json};
+use tokio::time::timeout;
+
+use crate::support::{Daemon, authed, json_body, request, with_json, without_body};
+
+const ACCEPT_BOTH: &str = "application/json, text/event-stream";
+
+/// A JSON-RPC request.
+fn rpc(method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })
+}
+
+/// A request to `/mcp` with the bearer token and the `Accept` header MCP requires.
+fn mcp(body: &Value) -> Request<axum::body::Body> {
+    with_json(authed("POST", "/mcp").header(ACCEPT, ACCEPT_BOTH), body)
+}
+
+/// Sends a JSON-RPC request and returns the whole reply (`result` or `error`).
+async fn send(daemon: &Daemon, method: &str, params: Value) -> Value {
+    let response = daemon.send(mcp(&rpc(method, params))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    json_body(response).await
+}
+
+/// Calls a tool and returns its `result`, which holds `content` and `isError`.
+async fn call(daemon: &Daemon, tool: &str, arguments: Value) -> Value {
+    let reply = send(daemon, "tools/call", json!({ "name": tool, "arguments": arguments })).await;
+
+    reply["result"].clone()
+}
+
+/// The text of a tool result's one content block.
+fn text(result: &Value) -> &str {
+    assert_eq!(result["content"].as_array().unwrap().len(), 1);
+
+    result["content"][0]["text"].as_str().unwrap()
+}
+
+/// A successful tool result's text, parsed as JSON.
+fn parsed(result: &Value) -> Value {
+    assert_eq!(result["isError"], false, "{result}");
+
+    serde_json::from_str(text(result)).unwrap()
+}
+
+fn assert_refused(result: &Value, message: &str) {
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(text(result), message);
+}
+
+async fn activity_rows(daemon: &Daemon) -> Vec<Value> {
+    let response = daemon.send(without_body(authed("GET", "/api/activity"))).await;
+
+    json_body(response).await["items"].as_array().unwrap().clone()
+}
+
+fn mcp_with(builder: Builder) -> Request<axum::body::Body> {
+    with_json(builder.header(ACCEPT, ACCEPT_BOTH), &rpc("ping", json!({})))
+}
+
+#[tokio::test]
+async fn a_call_without_the_token_is_refused() {
+    let daemon = Daemon::new();
+
+    let none = daemon.send(mcp_with(request("POST", "/mcp"))).await;
+    assert_eq!(none.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(none.headers().get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+
+    let wrong = daemon
+        .send(mcp_with(request("POST", "/mcp").header("authorization", "Bearer nope")))
+        .await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.headers().get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+
+    let basic = daemon
+        .send(mcp_with(
+            request("POST", "/mcp").header("authorization", "Basic Zm9vOmJhcg=="),
+        ))
+        .await;
+    assert_eq!(basic.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_session_cookie_is_not_enough() {
+    let daemon = Daemon::new();
+    let session = daemon.sign_in().await;
+    let cookie = format!("harness_kanban={session}");
+
+    let plain = daemon
+        .send(mcp_with(request("POST", "/mcp").header(COOKIE, &cookie)))
+        .await;
+    assert_eq!(plain.status(), StatusCode::UNAUTHORIZED);
+
+    let with_csrf = daemon
+        .send(mcp_with(
+            request("POST", "/mcp")
+                .header(COOKIE, &cookie)
+                .header("x-harness-kanban", "1"),
+        ))
+        .await;
+    assert_eq!(with_csrf.status(), StatusCode::UNAUTHORIZED);
+
+    // The same cookie still works on the API.
+    let api = daemon
+        .send(without_body(request("GET", "/api/board").header(COOKIE, &cookie)))
+        .await;
+    assert_eq!(api.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_foreign_host_or_origin_is_refused() {
+    let daemon = Daemon::new();
+
+    // `authed` already sets a `Host`, so build this request from scratch.
+    let rebinding = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(HOST, "evil.example:4327")
+        .header("authorization", format!("Bearer {}", crate::support::TOKEN))
+        .header(ACCEPT, ACCEPT_BOTH)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(rpc("ping", json!({})).to_string()))
+        .unwrap();
+    assert_eq!(daemon.send(rebinding).await.status(), StatusCode::FORBIDDEN);
+
+    for origin in [
+        "http://evil.example",
+        "https://localhost.evil.example",
+        "http://localhost@evil.example",
+        "null",
+        "localhost",
+        "chrome-extension://localhost",
+        "evil://localhost",
+        "://localhost",
+    ] {
+        let response = daemon
+            .send(mcp_with(authed("POST", "/mcp").header("origin", origin)))
+            .await;
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "Origin: {origin}");
+        assert_eq!(json_body(response).await["error"], "forbidden");
+    }
+}
+
+#[tokio::test]
+async fn an_origin_on_this_machine_and_no_origin_at_all_are_fine() {
+    let daemon = Daemon::new();
+
+    for origin in [
+        None,
+        Some("http://localhost:5173"),
+        Some("http://127.0.0.1:4327"),
+        Some("http://[::1]:1"),
+        Some("HTTPS://LOCALHOST"),
+    ] {
+        let mut builder = authed("POST", "/mcp");
+
+        if let Some(origin) = origin {
+            builder = builder.header("origin", origin);
+        }
+
+        let response = daemon.send(mcp_with(builder)).await;
+
+        assert_eq!(response.status(), StatusCode::OK, "Origin: {origin:?}");
+    }
+}
+
+#[tokio::test]
+async fn get_and_delete_are_not_allowed_and_never_serve_the_board() {
+    let daemon = Daemon::new();
+
+    for method in ["GET", "DELETE"] {
+        let response = daemon
+            .send(without_body(authed(method, "/mcp").header(ACCEPT, "text/event-stream")))
+            .await;
+
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED, "{method}");
+        assert_eq!(response.headers().get(ALLOW).unwrap(), "POST");
+    }
+
+    // Without the token they are refused like any other call, not answered with the board's page.
+    let anonymous = daemon.send(without_body(request("GET", "/mcp"))).await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    // Nothing else lives under /mcp.
+    let below = daemon.send(without_body(authed("GET", "/mcp/more"))).await;
+    assert_eq!(below.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json_body(below).await["error"], "not_found");
+}
+
+#[tokio::test]
+async fn a_call_must_accept_json_and_event_streams() {
+    let daemon = Daemon::new();
+
+    let response = daemon
+        .send(with_json(
+            authed("POST", "/mcp").header(ACCEPT, "application/json"),
+            &rpc("ping", json!({})),
+        ))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+}
+
+#[tokio::test]
+async fn a_body_over_the_limit_is_refused() {
+    let daemon = Daemon::new();
+    let big = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping", "params": { "pad": "x".repeat(65 * 1024) } });
+
+    let response = daemon.send(mcp(&big)).await;
+
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn malformed_json_is_a_parse_error() {
+    let daemon = Daemon::new();
+    let request = authed("POST", "/mcp")
+        .header(ACCEPT, ACCEPT_BOTH)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from("{nope"))
+        .unwrap();
+
+    let response = daemon.send(request).await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], -32700);
+}
+
+#[tokio::test]
+async fn the_handshake_names_the_server_and_needs_no_session() {
+    let daemon = Daemon::new();
+
+    let response = daemon
+        .send(mcp(&rpc(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1" },
+            }),
+        )))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get("mcp-session-id").is_none());
+    assert_eq!(response.headers().get("content-type").unwrap(), "application/json");
+
+    let result = json_body(response).await["result"].clone();
+    assert_eq!(result["protocolVersion"], "2025-06-18");
+    assert!(result["capabilities"]["tools"].is_object());
+    assert_eq!(result["serverInfo"]["name"], "harness-useful-kanban");
+    assert_eq!(result["serverInfo"]["version"], harness_useful_kanban::VERSION);
+
+    let initialized = daemon
+        .send(mcp(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })))
+        .await;
+    assert_eq!(initialized.status(), StatusCode::ACCEPTED);
+
+    assert_eq!(send(&daemon, "ping", json!({})).await["result"], json!({}));
+}
+
+#[tokio::test]
+async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has() {
+    let daemon = Daemon::new();
+
+    let reply = send(
+        &daemon,
+        "initialize",
+        json!({
+            "protocolVersion": "2099-01-01",
+            "capabilities": {},
+            "clientInfo": { "name": "test", "version": "1" },
+        }),
+    )
+    .await;
+
+    let version = reply["result"]["protocolVersion"].as_str().unwrap();
+    assert_ne!(version, "2099-01-01");
+    assert!(version.starts_with("20"));
+}
+
+#[tokio::test]
+async fn the_server_offers_exactly_the_five_board_tools() {
+    let daemon = Daemon::new();
+
+    let reply = send(&daemon, "tools/list", json!({})).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+
+    let mut names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "activity_list",
+            "board_list",
+            "ticket_create",
+            "ticket_get",
+            "ticket_move"
+        ]
+    );
+
+    for tool in tools {
+        assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
+    }
+
+    let by_name = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
+    assert_eq!(by_name("board_list")["annotations"]["readOnlyHint"], true);
+    assert_eq!(by_name("ticket_get")["annotations"]["readOnlyHint"], true);
+    assert_eq!(by_name("activity_list")["annotations"]["readOnlyHint"], true);
+    assert_eq!(by_name("ticket_move")["annotations"]["idempotentHint"], true);
+
+    let stations = by_name("ticket_move")["inputSchema"]["properties"]["station"]["enum"]
+        .as_array()
+        .unwrap();
+    assert_eq!(stations.len(), 9);
+    assert_eq!(stations[0], "backlog");
+    assert_eq!(stations[8], "done");
+}
+
+#[tokio::test]
+async fn a_ticket_is_created_read_moved_and_listed() {
+    let daemon = Daemon::new();
+
+    let created = parsed(
+        &call(
+            &daemon,
+            "ticket_create",
+            json!({ "title": "  Fix the bug  ", "description": "It breaks." }),
+        )
+        .await,
+    );
+    assert_eq!(created["id"], 1);
+    assert_eq!(created["title"], "Fix the bug");
+    assert_eq!(created["description"], "It breaks.");
+    assert_eq!(created["station"], "backlog");
+    assert_eq!(created["round"], 0);
+
+    let read = parsed(&call(&daemon, "ticket_get", json!({ "id": 1 })).await);
+    assert_eq!(read, created);
+
+    let moved = parsed(
+        &call(
+            &daemon,
+            "ticket_move",
+            json!({ "id": 1, "station": "awaiting_approval" }),
+        )
+        .await,
+    );
+    assert_eq!(moved["station"], "awaiting_approval");
+
+    let board = parsed(&call(&daemon, "board_list", json!({})).await);
+    let stations = board["stations"].as_array().unwrap();
+    assert_eq!(stations.len(), 9);
+    assert_eq!(stations[6]["id"], "awaiting_approval");
+    assert_eq!(stations[6]["tickets"][0]["id"], 1);
+    assert_eq!(board["cursor"], 2);
+
+    // The REST API shows the same ticket.
+    let rest = json_body(daemon.send(without_body(authed("GET", "/api/tickets/1"))).await).await;
+    assert_eq!(rest, moved);
+}
+
+#[tokio::test]
+async fn a_description_is_optional() {
+    let daemon = Daemon::new();
+
+    let created = parsed(&call(&daemon, "ticket_create", json!({ "title": "Bare" })).await);
+
+    assert_eq!(created["description"], "");
+}
+
+#[tokio::test]
+async fn bad_ticket_input_is_a_tool_error_with_the_rest_messages() {
+    let daemon = Daemon::new();
+    let title_message = "the title must be 1 to 200 characters";
+
+    assert_refused(
+        &call(&daemon, "ticket_create", json!({ "title": "" })).await,
+        title_message,
+    );
+    assert_refused(
+        &call(&daemon, "ticket_create", json!({ "title": "  \t " })).await,
+        title_message,
+    );
+    assert_refused(
+        &call(&daemon, "ticket_create", json!({ "title": "x".repeat(201) })).await,
+        title_message,
+    );
+    assert_refused(
+        &call(
+            &daemon,
+            "ticket_create",
+            json!({ "title": "ok", "description": "x".repeat(20_001) }),
+        )
+        .await,
+        "the description must be at most 20000 characters",
+    );
+
+    // The limits themselves are fine.
+    let longest = parsed(
+        &call(
+            &daemon,
+            "ticket_create",
+            json!({ "title": "t".repeat(200), "description": "d".repeat(20_000) }),
+        )
+        .await,
+    );
+    assert_eq!(longest["id"], 1, "the refused calls created nothing");
+    assert_eq!(activity_rows(&daemon).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_missing_ticket_is_a_tool_error() {
+    let daemon = Daemon::new();
+
+    assert_refused(
+        &call(&daemon, "ticket_get", json!({ "id": 42 })).await,
+        "ticket 42 was not found",
+    );
+    assert_refused(
+        &call(&daemon, "ticket_move", json!({ "id": 42, "station": "dev" })).await,
+        "ticket 42 was not found",
+    );
+    assert_refused(
+        &call(&daemon, "activity_list", json!({ "ticket": 42 })).await,
+        "ticket 42 was not found",
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_station_is_a_tool_error_that_lists_the_stations() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+
+    let result = call(&daemon, "ticket_move", json!({ "id": 1, "station": "limbo" })).await;
+
+    assert_eq!(result["isError"], true);
+    assert!(text(&result).starts_with("unknown station `limbo`; the stations are backlog, spec,"));
+    let ticket = json_body(daemon.send(without_body(authed("GET", "/api/tickets/1"))).await).await;
+    assert_eq!(ticket["station"], "backlog");
+    assert_eq!(activity_rows(&daemon).await.len(), 1);
+}
+
+#[tokio::test]
+async fn arguments_that_do_not_fit_the_schema_are_a_tool_error() {
+    let daemon = Daemon::new();
+
+    let wrong_type = call(&daemon, "ticket_create", json!({ "title": 5 })).await;
+    assert_eq!(wrong_type["isError"], true);
+    assert!(text(&wrong_type).starts_with("failed to deserialize parameters"));
+
+    let missing = call(&daemon, "ticket_get", json!({})).await;
+    assert_eq!(missing["isError"], true);
+    assert!(text(&missing).contains("missing field `id`"));
+
+    // A tool that takes no arguments also works when none are sent.
+    let reply = send(&daemon, "tools/call", json!({ "name": "board_list" })).await;
+    assert_eq!(reply["result"]["isError"], false);
+}
+
+#[tokio::test]
+async fn an_unknown_tool_is_a_protocol_error() {
+    let daemon = Daemon::new();
+
+    let reply = send(
+        &daemon,
+        "tools/call",
+        json!({ "name": "ticket_delete", "arguments": {} }),
+    )
+    .await;
+
+    assert_eq!(reply["error"]["code"], -32602);
+    assert_eq!(reply["error"]["message"], "tool not found");
+    assert!(reply.get("result").is_none());
+}
+
+#[tokio::test]
+async fn the_activity_list_pages_like_the_rest_api() {
+    let daemon = Daemon::new();
+    for number in 0..5 {
+        daemon.create(&format!("Ticket {number}")).await;
+    }
+
+    let first = parsed(&call(&daemon, "activity_list", json!({ "limit": 2 })).await);
+    let ids: Vec<i64> = first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, [5, 4]);
+    assert_eq!(first["next_before"], 4);
+
+    let next = parsed(&call(&daemon, "activity_list", json!({ "limit": 2, "before": 4 })).await);
+    assert_eq!(next["items"][0]["id"], 3);
+
+    let one = parsed(&call(&daemon, "activity_list", json!({ "ticket": 2 })).await);
+    assert_eq!(one["items"].as_array().unwrap().len(), 1);
+    assert_eq!(one["items"][0]["ticket_id"], 2);
+    assert_eq!(one["next_before"], Value::Null);
+
+    assert_refused(
+        &call(&daemon, "activity_list", json!({ "limit": 0 })).await,
+        "the limit must be at least 1",
+    );
+
+    let capped = parsed(&call(&daemon, "activity_list", json!({ "limit": 1000 })).await);
+    assert_eq!(capped["items"].as_array().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn a_change_over_mcp_is_logged_as_mcp_and_a_change_over_rest_as_the_user() {
+    let daemon = Daemon::new();
+
+    daemon.create("From the board").await;
+    call(&daemon, "ticket_create", json!({ "title": "From an agent" })).await;
+    call(&daemon, "ticket_move", json!({ "id": 2, "station": "spec" })).await;
+    daemon
+        .send(with_json(
+            authed("POST", "/api/tickets/1/move"),
+            &json!({ "station": "dev" }),
+        ))
+        .await;
+
+    let rows = activity_rows(&daemon).await;
+    let seen: Vec<(&str, &str, i64)> = rows
+        .iter()
+        .rev()
+        .map(|row| {
+            (
+                row["actor"].as_str().unwrap(),
+                row["kind"].as_str().unwrap(),
+                row["ticket_id"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        seen,
+        [
+            ("user", "ticket.created", 1),
+            ("mcp", "ticket.created", 2),
+            ("mcp", "ticket.moved", 2),
+            ("user", "ticket.moved", 1),
+        ]
+    );
+    assert_eq!(rows[1]["data"], json!({ "from": "backlog", "to": "spec" }));
+}
+
+#[tokio::test]
+async fn moving_to_the_current_station_returns_the_ticket_and_logs_nothing() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+
+    let same = parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "backlog" })).await);
+
+    assert_eq!(same["station"], "backlog");
+    assert_eq!(activity_rows(&daemon).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_change_over_mcp_reaches_the_live_board() {
+    let daemon = Daemon::new();
+    let mut events = daemon.state.store.subscribe();
+
+    call(&daemon, "ticket_create", json!({ "title": "Live" })).await;
+    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+
+    let created = timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+    assert_eq!(created.activity.kind, "ticket.created");
+    assert_eq!(created.activity.actor, "mcp");
+    assert_eq!(created.ticket.as_ref().unwrap().title, "Live");
+
+    let moved = timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+    assert_eq!(moved.activity.kind, "ticket.moved");
+    assert_eq!(moved.activity.actor, "mcp");
+    assert_eq!(moved.ticket.as_ref().unwrap().station.as_str(), "dev");
+}

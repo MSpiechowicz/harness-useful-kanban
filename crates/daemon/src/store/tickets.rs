@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::json;
 
 use super::StoreError;
-use super::activity::{self, NewActivity};
+use super::activity::{self, Actor, NewActivity};
 use crate::model::{ActivityEvent, Board, BoardStation, Ticket, TicketSummary, rfc3339};
 
 /// The columns [`summary_from_row`] reads.
@@ -24,7 +24,13 @@ pub(super) struct Moved {
 }
 
 /// Inserts a ticket in the backlog and logs `ticket.created`.
-pub(super) fn create(conn: &mut Connection, title: &str, description: &str, now: i64) -> Result<Created, StoreError> {
+pub(super) fn create(
+    conn: &mut Connection,
+    actor: Actor,
+    title: &str,
+    description: &str,
+    now: i64,
+) -> Result<Created, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     tx.execute(
@@ -38,6 +44,7 @@ pub(super) fn create(conn: &mut Connection, title: &str, description: &str, now:
         &tx,
         now,
         &NewActivity {
+            actor,
             ticket_id: id,
             kind: "ticket.created",
             station: Station::Backlog,
@@ -60,7 +67,13 @@ pub(super) fn create(conn: &mut Connection, title: &str, description: &str, now:
 }
 
 /// Moves a ticket and logs `ticket.moved`; to the station it is in already, it does neither.
-pub(super) fn move_to(conn: &mut Connection, id: i64, to: Station, now: i64) -> Result<Moved, StoreError> {
+pub(super) fn move_to(
+    conn: &mut Connection,
+    actor: Actor,
+    id: i64,
+    to: Station,
+    now: i64,
+) -> Result<Moved, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     let before = get(&tx, id)?;
@@ -82,6 +95,7 @@ pub(super) fn move_to(conn: &mut Connection, id: i64, to: Station, now: i64) -> 
         &tx,
         now,
         &NewActivity {
+            actor,
             ticket_id: id,
             kind: "ticket.moved",
             station: to,

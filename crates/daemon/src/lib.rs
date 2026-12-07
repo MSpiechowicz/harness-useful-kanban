@@ -1,6 +1,6 @@
 //! The harness-useful-kanban daemon: the board's server.
 //!
-//! [`app`] builds the router (the JSON API under `/api` and the embedded board) so tests can drive it in process;
+//! [`app`] builds the router (the JSON API under `/api`, the MCP server at `/mcp` and the embedded board) so tests can drive it in process;
 //! [`server::serve`] binds it to a socket.
 
 pub mod api;
@@ -10,11 +10,13 @@ pub mod config;
 pub mod db;
 pub mod events;
 mod headers;
+pub mod mcp;
 pub mod model;
 pub mod server;
 pub mod state;
 pub mod store;
 pub mod token;
+mod validate;
 mod web;
 
 use axum::Router;
@@ -33,10 +35,12 @@ pub static WEB: include_dir::Dir<'static> = include_dir::include_dir!("$HARNESS_
 const MAX_BODY: usize = 64 * 1024;
 
 /// The whole daemon as one router. The layers run outermost first: the security headers (also on refusals), then the
-/// `Host` and token checks, then the body limit.
+/// `Host`, `Origin` and token checks, then the body limit. `DefaultBodyLimit` only reaches extractors, so the MCP
+/// service, which reads its own body, gets the same limit in its configuration.
 pub fn app(state: AppState) -> Router {
     Router::new()
         .nest("/api", api::routes())
+        .route_service(mcp::PATH, mcp::service(state.store.clone(), MAX_BODY))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(state.clone(), auth::guard))

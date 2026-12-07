@@ -5,10 +5,11 @@ use axum::extract::{Path, State};
 use serde::Deserialize;
 
 use super::extract::ApiQuery;
-use super::{ApiError, DEFAULT_PAGE, MAX_PAGE, parse_id};
+use super::{ApiError, parse_id};
 use crate::model::ActivityPage;
 use crate::state::AppState;
 use crate::store::ActivityQuery;
+use crate::validate;
 
 #[derive(Deserialize)]
 pub struct Params {
@@ -47,11 +48,6 @@ pub async fn for_ticket(
     ))
 }
 
-/// The page size asked for: 50 by default, at most 200, at least 1.
 fn page_size(limit: Option<i64>) -> Result<usize, ApiError> {
-    match limit {
-        None => Ok(DEFAULT_PAGE),
-        Some(limit) if limit < 1 => Err(ApiError::invalid("the limit must be at least 1")),
-        Some(limit) => Ok((limit as usize).min(MAX_PAGE)),
-    }
+    validate::page_size(limit).map_err(ApiError::invalid)
 }

@@ -6,6 +6,8 @@ use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
 
+use crate::mcp;
+
 const CROSS_ORIGIN_OPENER_POLICY: HeaderName = HeaderName::from_static("cross-origin-opener-policy");
 
 /// Scripts, styles, images and requests may only come from the daemon itself, and no other page may frame the board.
@@ -16,10 +18,10 @@ const CROSS_ORIGIN_OPENER_POLICY: HeaderName = HeaderName::from_static("cross-or
 const CONTENT_SECURITY_POLICY_VALUE: &str =
     "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-/// Adds the security headers to every response, and `Cache-Control: no-store` to the API's.
+/// Adds the security headers to every response, and `Cache-Control: no-store` to the API's and the MCP server's.
 pub async fn security_headers(request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let is_api = path == "/api" || path.starts_with("/api/");
+    let is_api = path == "/api" || path.starts_with("/api/") || mcp::is_mcp_path(path);
 
     let mut response = next.run(request).await;
     let headers = response.headers_mut();

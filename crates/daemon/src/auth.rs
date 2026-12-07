@@ -5,18 +5,21 @@
 //! only the SHA-256 hash of the id (in the database), so a session can be revoked and outlives a restart. The bearer
 //! header accepts only the token and the cookie only a live session. A request that sends an `Authorization` header
 //! is judged by it alone.
+//!
+//! The MCP server at `/mcp` takes the bearer token only (no cookie) and refuses a foreign `Origin`.
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 
 use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, COOKIE, HOST};
+use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN};
 use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 
 use crate::api::ApiError;
+use crate::mcp;
 use crate::state::AppState;
 use crate::store::Store;
 use crate::token;
@@ -82,8 +85,37 @@ impl Auth {
             return false;
         };
 
+        self.name_allowed(name)
+    }
+
+    /// True when every `Origin` header of the request names this machine or the listen address. A request without
+    /// one (a command-line client) passes; `Origin: null`, which a sandboxed page or a redirect sends, does not, and
+    /// neither does a scheme other than `http` or `https` (an extension page, for example).
+    fn origin_allowed(&self, headers: &HeaderMap) -> bool {
+        headers.get_all(ORIGIN).iter().all(|value| {
+            let name = value
+                .to_str()
+                .ok()
+                .and_then(|origin| origin.split_once("://"))
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+                .and_then(|(_, authority)| host_name(authority));
+
+            name.is_some_and(|name| self.name_allowed(name))
+        })
+    }
+
+    fn name_allowed(&self, name: &str) -> bool {
         LOOPBACK_HOSTS.iter().any(|allowed| name.eq_ignore_ascii_case(allowed))
             || name.eq_ignore_ascii_case(&self.listen_host)
+    }
+
+    /// True when the request carries the token as a bearer header; a cookie never counts.
+    fn has_bearer(&self, headers: &HeaderMap) -> bool {
+        headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(bearer_token)
+            .is_some_and(|candidate| self.accepts(candidate))
     }
 
     async fn credential(&self, headers: &HeaderMap, store: &Store) -> Credential {
@@ -165,11 +197,15 @@ pub fn clearing_cookie() -> String {
     format!("{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
 }
 
-/// Runs before every handler: refuses a foreign `Host`, and an `/api` request without the token or, signed in by
-/// cookie, without the CSRF header.
+/// Runs before every handler: refuses a foreign `Host`, an `/mcp` request that is not a bearer-token call from this
+/// machine, and an `/api` request without the token or, signed in by cookie, without the CSRF header.
 pub async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     if !state.auth.host_allowed(request.headers()) {
         return ApiError::Forbidden("this host name is not allowed").into_response();
+    }
+
+    if mcp::is_mcp_path(request.uri().path()) {
+        return guard_mcp(&state, request, next).await;
     }
 
     if !needs_token(&request) {
@@ -185,6 +221,21 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
             }
         }
         Credential::Missing | Credential::Wrong => return ApiError::Unauthorized.into_response(),
+    }
+
+    next.run(request).await
+}
+
+/// The `/mcp` checks: a present `Origin` must be this machine (a browser page on another site is no MCP client), and
+/// the token must come as a bearer header. A session cookie is refused: MCP clients are not browsers, and a cookie
+/// is what a cross-site request would carry.
+async fn guard_mcp(state: &AppState, request: Request, next: Next) -> Response {
+    if !state.auth.origin_allowed(request.headers()) {
+        return ApiError::Forbidden("this origin is not allowed").into_response();
+    }
+
+    if !state.auth.has_bearer(request.headers()) {
+        return ApiError::Unauthorized.into_response();
     }
 
     next.run(request).await

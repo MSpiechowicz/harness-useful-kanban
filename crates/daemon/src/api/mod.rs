@@ -16,12 +16,6 @@ use crate::state::AppState;
 
 pub use error::ApiError;
 
-/// Largest page of the activity log.
-const MAX_PAGE: usize = 200;
-
-/// Page size when the call names none.
-const DEFAULT_PAGE: usize = 50;
-
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/session", post(session::sign_in).delete(session::sign_out))

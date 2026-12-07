@@ -3,6 +3,7 @@
 mod activity;
 mod auth;
 mod events;
+mod mcp;
 mod support;
 mod tickets;
 mod web;

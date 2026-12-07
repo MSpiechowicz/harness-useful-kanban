@@ -5,6 +5,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
+use harness_useful_kanban::store::Actor;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -187,7 +188,7 @@ async fn too_many_missed_rows_ask_for_a_resync() {
         daemon
             .state
             .store
-            .create_ticket(format!("Ticket {number}"), String::new())
+            .create_ticket(Actor::User, format!("Ticket {number}"), String::new())
             .await
             .unwrap();
     }
@@ -211,7 +212,7 @@ async fn exactly_500_missed_rows_are_replayed() {
         daemon
             .state
             .store
-            .create_ticket(format!("Ticket {number}"), String::new())
+            .create_ticket(Actor::User, format!("Ticket {number}"), String::new())
             .await
             .unwrap();
     }
@@ -231,7 +232,7 @@ async fn a_client_that_falls_behind_is_told_to_resync() {
         daemon
             .state
             .store
-            .create_ticket(format!("Ticket {number}"), String::new())
+            .create_ticket(Actor::User, format!("Ticket {number}"), String::new())
             .await
             .unwrap();
     }

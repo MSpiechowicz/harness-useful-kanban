@@ -1,0 +1,60 @@
+//! The input rules the REST API and the MCP tools share. Each returns the one-line message a caller is shown.
+
+/// The longest ticket title, in characters.
+pub const MAX_TITLE_CHARS: usize = 200;
+
+/// The longest ticket description, in characters.
+pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
+
+/// Largest page of the activity log.
+pub const MAX_PAGE: usize = 200;
+
+/// Page size when the call names none.
+pub const DEFAULT_PAGE: usize = 50;
+
+/// The title without its surrounding whitespace, which must be 1 to [`MAX_TITLE_CHARS`] characters.
+pub fn ticket_title(title: &str) -> Result<&str, String> {
+    let title = title.trim();
+
+    if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {
+        return Err(format!("the title must be 1 to {MAX_TITLE_CHARS} characters"));
+    }
+
+    Ok(title)
+}
+
+/// A description may be empty, and at most [`MAX_DESCRIPTION_CHARS`] characters.
+pub fn ticket_description(description: &str) -> Result<(), String> {
+    if description.chars().count() > MAX_DESCRIPTION_CHARS {
+        return Err(format!(
+            "the description must be at most {MAX_DESCRIPTION_CHARS} characters"
+        ));
+    }
+
+    Ok(())
+}
+
+/// The page size asked for: [`DEFAULT_PAGE`] by default, at most [`MAX_PAGE`], at least 1.
+pub fn page_size(limit: Option<i64>) -> Result<usize, String> {
+    match limit {
+        None => Ok(DEFAULT_PAGE),
+        Some(limit) if limit < 1 => Err("the limit must be at least 1".to_owned()),
+        Some(limit) => Ok((limit as usize).min(MAX_PAGE)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_size_defaults_caps_and_refuses_zero() {
+        assert_eq!(page_size(None), Ok(DEFAULT_PAGE));
+        assert_eq!(page_size(Some(1)), Ok(1));
+        assert_eq!(page_size(Some(MAX_PAGE as i64)), Ok(MAX_PAGE));
+        assert_eq!(page_size(Some(MAX_PAGE as i64 + 1)), Ok(MAX_PAGE));
+        assert_eq!(page_size(Some(i64::MAX)), Ok(MAX_PAGE));
+        assert!(page_size(Some(0)).is_err());
+        assert!(page_size(Some(-5)).is_err());
+    }
+}
