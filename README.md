@@ -144,16 +144,23 @@ writes the token into the repository's `.mcp.json`, where it can be committed.
 
 ## Develop the board
 
-Start a daemon in one terminal, then run the dev server against it in another (the dev server proxies `/api` to
-`http://127.0.0.1:4327`, so without a daemon every API call fails with `ECONNREFUSED`):
+One command builds and starts the daemon on `127.0.0.1:4327` and the dev server against it, with the daemon token
+already set so the proxied `/api` calls are signed (a daemon already running there is reused):
 
 ```sh
-cargo run -p harness_useful_kanban -- serve
+bun dev
 ```
 
+The runner stays a separate command in its own terminal, taking jobs from the running daemon:
+
 ```sh
-HARNESS_KANBAN_TOKEN="$(cargo run -p harness_useful_kanban -- token)" bun run dev:web
+cargo run -p harness_useful_runner -- run
 ```
+
+The manual equivalent of `bun dev`, when you want the two in separate terminals: start the daemon with
+`cargo run -p harness_useful_kanban -- serve`, then the dev server with
+`HARNESS_KANBAN_TOKEN="$(cargo run -p harness_useful_kanban -- token)" bun run dev:web` (without a daemon every
+`/api` call fails with `ECONNREFUSED`).
 
 ## License
 

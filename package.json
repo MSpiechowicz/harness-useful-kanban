@@ -8,6 +8,7 @@
     "url": "git+https://github.com/MSpiechowicz/harness-useful-kanban.git"
   },
   "scripts": {
+    "dev": "bun scripts/dev.ts",
     "dev:web": "vite --config web/vite.config.ts",
     "build": "vite build --config web/vite.config.ts",
     "check": "svelte-check --tsconfig web/tsconfig.json --fail-on-warnings",
