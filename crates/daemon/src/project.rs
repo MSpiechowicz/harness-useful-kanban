@@ -1,8 +1,10 @@
-//! The project: the git repository a runner makes each job's worktree in.
+//! The project: the git repository a runner makes each job's worktree in, and where the daemon pushes an approved
+//! ticket's branch (the plain-git forge: no forge API, the daemon merges and pushes itself).
 //!
 //! The `[project]` table of the config file names the repository (an absolute path that exists on the machine the
 //! runner runs on, which in v0 is this one) and the ref a job's branch starts from. Without a repository a job
-//! fails when a runner takes it, with a message that says what to set.
+//! fails when a runner takes it, with a message that says what to set. The `remote` and `base_branch` name where an
+//! approved ticket is merged and pushed.
 
 use std::path::PathBuf;
 
@@ -13,6 +15,12 @@ pub const MAX_REF_CHARS: usize = 200;
 
 /// The ref a job's branch starts from when the config names none.
 pub const DEFAULT_BASE_REF: &str = "HEAD";
+
+/// The remote an approved ticket is pushed to when the config names none.
+pub const DEFAULT_REMOTE: &str = "origin";
+
+/// The branch on the remote an approved ticket is merged into when the config names none.
+pub const DEFAULT_BASE_BRANCH: &str = "main";
 
 /// Why a `[project]` table is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -25,13 +33,23 @@ pub enum ProjectError {
 
     #[error("`project.base_ref` must be 1 to {MAX_REF_CHARS} characters without whitespace, not starting with `-`")]
     BaseRef,
+
+    #[error("`project.remote` must be 1 to {MAX_REF_CHARS} characters without whitespace, not starting with `-`")]
+    Remote,
+
+    #[error("`project.base_branch` must be 1 to {MAX_REF_CHARS} characters without whitespace, not starting with `-`")]
+    BaseBranch,
 }
 
-/// The repository jobs work in.
+/// The repository jobs work in, and where approved tickets are merged and pushed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     pub repo: Option<PathBuf>,
     pub base_ref: String,
+    /// The remote an approved ticket's branch is pushed to.
+    pub remote: String,
+    /// The branch on `remote` an approved ticket is merged into.
+    pub base_branch: String,
 }
 
 impl Default for Project {
@@ -39,6 +57,8 @@ impl Default for Project {
         Self {
             repo: None,
             base_ref: DEFAULT_BASE_REF.to_owned(),
+            remote: DEFAULT_REMOTE.to_owned(),
+            base_branch: DEFAULT_BASE_BRANCH.to_owned(),
         }
     }
 }
@@ -49,6 +69,8 @@ impl Default for Project {
 pub(crate) struct ProjectFile {
     repo: Option<PathBuf>,
     base_ref: Option<String>,
+    remote: Option<String>,
+    base_branch: Option<String>,
 }
 
 impl ProjectFile {
@@ -69,9 +91,23 @@ impl ProjectFile {
             Some(_) => return Err(ProjectError::BaseRef),
         };
 
+        let remote = match self.remote {
+            None => DEFAULT_REMOTE.to_owned(),
+            Some(remote) if is_ref_name(&remote) => remote,
+            Some(_) => return Err(ProjectError::Remote),
+        };
+
+        let base_branch = match self.base_branch {
+            None => DEFAULT_BASE_BRANCH.to_owned(),
+            Some(base_branch) if is_ref_name(&base_branch) => base_branch,
+            Some(_) => return Err(ProjectError::BaseBranch),
+        };
+
         Ok(Project {
             repo: self.repo,
             base_ref,
+            remote,
+            base_branch,
         })
     }
 }

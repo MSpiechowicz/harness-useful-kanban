@@ -43,6 +43,7 @@ fn daemon() -> Daemon {
             state.with_project(Project {
                 repo: Some("/work/app".into()),
                 base_ref: "main".to_owned(),
+                ..Project::default()
             })
         },
     )
@@ -387,6 +388,7 @@ async fn the_roles_agent_config_travels_in_job_start_and_stays_with_the_queued_j
             state.with_project(Project {
                 repo: Some("/work/app".into()),
                 base_ref: "main".to_owned(),
+                ..Project::default()
             })
         },
     );

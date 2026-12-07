@@ -73,15 +73,90 @@ pub async fn show(State(state): State<AppState>, Path(id): Path<String>) -> Resu
 }
 
 /// `POST /api/tickets/{id}/move`: to any station. The station the ticket is in already is a no-op that still answers 200.
+///
+/// Moving to `merge` is the plain-git forge's approval (design 10): the daemon merges the ticket's newest finished
+/// branch into the remote's base branch and pushes, then the ticket lands in `done` — or back in `dev` when the
+/// merge conflicts. 409 before the ticket moves when there is no `[project] repo` or no finished branch to merge.
 pub async fn move_to(
     State(state): State<AppState>,
     Path(id): Path<String>,
     ApiJson(body): ApiJson<Move>,
 ) -> Result<Json<Ticket>, ApiError> {
-    Ok(Json(
-        state
-            .store
-            .move_ticket(Actor::User, parse_id(&id)?, body.station)
-            .await?,
-    ))
+    let id = parse_id(&id)?;
+
+    if body.station == Station::Merge {
+        // Refuse before the ticket moves, so a failed approval does not leave it stranded in `merge`.
+        state.store.ticket(id).await?;
+
+        if state.project.repo.is_none() {
+            return Err(ApiError::Conflict(
+                "set [project] repo in the config to merge a ticket on approval".to_owned(),
+            ));
+        }
+
+        if state.store.mergeable_branch(id).await?.is_none() {
+            return Err(ApiError::Conflict(format!(
+                "#{id} has no finished job with a branch to merge"
+            )));
+        }
+    }
+
+    let ticket = state.store.move_ticket(Actor::User, id, body.station).await?;
+
+    if body.station == Station::Merge {
+        return Ok(Json(approve_merge(state, id).await?));
+    }
+
+    Ok(Json(ticket))
+}
+
+/// Merges the ticket's branch and pushes it (one merge at a time), then moves the ticket to `done`, or back to
+/// `dev` with a `forge.merge_failed` row when git refused. Either way a `forge.*` row tells the story.
+async fn approve_merge(state: AppState, id: i64) -> Result<Ticket, ApiError> {
+    let Some((branch, head)) = state.store.mergeable_branch(id).await? else {
+        return Err(ApiError::Conflict(format!(
+            "#{id} has no finished job with a branch to merge"
+        )));
+    };
+
+    let _guard = state.forge_lock.lock().await;
+    let project = (*state.project).clone();
+
+    match crate::forge::merge_and_push(&project, &branch).await {
+        Ok(merged) => {
+            state
+                .store
+                .log_forge(
+                    id,
+                    "forge.merged",
+                    format!(
+                        "Merged {} ({}) into {} on {} as {}",
+                        merged.branch, merged.head, project.base_branch, project.remote, merged.commit
+                    ),
+                    serde_json::json!({
+                        "branch": merged.branch,
+                        "head": merged.head,
+                        "commit": merged.commit,
+                        "remote": project.remote,
+                        "base_branch": project.base_branch,
+                    }),
+                )
+                .await?;
+
+            Ok(state.store.move_ticket(Actor::User, id, Station::Done).await?)
+        }
+        Err(reason) => {
+            state
+                .store
+                .log_forge(
+                    id,
+                    "forge.merge_failed",
+                    format!("Merging {branch} into {} failed: {reason}", project.base_branch),
+                    serde_json::json!({ "branch": branch, "head": head, "error": reason }),
+                )
+                .await?;
+
+            Ok(state.store.move_ticket(Actor::User, id, Station::Dev).await?)
+        }
+    }
 }

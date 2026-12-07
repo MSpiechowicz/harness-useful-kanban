@@ -331,21 +331,30 @@ fn a_bad_effort_runtime_or_image_is_an_error_that_names_the_field() {
 }
 
 #[test]
-fn the_project_names_the_repository_and_the_base_ref() {
+fn the_project_names_the_repository_the_base_ref_and_where_approved_tickets_are_pushed() {
     let repo = TempDir::new().unwrap();
     let path = repo.path().to_str().unwrap().replace('\\', "/");
 
-    let config = resolve_file(&format!("[project]\nrepo = \"{path}\"\nbase_ref = \"main\"\n")).unwrap();
+    let config = resolve_file(&format!(
+        "[project]\nrepo = \"{path}\"\nbase_ref = \"main\"\nremote = \"upstream\"\nbase_branch = \"master\"\n"
+    ))
+    .unwrap();
     assert_eq!(config.project.repo.as_deref(), Some(repo.path()));
     assert_eq!(config.project.base_ref, "main");
+    assert_eq!(config.project.remote, "upstream");
+    assert_eq!(config.project.base_branch, "master");
 
     let defaults = resolve_file(&format!("[project]\nrepo = \"{path}\"\n")).unwrap();
     assert_eq!(defaults.project.base_ref, "HEAD");
+    assert_eq!(defaults.project.remote, "origin");
+    assert_eq!(defaults.project.base_branch, "main");
 
     let none = resolve_file("").unwrap();
     assert_eq!(none.project, Project::default());
     assert_eq!(none.project.repo, None);
     assert_eq!(none.project.base_ref, "HEAD");
+    assert_eq!(none.project.remote, "origin");
+    assert_eq!(none.project.base_branch, "main");
 }
 
 #[test]
@@ -371,6 +380,15 @@ fn a_bad_project_is_an_error_that_names_the_field() {
         ("[project]\nbase_ref = \"\"\n".to_owned(), "project.base_ref"),
         ("[project]\nbase_ref = \"a b\"\n".to_owned(), "project.base_ref"),
         ("[project]\nbase_ref = \"--force\"\n".to_owned(), "project.base_ref"),
+        ("[project]\nremote = \"\"\n".to_owned(), "project.remote"),
+        ("[project]\nremote = \"a b\"\n".to_owned(), "project.remote"),
+        ("[project]\nremote = \"--force\"\n".to_owned(), "project.remote"),
+        ("[project]\nbase_branch = \"\"\n".to_owned(), "project.base_branch"),
+        ("[project]\nbase_branch = \"a b\"\n".to_owned(), "project.base_branch"),
+        (
+            "[project]\nbase_branch = \"--force\"\n".to_owned(),
+            "project.base_branch",
+        ),
     ] {
         let error = resolve_file(&text).unwrap_err();
 

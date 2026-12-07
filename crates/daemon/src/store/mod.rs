@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use harness_useful_kanban_protocol::{Harness, JobEvent, RuntimeKind, Station};
 use rusqlite::Connection;
+use serde_json::Value;
 use tokio::sync::broadcast;
 
 pub use activity::Actor;
@@ -162,6 +163,30 @@ impl Store {
             }
 
             Ok(moved.ticket)
+        })
+        .await
+    }
+
+    /// The branch of the ticket's newest finished job that has one, with its head commit: what approving the ticket
+    /// on the board merges. None when no job of the ticket finished with a branch.
+    pub async fn mergeable_branch(&self, ticket_id: i64) -> Result<Option<(String, Option<String>)>, StoreError> {
+        self.run(move |conn, _| jobs::mergeable_branch(conn, ticket_id)).await
+    }
+
+    /// Appends a `kind` activity row for the ticket at its current station, logged as the daemon's doing (the
+    /// forge's `forge.merged` and `forge.merge_failed`) and publishes it.
+    pub async fn log_forge(
+        &self,
+        ticket_id: i64,
+        kind: &'static str,
+        summary: String,
+        data: Value,
+    ) -> Result<(), StoreError> {
+        self.run(move |conn, hub| {
+            let event = tickets::record(conn, Actor::Daemon, ticket_id, kind, summary, data, now_millis())?;
+            hub.publish(event);
+
+            Ok(())
         })
         .await
     }

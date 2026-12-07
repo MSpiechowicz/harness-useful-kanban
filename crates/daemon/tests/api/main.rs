@@ -3,6 +3,7 @@
 mod activity;
 mod auth;
 mod events;
+mod forge;
 mod job_events;
 mod jobs;
 mod mcp;

@@ -97,6 +97,22 @@ pub(super) fn get(conn: &Connection, id: i64) -> Result<Job, StoreError> {
     .ok_or(StoreError::NotFound)
 }
 
+/// The branch of the ticket's newest finished job that has one, with its head commit: what approving the ticket on
+/// the board merges. None when no job of the ticket finished with a branch.
+pub(super) fn mergeable_branch(
+    conn: &Connection,
+    ticket_id: i64,
+) -> Result<Option<(String, Option<String>)>, StoreError> {
+    conn.query_row(
+        "SELECT branch, head FROM jobs WHERE ticket_id = ?1 AND state = 'done' AND branch IS NOT NULL
+         ORDER BY id DESC LIMIT 1",
+        [ticket_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(StoreError::from)
+}
+
 /// The job that holds the ticket, if it has one.
 pub(super) fn open_job(conn: &Connection, ticket_id: i64) -> Result<Option<Job>, StoreError> {
     let job = conn

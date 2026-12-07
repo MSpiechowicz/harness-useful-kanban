@@ -10,7 +10,11 @@ Milestones follow [design.md](design.md) section 15.
 
 ## v0 (still open)
 
-- [ ] Plain-git forge: approve on the board, the daemon merges and pushes (WS, design 10)
+- [x] Plain-git forge: approve on the board, the daemon merges and pushes (WS, design 10). Delivered 2026-12-07:
+      moving a ticket to `merge` merges its newest finished branch into `[project] remote`/`base_branch` (defaults
+      `origin`/`main`) in a temporary worktree and pushes; the ticket lands in `done` (`forge.merged`) or back in
+      `dev` on a conflict or rejected push (`forge.merge_failed`); the move is a 409 when no `repo` is set or no job
+      finished with a branch.
 - [ ] MCP servers for the agent, configured per role and traveling in `job.start` (later our `task_*`). Delivered
       2026-12-07 with the rest of "Agent configuration per role" (`[squad.<role>.agent]`: permission mode, allowed /
       disallowed tools, `claude_md`, extra prompt; the runner floor is `--allow-bypass`); only the MCP servers stayed

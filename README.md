@@ -39,6 +39,8 @@ runtime = "process"  # process (default), or docker with an image
 [project]
 repo = "/home/me/app"  # an existing folder: the git repository the jobs work in
 base_ref = "HEAD"      # optional: the ref a job's branch starts from
+remote = "origin"      # optional: the remote an approved ticket is pushed to
+base_branch = "main"   # optional: the branch on the remote an approved ticket is merged into
 ```
 
 ### Agent configuration per role
@@ -67,6 +69,15 @@ A runner takes the oldest queued job whose harness and runtime it offers. A `doc
 offers docker connects; no runner does yet. A job fails when a runner takes it and the config has no `[project] repo`.
 
 A ticket has one open job at a time, and moving the ticket cancels its open job.
+
+### Approve on the board (plain-git forge)
+
+With no forge adapter, approval happens on the board: moving a ticket to **Merge** makes the daemon merge the ticket's
+newest finished job's branch (`kanban/<ticket>`) into the remote's `base_branch` and push it. The merge runs in a
+temporary worktree, so your own checkout is never touched, and one merge runs at a time. The ticket then lands in
+**Done** with a `forge.merged` row in its timeline; a conflict or a rejected push sends it back to **Dev** with a
+`forge.merge_failed` row. The move is refused with 409 when no `[project] repo` is set, or when no job of the ticket
+has finished with a branch.
 
 ## Connect a runner
 

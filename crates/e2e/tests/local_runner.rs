@@ -83,6 +83,7 @@ impl World {
         let state = AppState::new(store.clone(), TOKEN.to_owned(), addr, Shutdown::new()).with_project(Project {
             repo: Some(repo.clone()),
             base_ref: "HEAD".to_owned(),
+            ..Project::default()
         });
 
         tokio::spawn(async move { axum::serve(listener, harness_useful_kanban::app(state)).await });

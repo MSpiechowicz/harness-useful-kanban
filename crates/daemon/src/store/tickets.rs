@@ -136,6 +136,41 @@ pub(super) fn move_to(
     Ok(Moved { ticket, events })
 }
 
+/// Appends a `kind` row for the ticket at its current station — the forge's `forge.merged` and `forge.merge_failed` —
+/// bumps the ticket's `updated_at` and returns the event with the ticket as it is now.
+pub(super) fn record(
+    conn: &Connection,
+    actor: Actor,
+    id: i64,
+    kind: &'static str,
+    summary: String,
+    data: serde_json::Value,
+    now: i64,
+) -> Result<ActivityEvent, StoreError> {
+    let before = get(conn, id)?;
+
+    conn.execute("UPDATE tickets SET updated_at = ?1 WHERE id = ?2", params![now, id])?;
+
+    let activity = activity::insert(
+        conn,
+        now,
+        &NewActivity {
+            actor,
+            ticket_id: id,
+            kind,
+            station: before.summary.station,
+            round: before.summary.round,
+            summary,
+            data,
+        },
+    )?;
+
+    Ok(ActivityEvent {
+        activity,
+        ticket: Some(get(conn, id)?.summary),
+    })
+}
+
 pub(super) fn get(conn: &Connection, id: i64) -> Result<Ticket, StoreError> {
     conn.query_row(
         &format!("SELECT {SUMMARY_COLUMNS}, t.description, t.created_at FROM tickets t {SUMMARY_JOIN} WHERE t.id = ?1"),

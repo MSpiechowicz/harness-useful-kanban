@@ -4,6 +4,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Mutex;
+
 use crate::auth::Auth;
 use crate::events::Shutdown;
 use crate::project::Project;
@@ -17,6 +19,8 @@ pub struct AppState {
     pub shutdown: Shutdown,
     /// The repository a runner works in; none until [`AppState::with_project`] sets one.
     pub project: Arc<Project>,
+    /// One merge at a time: the plain-git forge holds this while it merges and pushes.
+    pub forge_lock: Arc<Mutex<()>>,
     /// How long a runner connection may take to say `hello`.
     pub hello_timeout: Duration,
 }
@@ -29,6 +33,7 @@ impl AppState {
             auth: Arc::new(Auth::new(token, listen)),
             shutdown,
             project: Arc::new(Project::default()),
+            forge_lock: Arc::new(Mutex::new(())),
             hello_timeout: HELLO_TIMEOUT,
         }
     }

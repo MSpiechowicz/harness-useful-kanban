@@ -162,7 +162,9 @@ async fn a_missing_ticket_a_station_without_a_role_and_an_open_job_are_refused()
     assert_eq!(body["error"], "not_found");
 
     let backlog = daemon.create("Backlog").await["id"].as_i64().unwrap();
-    for station in ["backlog", "awaiting_approval", "merge", "done"] {
+    // `merge` is the forge's approval and refuses a ticket with nothing to merge (see forge.rs); the other
+    // role-less stations take the move and refuse the dispatch.
+    for station in ["backlog", "awaiting_approval", "done"] {
         move_to(&daemon, backlog, station).await;
 
         let (status, body) = post(&daemon, "/api/jobs", &json!({ "ticket": backlog })).await;
