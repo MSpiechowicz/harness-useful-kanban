@@ -224,7 +224,11 @@ mod tests {
         assert_eq!(settings.daemon.runner_url(), "ws://localhost:9/runner");
         assert_eq!(settings.token, TokenSource::Value("tok".to_owned()));
         assert_eq!(settings.claude, PathBuf::from("claude"));
-        assert_eq!(settings.work_dir, PathBuf::from("/w"));
+        // On Windows "/w" is not absolute, so the runner resolves it against the current folder.
+        assert_eq!(
+            settings.work_dir,
+            std::path::absolute(std::path::Path::new("/w")).unwrap()
+        );
 
         let settings = run(&["run", "--work-dir", "/w", "--token-file", "/t"], &[]).unwrap();
 

@@ -332,11 +332,14 @@ mod tests {
     /// An id no process has.
     const GONE: u32 = i32::MAX as u32;
 
-    /// A process that leads its own group and runs until killed.
+    /// A process that leads its own group and runs until killed. Its output goes nowhere: a child that inherits
+    /// this test's pipes would be reported by nextest as leaked handles when it outlives the test process.
     fn agent() -> Child {
         Command::new("sleep")
             .arg("100")
             .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .process_group(0)
             .spawn()
             .unwrap()
@@ -414,6 +417,8 @@ mod tests {
         let mut child = Command::new("sh")
             .args(["-c", "sleep 100", "claude-notes", "claude"])
             .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .process_group(0)
             .spawn()
             .unwrap();

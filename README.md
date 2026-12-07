@@ -144,10 +144,15 @@ writes the token into the repository's `.mcp.json`, where it can be committed.
 
 ## Develop the board
 
-Start a daemon, then run the dev server against it:
+Start a daemon in one terminal, then run the dev server against it in another (the dev server proxies `/api` to
+`http://127.0.0.1:4327`, so without a daemon every API call fails with `ECONNREFUSED`):
 
 ```sh
-HARNESS_KANBAN_TOKEN=… bun run dev:web
+cargo run -p harness_useful_kanban -- serve
+```
+
+```sh
+HARNESS_KANBAN_TOKEN="$(cargo run -p harness_useful_kanban -- token)" bun run dev:web
 ```
 
 ## License

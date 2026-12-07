@@ -234,6 +234,7 @@ mod tests {
     }
 
     /// True while the process exists and is not a zombie.
+    #[cfg(target_os = "linux")]
     fn alive(pid: u32) -> bool {
         std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .map(|stat| {

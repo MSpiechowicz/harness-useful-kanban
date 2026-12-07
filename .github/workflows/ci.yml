@@ -103,7 +103,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        with:
-          tool: actionlint
+      # taiki-e/install-action has no actionlint recipe and the crate is not on crates.io, so take the pinned
+      # release binary and check it against the release's own checksums.
+      - name: Install actionlint
+        run: |
+          version=v1.7.12
+          asset="actionlint_${version#v}_linux_amd64.tar.gz"
+          base="https://github.com/rhysd/actionlint/releases/download/${version}"
+          curl -sSfLo "$asset" "${base}/${asset}"
+          curl -sSfLo checksums.txt "${base}/actionlint_${version#v}_checksums.txt"
+          grep "  ${asset}$" checksums.txt | sha256sum --check --strict -
+          tar -xzf "$asset" actionlint
+          sudo install -m 0755 actionlint /usr/local/bin/actionlint
       - run: actionlint

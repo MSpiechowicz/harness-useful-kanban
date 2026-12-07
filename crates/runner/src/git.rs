@@ -377,7 +377,25 @@ async fn common_dir(git: &Git, repo: &Path) -> Result<PathBuf, String> {
     let text = String::from_utf8_lossy(&output.stdout);
     let dir = repo.join(text.trim());
 
-    Ok(dir.canonicalize().unwrap_or(dir))
+    Ok(plain(&dir.canonicalize().unwrap_or(dir)))
+}
+
+/// `path` without the verbatim prefix that `canonicalize` returns on Windows: git does not accept
+/// `\\?\C:\...` as a `--git-dir`.
+fn plain(path: &Path) -> PathBuf {
+    PathBuf::from(strip_verbatim(&path.to_string_lossy()))
+}
+
+/// Removes a leading `\\?\` (verbatim disk) or `\\?\UNC\` (verbatim UNC, which becomes
+/// `\\`) from `text`.
+fn strip_verbatim(text: &str) -> String {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        text.to_owned()
+    }
 }
 
 /// The folder in `common` that belongs to the worktree at `path`, read from what git wrote there, never from `path`.
@@ -491,6 +509,14 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn strip_verbatim_takes_the_windows_verbatim_prefixes_off() {
+        assert_eq!(strip_verbatim(r"\\?\C:\repo"), r"C:\repo");
+        assert_eq!(strip_verbatim(r"\\?\UNC\server\share\repo"), r"\\server\share\repo");
+        assert_eq!(strip_verbatim("/home/u/repo"), "/home/u/repo");
+        assert_eq!(strip_verbatim(r"C:\repo"), r"C:\repo");
+    }
 
     /// What the runner's git gets in these tests: where to find git.
     fn env() -> Vars {
