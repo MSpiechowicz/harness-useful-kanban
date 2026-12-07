@@ -1,0 +1,179 @@
+//! What this runner offers, and the check that a job asks for nothing else.
+
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use harness_useful_kanban_protocol::{Capabilities, CliInfo, Harness, JobStart, RuntimeKind};
+use tokio::process::Command;
+use tokio::time::timeout;
+
+use crate::env::{Vars, child_env};
+
+/// How long `claude --version` may take.
+const VERSION_WAIT: Duration = Duration::from_secs(10);
+
+/// The jobs this runner runs at once.
+pub const SLOTS: u32 = 1;
+
+/// What the runner offers: the CLIs it found and the places it can run jobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offers {
+    pub capabilities: Capabilities,
+}
+
+impl Offers {
+    /// Asks `claude` for its version. A CLI that is not there is simply not offered.
+    pub async fn detect(claude: &Path, env: &Vars) -> Self {
+        let clis = match claude_version(claude, env).await {
+            Some(version) => vec![CliInfo {
+                name: Harness::Claude.to_string(),
+                version,
+                logged_in: false,
+            }],
+            None => Vec::new(),
+        };
+
+        Self {
+            capabilities: Capabilities {
+                clis,
+                labels: Vec::new(),
+                slots: SLOTS,
+                runtimes: vec![RuntimeKind::Process],
+            },
+        }
+    }
+
+    pub fn offers_claude(&self) -> bool {
+        self.capabilities
+            .clis
+            .iter()
+            .any(|cli| cli.name == Harness::Claude.as_str())
+    }
+
+    /// Why this runner cannot run `start`, if it cannot.
+    pub fn refusal(&self, start: &JobStart) -> Option<String> {
+        let harness = start.harness.as_str();
+
+        if !self.capabilities.clis.iter().any(|cli| cli.name == harness) {
+            return Some(format!("this runner does not offer {harness}"));
+        }
+
+        let runtime = start.runtime.kind();
+
+        if !self.capabilities.runtimes.contains(&runtime) {
+            return Some(format!("this runner does not offer {runtime}"));
+        }
+
+        None
+    }
+}
+
+/// The version `claude --version` prints (`2.1.337 (Claude Code)` gives `2.1.337`), or None when it cannot run.
+async fn claude_version(claude: &Path, env: &Vars) -> Option<String> {
+    let mut command = Command::new(claude);
+
+    command
+        .arg("--version")
+        .env_clear()
+        .envs(child_env(env))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+    let output = timeout(VERSION_WAIT, command.output()).await.ok()?.ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .next()
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use harness_useful_kanban_protocol::{Limits, Role, Runtime, TicketBrief};
+
+    use super::*;
+
+    fn offers(claude: bool) -> Offers {
+        Offers {
+            capabilities: Capabilities {
+                clis: if claude {
+                    vec![CliInfo {
+                        name: "claude".to_owned(),
+                        version: "2.1.337".to_owned(),
+                        logged_in: false,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                labels: Vec::new(),
+                slots: SLOTS,
+                runtimes: vec![RuntimeKind::Process],
+            },
+        }
+    }
+
+    fn start(harness: Harness, runtime: Runtime) -> JobStart {
+        JobStart {
+            job_id: 1,
+            key: "#1/dev/r1".to_owned(),
+            ticket: TicketBrief {
+                id: 1,
+                title: "t".to_owned(),
+                description: String::new(),
+            },
+            role: Role::Developer,
+            harness,
+            model: None,
+            effort: None,
+            runtime,
+            repo: "/work/app".to_owned(),
+            base_ref: "main".to_owned(),
+            branch: "kanban/1".to_owned(),
+            env_refs: Vec::new(),
+            limits: Limits { timeout_secs: 1800 },
+        }
+    }
+
+    #[test]
+    fn a_claude_process_job_is_accepted_when_claude_is_offered() {
+        assert_eq!(offers(true).refusal(&start(Harness::Claude, Runtime::Process)), None);
+    }
+
+    #[test]
+    fn another_harness_is_refused_by_name() {
+        assert_eq!(
+            offers(true)
+                .refusal(&start(Harness::Codex, Runtime::Process))
+                .as_deref(),
+            Some("this runner does not offer codex")
+        );
+    }
+
+    #[test]
+    fn docker_is_refused_by_name() {
+        let docker = Runtime::Docker {
+            image: "rust:1".to_owned(),
+        };
+
+        assert_eq!(
+            offers(true).refusal(&start(Harness::Claude, docker)).as_deref(),
+            Some("this runner does not offer docker")
+        );
+    }
+
+    #[test]
+    fn claude_is_refused_when_it_was_not_found() {
+        assert_eq!(
+            offers(false)
+                .refusal(&start(Harness::Claude, Runtime::Process))
+                .as_deref(),
+            Some("this runner does not offer claude")
+        );
+    }
+}

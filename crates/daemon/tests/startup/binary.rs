@@ -248,3 +248,66 @@ mod unsafe_storage {
         assert_eq!(names(dir.path()), ["elsewhere", "token"]);
     }
 }
+
+#[test]
+fn serve_fails_the_jobs_that_were_running_when_the_daemon_last_stopped() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let path = data.join("kanban.sqlite3");
+
+    let seeded = harness_useful_kanban::db::open(&path).unwrap();
+    seeded
+        .execute(
+            "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
+            [],
+        )
+        .unwrap();
+    seeded
+        .execute(
+            "INSERT INTO jobs (ticket_id, station, role, round, attempt, seat, harness, state, created_at, started_at, updated_at)
+             VALUES (1, 'dev', 'developer', 0, 1, 'developer-1', 'claude', 'running', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+    drop(seeded);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harness-useful-kanban"))
+        .args(["serve", "--listen", "127.0.0.1:0", "--data-dir", data.to_str().unwrap()])
+        .env("HARNESS_KANBAN_TOKEN", "a-test-token-of-at-least-32-characters-long")
+        .env_remove("HARNESS_KANBAN_CONFIG")
+        .env_remove("HARNESS_KANBAN_LISTEN")
+        .env_remove("HARNESS_KANBAN_DATA_DIR")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let observed = loop {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let (state, result): (String, Option<String>) = conn
+            .query_row("SELECT state, result FROM jobs WHERE id = 1", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        let actor: Option<String> = conn
+            .query_row("SELECT actor FROM activity WHERE kind = 'job.failed'", [], |row| {
+                row.get(0)
+            })
+            .ok();
+
+        if state != "running" || std::time::Instant::now() > deadline {
+            break (state, result, actor);
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert_eq!(observed.0, "failed");
+    assert_eq!(observed.1.as_deref(), Some("the daemon restarted"));
+    assert_eq!(observed.2.as_deref(), Some("daemon"));
+}

@@ -4,6 +4,7 @@ import {
   type BoardSnapshot,
   type Job,
   type JobBadge,
+  type JobEventRow,
   type StationId,
   type TicketSummary,
 } from '$lib/api/types';
@@ -52,14 +53,24 @@ export function job(id: number, overrides: Partial<Job> = {}): Job {
     seat: null,
     harness: 'claude',
     model: null,
+    effort: null,
+    runtime: 'process',
+    image: null,
     state: 'queued',
     result: null,
+    branch: null,
+    head: null,
     created_at: '2026-12-07T10:00:00Z',
     started_at: null,
     finished_at: null,
     updated_at: '2026-12-07T10:00:00Z',
     ...overrides,
   };
+}
+
+/** An event row of job 1; the kind follows the data. */
+export function jobEvent(id: number, data: JobEventRow['data'], overrides: Partial<JobEventRow> = {}): JobEventRow {
+  return { id, job_id: 1, at: '2026-12-07T10:01:00Z', kind: data.type, data, ...overrides };
 }
 
 export function badge(source: Job): JobBadge {

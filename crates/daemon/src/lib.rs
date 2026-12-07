@@ -1,6 +1,7 @@
 //! The harness-useful-kanban daemon: the board's server.
 //!
-//! [`app`] builds the router (the JSON API under `/api`, the MCP server at `/mcp` and the embedded board) so tests can drive it in process;
+//! [`app`] builds the router (the JSON API under `/api`, the MCP server at `/mcp`, the runner socket at `/runner` and the
+//! embedded board) so tests can drive it in process;
 //! [`server::serve`] binds it to a socket.
 
 pub mod api;
@@ -12,6 +13,8 @@ pub mod events;
 mod headers;
 pub mod mcp;
 pub mod model;
+pub mod project;
+pub mod runner;
 pub mod server;
 pub mod squad;
 pub mod state;
@@ -23,6 +26,7 @@ mod web;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware::{from_fn, from_fn_with_state};
+use axum::routing::get;
 
 pub use state::AppState;
 
@@ -42,6 +46,7 @@ pub fn app(state: AppState) -> Router {
     Router::new()
         .nest("/api", api::routes())
         .route_service(mcp::PATH, mcp::service(state.store.clone(), MAX_BODY))
+        .route(runner::PATH, get(runner::upgrade))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(state.clone(), auth::guard))

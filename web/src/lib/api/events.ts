@@ -1,5 +1,5 @@
 import { UnauthorizedError } from './client';
-import { ACTIVITY_KINDS, type StreamEvent } from './types';
+import { ACTIVITY_KINDS, type JobEventNotice, type StreamEvent } from './types';
 
 export type StreamStatus = 'connecting' | 'live' | 'reconnecting';
 
@@ -9,6 +9,10 @@ export interface StreamOptions {
   /** The activity id to resume after, read when each connection opens. */
   cursor: () => number;
   onEvent: (event: StreamEvent) => void;
+  /** A job's agent did something. These have no id: they are not replayed, so a log reloads its history on `onOpen`. */
+  onJobEvent?: (event: JobEventNotice) => void;
+  /** Runs when a connection opens, so what was missed before it can be read again. */
+  onOpen?: () => void;
   onStatus: (status: StreamStatus) => void;
   createSource?: (url: string) => EventSource;
   retryDelays?: { min: number; max: number };
@@ -79,9 +83,18 @@ export function connectEvents(options: StreamOptions): () => void {
     source.onopen = () => {
       delay = min;
       options.onStatus('live');
+      options.onOpen?.();
     };
     source.onerror = restart;
     source.addEventListener('resync', resync);
+
+    source.addEventListener('job.event', (message) => {
+      const event = parseJobEvent((message as MessageEvent<string>).data);
+
+      if (event) {
+        options.onJobEvent?.(event);
+      }
+    });
 
     for (const kind of ACTIVITY_KINDS) {
       source.addEventListener(kind, (message) => {
@@ -108,6 +121,18 @@ function parseEvent(data: string): StreamEvent | null {
     const parsed = JSON.parse(data) as Partial<StreamEvent>;
 
     return parsed.activity ? { activity: parsed.activity, ticket: parsed.ticket ?? null } : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseJobEvent(data: string): JobEventNotice | null {
+  try {
+    const parsed = JSON.parse(data) as Partial<JobEventNotice>;
+
+    return typeof parsed.id === 'number' && typeof parsed.job_id === 'number' && parsed.data
+      ? (parsed as JobEventNotice)
+      : null;
   } catch {
     return null;
   }

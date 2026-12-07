@@ -6,7 +6,7 @@
 use std::error::Error;
 use std::str::FromStr;
 
-use harness_useful_kanban_protocol::{JobKey, Role, Station};
+use harness_useful_kanban_protocol::{Effort, Harness, JobKey, Role, Runtime, RuntimeKind, Station};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::json;
@@ -18,7 +18,7 @@ use crate::model::{ActivityEvent, Job, JobPage, JobState, RoleStatus, SeatStatus
 use crate::squad::{Squad, seat_ids};
 
 const JOB_COLUMNS: &str = "id, ticket_id, station, role, round, attempt, seat, harness, model, state, result, \
-                           created_at, started_at, finished_at, updated_at";
+                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image";
 
 /// A job after a mutation, and the row that logged it (none when nothing changed).
 pub(super) struct Changed {
@@ -45,6 +45,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let attempt: i64 = row.get(5)?;
     let started_at: Option<i64> = row.get(12)?;
     let finished_at: Option<i64> = row.get(13)?;
+    let effort: Option<String> = row.get(17)?;
 
     Ok(Job {
         id: row.get(0)?,
@@ -62,8 +63,18 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         seat: row.get(6)?,
         harness: row.get(7)?,
         model: row.get(8)?,
+        effort: effort
+            .map(|text| {
+                text.parse()
+                    .map_err(|error| rusqlite::Error::FromSqlConversionFailure(17, Type::Text, Box::new(error)))
+            })
+            .transpose()?,
+        runtime: parsed(row, 18)?,
+        image: row.get(19)?,
         state: parsed(row, 9)?,
         result: row.get(10)?,
+        branch: row.get(15)?,
+        head: row.get(16)?,
         created_at: rfc3339(row.get(11)?),
         started_at: started_at.map(rfc3339),
         finished_at: finished_at.map(rfc3339),
@@ -125,7 +136,8 @@ pub(super) fn page(conn: &Connection, query: JobQuery) -> Result<JobPage, StoreE
     Ok(JobPage { items, next_before })
 }
 
-/// Queues a job for the ticket at its current station, on the harness and model of the station's role.
+/// Queues a job for the ticket at its current station, on what the station's role runs on: its harness, model, effort
+/// and runtime.
 pub(super) fn dispatch(
     conn: &mut Connection,
     squad: &Squad,
@@ -160,10 +172,15 @@ pub(super) fn dispatch(
     )?;
 
     let config = squad.role(role);
+    let image = match &config.runtime {
+        Runtime::Process => None,
+        Runtime::Docker { image } => Some(image.as_str()),
+    };
 
     tx.execute(
-        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, model, state, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8, ?8)",
+        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, model, effort, runtime, image, state,
+                           created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', ?11, ?11)",
         params![
             ticket_id,
             station.as_str(),
@@ -172,6 +189,9 @@ pub(super) fn dispatch(
             attempt,
             config.harness.as_str(),
             config.model,
+            config.effort.map(Effort::as_str),
+            config.runtime.kind().as_str(),
+            image,
             now
         ],
     )?;
@@ -241,34 +261,48 @@ pub(super) fn cancel(conn: &Connection, actor: Actor, job: &Job, now: i64) -> Re
     })
 }
 
-/// Takes the oldest queued job of `role` and starts it on a free seat; none when no seat is free or nothing waits.
-pub(super) fn claim(conn: &mut Connection, squad: &Squad, role: Role, now: i64) -> Result<Option<Changed>, StoreError> {
+/// Starts the oldest queued job that the runner can run (its harness and runtime are offered) and whose role has a free
+/// seat, on that seat and on the branch `kanban/<ticket>`; none when no such job waits.
+pub(super) fn claim_next(
+    conn: &mut Connection,
+    squad: &Squad,
+    harnesses: &[Harness],
+    runtimes: &[RuntimeKind],
+    now: i64,
+) -> Result<Option<Changed>, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     let busy: Vec<String> = tx
-        .prepare("SELECT seat FROM jobs WHERE role = ?1 AND state = 'running' AND seat IS NOT NULL")?
-        .query_map([role.as_str()], |row| row.get(0))?
+        .prepare("SELECT seat FROM jobs WHERE state = 'running' AND seat IS NOT NULL")?
+        .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
 
-    let Some(seat) = seat_ids(role, squad.role(role).seats).find(|seat| !busy.contains(seat)) else {
-        return Ok(None);
-    };
+    let queued: Vec<(i64, i64, Role, String, RuntimeKind)> = tx
+        .prepare("SELECT id, ticket_id, role, harness, runtime FROM jobs WHERE state = 'queued' ORDER BY id")?
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, parsed(row, 2)?, row.get(3)?, parsed(row, 4)?))
+        })?
+        .collect::<Result<_, _>>()?;
 
-    let next: Option<i64> = tx
-        .query_row(
-            "SELECT id FROM jobs WHERE role = ?1 AND state = 'queued' ORDER BY id LIMIT 1",
-            [role.as_str()],
-            |row| row.get(0),
-        )
-        .optional()?;
+    let next = queued.into_iter().find_map(|(id, ticket_id, role, harness, runtime)| {
+        let offered = harnesses.iter().any(|offered| offered.as_str() == harness) && runtimes.contains(&runtime);
 
-    let Some(id) = next else {
+        if !offered {
+            return None;
+        }
+
+        let seat = seat_ids(role, squad.role(role).seats).find(|seat| !busy.contains(seat))?;
+
+        Some((id, ticket_id, seat))
+    });
+
+    let Some((id, ticket_id, seat)) = next else {
         return Ok(None);
     };
 
     tx.execute(
-        "UPDATE jobs SET state = 'running', seat = ?1, started_at = ?2, updated_at = ?2 WHERE id = ?3",
-        params![seat, now, id],
+        "UPDATE jobs SET state = 'running', seat = ?1, branch = ?2, started_at = ?3, updated_at = ?3 WHERE id = ?4",
+        params![seat, format!("kanban/{ticket_id}"), now, id],
     )?;
 
     let job = get(&tx, id)?;
@@ -289,7 +323,7 @@ pub(super) fn claim(conn: &mut Connection, squad: &Squad, role: Role, now: i64) 
     }))
 }
 
-/// Ends a running job as done or failed.
+/// Ends a running job as done or failed, logged as the runner's doing.
 pub(super) fn finish(conn: &mut Connection, id: i64, outcome: JobOutcome, now: i64) -> Result<Changed, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
@@ -303,25 +337,77 @@ pub(super) fn finish(conn: &mut Connection, id: i64, outcome: JobOutcome, now: i
         )));
     }
 
-    let (state, kind, result, summary) = match outcome {
-        JobOutcome::Done { summary } => (JobState::Done, "job.done", summary, format!("Finished {}", running.key)),
+    let finished = settle(&tx, Actor::Runner, &running, outcome, now)?;
+
+    tx.commit()?;
+
+    Ok(finished)
+}
+
+/// Fails the running jobs among `ids` (every running job when `ids` is none) with `message`, logged as the daemon's
+/// doing. A job that is not running any more is left as it is.
+pub(super) fn fail_running(
+    conn: &mut Connection,
+    ids: Option<&[i64]>,
+    message: &str,
+    now: i64,
+) -> Result<Vec<Changed>, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let running: Vec<Job> = tx
+        .prepare(&format!(
+            "SELECT {JOB_COLUMNS} FROM jobs WHERE state = 'running' ORDER BY id"
+        ))?
+        .query_map([], job_from_row)?
+        .collect::<Result<_, _>>()?;
+
+    let mut failed = Vec::new();
+
+    for job in running.iter().filter(|job| ids.is_none_or(|ids| ids.contains(&job.id))) {
+        let outcome = JobOutcome::Failed {
+            message: message.to_owned(),
+        };
+
+        failed.push(settle(&tx, Actor::Daemon, job, outcome, now)?);
+    }
+
+    tx.commit()?;
+
+    Ok(failed)
+}
+
+/// Ends the running job as `outcome` says and logs `job.done` or `job.failed`, inside the caller's transaction.
+fn settle(
+    conn: &Connection,
+    actor: Actor,
+    running: &Job,
+    outcome: JobOutcome,
+    now: i64,
+) -> Result<Changed, StoreError> {
+    let (state, kind, result, head, summary) = match outcome {
+        JobOutcome::Done { summary, head } => (
+            JobState::Done,
+            "job.done",
+            summary,
+            Some(head),
+            format!("Finished {}", running.key),
+        ),
         JobOutcome::Failed { message } => (
             JobState::Failed,
             "job.failed",
             message,
+            None,
             format!("{} failed", running.key),
         ),
     };
 
-    tx.execute(
-        "UPDATE jobs SET state = ?1, result = ?2, finished_at = ?3, updated_at = ?3 WHERE id = ?4",
-        params![state.as_str(), result, now, id],
+    conn.execute(
+        "UPDATE jobs SET state = ?1, result = ?2, head = ?3, finished_at = ?4, updated_at = ?4 WHERE id = ?5",
+        params![state.as_str(), result, head, now, running.id],
     )?;
 
-    let job = get(&tx, id)?;
-    let event = record(&tx, Actor::Runner, kind, &job, summary, now)?;
-
-    tx.commit()?;
+    let job = get(conn, running.id)?;
+    let event = record(conn, actor, kind, &job, summary, now)?;
 
     Ok(Changed {
         job,
@@ -366,6 +452,12 @@ pub(super) fn squad_status(conn: &Connection, squad: &Squad) -> Result<SquadStat
                 stations: vec![role.station()],
                 harness: config.harness.as_str().to_owned(),
                 model: config.model.clone(),
+                effort: config.effort,
+                runtime: config.runtime.kind(),
+                image: match &config.runtime {
+                    Runtime::Process => None,
+                    Runtime::Docker { image } => Some(image.clone()),
+                },
                 seats,
                 queued,
             }

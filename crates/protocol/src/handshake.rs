@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::harness::RuntimeKind;
 use crate::version::{ACCEPTED_MAJORS, PROTOCOL_VERSION, ProtocolVersion};
 
 /// A CLI the runner found on its machine.
@@ -17,6 +18,13 @@ pub struct Capabilities {
     pub labels: Vec<String>,
     /// How many jobs the runner runs at once.
     pub slots: u32,
+    /// Where the runner runs jobs; a runner that does not say (an older one) offers plain processes.
+    #[serde(default = "default_runtimes")]
+    pub runtimes: Vec<RuntimeKind>,
+}
+
+fn default_runtimes() -> Vec<RuntimeKind> {
+    vec![RuntimeKind::Process]
 }
 
 /// The first message of a runner.

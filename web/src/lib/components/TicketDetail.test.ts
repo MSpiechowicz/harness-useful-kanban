@@ -23,6 +23,9 @@ function stubDaemon(station: StationId, daemon: Daemon) {
     if (path.endsWith('/cancel')) {
       return daemon.cancel?.() ?? jsonResponse(job(1, { state: 'cancelled' }));
     }
+    if (path.includes('/events')) {
+      return jsonResponse({ items: [], next_after: null });
+    }
     if (path.startsWith('/api/jobs?')) {
       return jsonResponse({ items: daemon.jobs, next_before: null });
     }

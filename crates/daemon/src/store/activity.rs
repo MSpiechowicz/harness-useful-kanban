@@ -18,6 +18,8 @@ pub enum Actor {
     Mcp,
     /// A runner, as it takes a job and reports it finished.
     Runner,
+    /// The daemon itself, when it fails a job its runner can no longer run.
+    Daemon,
 }
 
 impl Actor {
@@ -26,6 +28,7 @@ impl Actor {
             Self::User => "user",
             Self::Mcp => "mcp",
             Self::Runner => "runner",
+            Self::Daemon => "daemon",
         }
     }
 }

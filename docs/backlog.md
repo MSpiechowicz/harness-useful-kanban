@@ -4,13 +4,12 @@ Everything a coding pass left out of its scope, so the next pass does not lose i
 deferred it. Remove an item when a pass delivers it; add new ones at the end of each pass.
 
 Plans: [v0 walking skeleton](plan-v0-walking-skeleton.md) (WS), [v0 MCP server](plan-v0-mcp-server.md) (MCP),
-[v0 squad, seats and jobs](plan-v0-squad-jobs.md) (JOBS).
+[v0 squad, seats and jobs](plan-v0-squad-jobs.md) (JOBS),
+[v0 local runner](plan-v0-local-runner.md) (RUNNER).
 Milestones follow [design.md](design.md) section 15.
 
 ## v0 (still open)
 
-- [ ] Local process runner and the first CLI adapter: Claude Code, `claude -p … --output-format stream-json` (WS, design 8)
-- [ ] Runner connection to the daemon with the protocol handshake (WS)
 - [ ] Plain-git forge: approve on the board, the daemon merges and pushes (WS, design 10)
 - [ ] MCP tools for the PM: `ticket_spec`, `ticket_route`, `task_answer` (MCP, design 13)
 - [ ] MCP tools for workers: `task_get`, `task_update`, `task_done`, `task_ask` (MCP, design 13)
@@ -18,9 +17,6 @@ Milestones follow [design.md](design.md) section 15.
 - [ ] `ticket_list` with filters over MCP (MCP)
 - [ ] Validate PM-driven moves against the section-5 flow; manual moves to any station bypass it today (WS risks)
 
-- [ ] Call `claim_job` / `finish_job` from the runner; they are library-only today (JOBS)
-- [ ] Reconcile `running` jobs after a daemon restart: requeue or fail them (JOBS)
-- [ ] Runner event stream (`progress | tool | message | usage | ask`) and a `job_events` table (JOBS)
 - [ ] Queue priority from design 5 (parked, then rework, then new); the queue is FIFO today (JOBS)
 - [ ] Rework loop: increment `ticket.round`, round caps, PM re-plan (JOBS, design 5)
 - [ ] Parking and resume (`parked` is in the schema, unused) (JOBS)
@@ -30,6 +26,32 @@ Milestones follow [design.md](design.md) section 15.
 - [ ] Tests: two truly concurrent dispatches (one 201, one 409) and a rollback of a failed cancel-on-move (JOBS review)
 - [ ] Board: the Jobs list keeps the previous ticket's jobs until the new load returns; no "load more" past 50 jobs
       (JOBS review)
+
+- [ ] Runner config holds only the connection (daemon URL, credential) and what the runner offers (CLIs, Docker,
+      labels, slots). What runs is chosen per role on the board side: agent/harness CLI, model, effort, and runtime
+      (local process or a Docker image with that CLI), sent in `job.start`. User requirement, 2026-12-07.
+
+- [ ] Real Claude Code run (uses the user's login and quota): confirm stream-json shapes, whether `--verbose` is
+      required, `manual` + `--permission-prompts none` for read-only roles, and save a sanitized transcript as a
+      parser fixture (RUNNER, design 16)
+- [ ] Read-only roles still load user/project/local Claude settings (allow rules, hooks), including a
+      `.claude/settings.json` committed by an earlier job; consider `--setting-sources user` or `--restricted` (RUNNER review)
+- [ ] The daemon token file is readable by the agent (same user, `HOME` passed); real fix is isolation (RUNNER review)
+- [ ] SIGKILL/OOM of the runner leaves the agent running until the next runner start sweeps it (RUNNER review)
+- [ ] The Bash git allowlist is convenience, not containment: the agent's own `git add`/`git commit` still run the
+      repo's filters and hooks, and Edit/Write/Bash limits are Claude's permission checks, not a sandbox. Real
+      containment needs the docker/sandbox runtime (RUNNER review)
+- [ ] Two runners sharing one work-dir can race on `.pids`, `release_branch` and `worktree prune`; lock the work-dir
+      per runner (RUNNER review)
+- [ ] Aborted jobs leave their worktree until the same branch runs again; at runner start, after `pids::sweep`,
+      remove clean `job-*` worktrees this runner does not hold (RUNNER review)
+- [ ] Repos with real submodules never get job worktrees auto-removed (kept with the nested-repo reason) (RUNNER review)
+- [ ] `pids::read_record` TOCTOU: a file swapped for a FIFO between the check and `open` blocks; needs `O_NONBLOCK`
+      (nix `fs` feature) (RUNNER review)
+- [ ] The runner's git timeout kills git but not grandchildren it spawned (e.g. a filter program) (RUNNER review)
+- [ ] Read-only roles have no Bash allowlist and rely on Claude's `manual` classification for `git log --output`;
+      verify in the real run (RUNNER review)
+- [ ] Execute `runtime = "docker"` jobs (contract is in place; the v0 runner offers only `process`) (RUNNER)
 
 ## v1 and later
 

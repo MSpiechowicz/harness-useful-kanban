@@ -112,7 +112,7 @@ fn migration_two_adds_sessions_to_a_version_one_database_and_keeps_its_data() {
 }
 
 #[test]
-fn migration_three_adds_jobs_to_a_version_two_database_and_keeps_its_data() {
+fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_and_keep_its_data() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
@@ -139,8 +139,88 @@ fn migration_three_adds_jobs_to_a_version_two_database_and_keeps_its_data() {
 
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
-    assert_eq!(user_version(&conn), 3);
-    assert_eq!(db::supported_version(), 3);
+    assert_eq!(user_version(&conn), 4);
+    assert_eq!(db::supported_version(), 4);
+}
+
+#[test]
+fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_database_and_keeps_its_jobs() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.execute(
+        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
+         VALUES (1, 'dev', 'developer', 0, 1, 'claude', 'queued', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 3).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    let (runtime, branch, head, effort, image): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = conn
+        .query_row(
+            "SELECT runtime, branch, head, effort, image FROM jobs WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .unwrap();
+
+    assert_eq!(user_version(&conn), 4);
+    assert_eq!(
+        (runtime.as_str(), branch, head, effort, image),
+        ("process", None, None, None, None)
+    );
+
+    conn.execute(
+        "INSERT INTO job_events (job_id, at, kind, data) VALUES (1, 1, 'message', '{\"type\":\"message\"}')",
+        [],
+    )
+    .unwrap();
+
+    // The lists and the JSON check are enforced.
+    assert!(
+        conn.execute(
+            "INSERT INTO job_events (job_id, at, kind, data) VALUES (1, 1, 'chat', '{}')",
+            []
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO job_events (job_id, at, kind, data) VALUES (1, 1, 'tool', 'not json')",
+            []
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO job_events (job_id, at, kind, data) VALUES (9, 1, 'tool', '{}')",
+            []
+        )
+        .is_err(),
+        "a job event needs its job"
+    );
+    assert!(conn.execute("UPDATE jobs SET runtime = 'vm' WHERE id = 1", []).is_err());
 }
 
 #[test]

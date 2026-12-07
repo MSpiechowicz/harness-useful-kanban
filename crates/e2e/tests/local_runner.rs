@@ -1,0 +1,521 @@
+//! The whole v0 loop with no real Claude: the daemon and the runner run in this process, `fake-claude` stands in for
+//! the CLI, and a temporary git repository is the project. A ticket goes to the dev station, a job is dispatched, the
+//! runner works it in a worktree, and the result is a commit on `kanban/<ticket>`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use harness_useful_kanban::AppState;
+use harness_useful_kanban::events::{EventHub, Shutdown};
+use harness_useful_kanban::model::{Job, JobEventNotice, JobState};
+use harness_useful_kanban::project::Project;
+use harness_useful_kanban::squad::{RoleConfig, Squad};
+use harness_useful_kanban::store::{Actor, Store};
+use harness_useful_kanban_protocol::{Effort, Station};
+use harness_useful_runner::{DaemonUrl, Permissions, Settings, TokenSource};
+use tempfile::TempDir;
+use tokio::sync::{broadcast, oneshot};
+use tokio::time::{sleep, timeout};
+
+const TOKEN: &str = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
+
+const WAIT: Duration = Duration::from_secs(30);
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// A daemon, a runner connected to it and a repository, all in this process.
+struct World {
+    store: Store,
+    repo: PathBuf,
+    work_dir: PathBuf,
+    live: broadcast::Receiver<std::sync::Arc<JobEventNotice>>,
+    stop: Option<oneshot::Sender<()>>,
+    _dir: TempDir,
+}
+
+impl World {
+    async fn start() -> Self {
+        Self::start_with(|_, _| {}).await
+    }
+
+    /// Like [`World::start`], with `before` called on the work folder and the repository once they exist and before
+    /// the runner starts.
+    async fn start_with(before: impl FnOnce(&Path, &Path)) -> Self {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        let work_dir = dir.path().join("work");
+        std::fs::create_dir(&repo).unwrap();
+
+        git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(repo.join("README.md"), "# app\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "first"]);
+
+        let squad = Squad {
+            developer: RoleConfig {
+                model: Some("opus".to_owned()),
+                effort: Some(Effort::High),
+                ..RoleConfig::default()
+            },
+            ..Squad::default()
+        };
+        let store = Store::open(&dir.path().join("kanban.sqlite3"), EventHub::new(), squad).unwrap();
+        let live = store.subscribe_job_events();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = AppState::new(store.clone(), TOKEN.to_owned(), addr, Shutdown::new()).with_project(Project {
+            repo: Some(repo.clone()),
+            base_ref: "HEAD".to_owned(),
+        });
+
+        tokio::spawn(async move { axum::serve(listener, harness_useful_kanban::app(state)).await });
+
+        before(&work_dir, &repo);
+
+        let (stop, stopped) = oneshot::channel::<()>();
+        let settings = Settings {
+            daemon: DaemonUrl::parse(&format!("http://{addr}")).unwrap(),
+            token: TokenSource::Value(TOKEN.to_owned()),
+            claude: env!("CARGO_BIN_EXE_fake-claude").into(),
+            work_dir: work_dir.clone(),
+            permissions: Permissions::default(),
+            // What a real runner would have: its own secrets next to what the agent needs.
+            env: vec![
+                ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+                ("HARNESS_KANBAN_TOKEN".into(), TOKEN.into()),
+                ("ANTHROPIC_API_KEY".into(), "fake-key".into()),
+                ("UNLISTED_SECRET".into(), "hunter2".into()),
+            ],
+        };
+
+        tokio::spawn(harness_useful_runner::run(settings, async move {
+            let _ = stopped.await;
+        }));
+
+        Self {
+            store,
+            repo,
+            work_dir,
+            live,
+            stop: Some(stop),
+            _dir: dir,
+        }
+    }
+
+    /// A ticket at the dev station with a job queued for it.
+    async fn dispatch(&self, title: &str, description: &str) -> Job {
+        let ticket = self
+            .store
+            .create_ticket(Actor::User, title.to_owned(), description.to_owned())
+            .await
+            .unwrap();
+        self.store
+            .move_ticket(Actor::User, ticket.summary.id, Station::Dev)
+            .await
+            .unwrap();
+
+        self.store.dispatch_job(Actor::User, ticket.summary.id).await.unwrap()
+    }
+
+    /// The next live event of `job` that matches `wanted`, with the job's state at that moment.
+    async fn live_event(&mut self, job: i64, wanted: impl Fn(&JobEventNotice) -> bool) -> (JobEventNotice, JobState) {
+        let found = timeout(WAIT, async {
+            loop {
+                let notice = self.live.recv().await.expect("the event stream ended");
+
+                if notice.row.job_id == job && wanted(&notice) {
+                    return (*notice).clone();
+                }
+            }
+        })
+        .await
+        .expect("the event did not arrive");
+
+        let state = self.store.job(job).await.unwrap().state;
+
+        (found, state)
+    }
+
+    async fn until_finished(&self, job: i64) -> Job {
+        timeout(WAIT, async {
+            loop {
+                let job = self.store.job(job).await.unwrap();
+
+                if !matches!(job.state, JobState::Queued | JobState::Running) {
+                    return job;
+                }
+
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the job did not finish")
+    }
+
+    async fn messages(&self, job: i64) -> Vec<String> {
+        self.store
+            .job_events(job, None, 100)
+            .await
+            .unwrap()
+            .items
+            .iter()
+            .filter(|row| row.kind == "message")
+            .filter_map(|row| row.data["text"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// The job folders left in the work folder; the runner's own folders (`.pids`, ...) are not among them.
+    fn worktrees(&self) -> Vec<String> {
+        std::fs::read_dir(&self.work_dir)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| !name.starts_with('.'))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_dispatched_job_ends_as_a_commit_with_both_trailers_on_the_ticket_branch() {
+    let mut world = World::start().await;
+    let job = world.dispatch("Add a login page", "With a form.").await;
+    let ticket = job.ticket_id;
+    let branch = format!("kanban/{ticket}");
+
+    // The first thing the agent says reaches the board while the job still runs.
+    let (event, state) = world.live_event(job.id, |_| true).await;
+
+    assert_eq!(event.row.kind, "progress");
+    assert_eq!(event.ticket_id, ticket);
+    assert_eq!(state, JobState::Running);
+
+    let done = world.until_finished(job.id).await;
+
+    assert_eq!(done.state, JobState::Done, "{:?}", done.result);
+    assert_eq!(done.branch.as_deref(), Some(branch.as_str()));
+    assert!(done.result.as_deref().unwrap().contains("committed the fake change"));
+
+    let head = git(&world.repo, &["rev-parse", &branch]);
+
+    assert_eq!(done.head.as_deref(), Some(head.as_str()));
+
+    let message = git(&world.repo, &["log", "-1", "--format=%B", &branch]);
+
+    assert!(message.contains(&format!("Kanban-Ticket: #{ticket}")), "{message}");
+    assert!(message.contains(&format!("Kanban-Job: {}", job.key)), "{message}");
+
+    // The commit is on top of the project's history, and the clean worktree is gone.
+    assert_eq!(git(&world.repo, &["rev-list", "--count", &branch]), "2");
+    assert!(world.worktrees().is_empty(), "{:?}", world.worktrees());
+}
+
+#[tokio::test]
+async fn the_agent_runs_with_the_roles_model_and_effort_and_without_the_runners_secrets() {
+    let world = World::start().await;
+    let job = world.dispatch("Check the environment", "").await;
+
+    let done = world.until_finished(job.id).await;
+    let messages = world.messages(job.id).await;
+
+    assert_eq!(done.state, JobState::Done, "{:?}", done.result);
+
+    let argv = messages.iter().find(|text| text.starts_with("argv: ")).unwrap();
+
+    assert!(argv.contains("--model opus"), "{argv}");
+    assert!(argv.contains("--effort high"), "{argv}");
+    assert!(argv.contains("--permission-mode acceptEdits"), "{argv}");
+    assert!(argv.contains("--strict-mcp-config"), "{argv}");
+
+    let env = messages.iter().find(|text| text.starts_with("env: ")).unwrap();
+
+    assert!(env.contains("PATH"), "{env}");
+    assert!(env.contains("ANTHROPIC_API_KEY"), "{env}");
+    assert!(!env.contains("HARNESS_KANBAN_TOKEN"), "{env}");
+    assert!(!env.contains("UNLISTED_SECRET"), "{env}");
+}
+
+#[tokio::test]
+async fn a_cancelled_job_leaves_no_process_behind_and_the_runner_takes_the_next_job() {
+    let mut world = World::start().await;
+    let job = world.dispatch("Sleep", "fake-claude: sleep").await;
+
+    let (event, state) = world
+        .live_event(job.id, |notice| {
+            notice.row.data["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("pids "))
+        })
+        .await;
+    let pids: Vec<u32> = event.row.data["text"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .skip(1)
+        .map(|pid| pid.parse().unwrap())
+        .collect();
+
+    assert_eq!(state, JobState::Running);
+    assert_eq!(pids.len(), 2);
+    assert!(
+        pids.iter().all(|pid| alive(*pid)),
+        "the agent and its child should be running"
+    );
+
+    world.store.cancel_job(Actor::User, job.id).await.unwrap();
+
+    // The runner kills the process group within 6 seconds.
+    let gone = timeout(Duration::from_secs(6), async {
+        while pids.iter().any(|pid| alive(*pid)) {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    assert!(gone.is_ok(), "a process of the cancelled job is still running");
+    assert_eq!(world.store.job(job.id).await.unwrap().state, JobState::Cancelled);
+
+    // The seat and the slot are free again.
+    let next = world.dispatch("After the cancel", "").await;
+
+    assert_eq!(world.until_finished(next.id).await.state, JobState::Done);
+
+    // Only the cancelled job's worktree could be left over, and it was clean.
+    assert!(world.worktrees().is_empty(), "{:?}", world.worktrees());
+}
+
+#[tokio::test]
+async fn an_agent_that_exits_without_a_result_fails_the_job_with_its_stderr() {
+    let world = World::start().await;
+    let job = world.dispatch("Not logged in", "fake-claude: silent").await;
+
+    let failed = world.until_finished(job.id).await;
+
+    assert_eq!(failed.state, JobState::Failed);
+
+    let reason = failed.result.unwrap();
+
+    assert!(reason.contains("without a result"), "{reason}");
+    assert!(reason.contains("fake claude: not logged in"), "{reason}");
+}
+
+#[tokio::test]
+async fn an_error_result_fails_the_job_with_the_agents_words() {
+    let world = World::start().await;
+    let job = world.dispatch("Give up", "fake-claude: error").await;
+
+    let failed = world.until_finished(job.id).await;
+
+    assert_eq!(failed.state, JobState::Failed);
+    assert_eq!(failed.result.as_deref(), Some("the fake agent gave up"));
+}
+
+/// The group of an agent that sleeps, started the way a runner starts one, whose runner is gone.
+#[cfg(target_os = "linux")]
+fn orphan(work_dir: &Path) -> (std::process::Child, Vec<u32>) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let mut agent = Command::new(env!("CARGO_BIN_EXE_fake-claude"))
+        .args(["-p", "--output-format", "stream-json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+
+    let mut stdin = agent.stdin.take().unwrap();
+    stdin.write_all(b"fake-claude: sleep\n").unwrap();
+    drop(stdin);
+
+    let line = BufReader::new(agent.stdout.take().unwrap())
+        .lines()
+        .map(Result::unwrap)
+        .find(|line| line.contains("pids "))
+        .unwrap();
+    let pids: Vec<u32> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|number| number.parse().ok())
+        .collect();
+
+    // The runner that started it died: its process id is one nobody has.
+    harness_useful_runner::pids::write_record(work_dir, pids[0], i32::MAX as u32).unwrap();
+
+    (agent, pids)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_new_runner_kills_the_agents_a_dead_runner_left_running() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let mut orphaned = None;
+    let world = World::start_with(|work_dir, _| {
+        std::fs::create_dir_all(work_dir).unwrap();
+        orphaned = Some(orphan(work_dir));
+    })
+    .await;
+    let (mut agent, left) = orphaned.unwrap();
+
+    assert_eq!(left.len(), 2);
+
+    // The fake and its child die with the sweep at the start of the runner.
+    let gone = timeout(Duration::from_secs(6), async {
+        while left.iter().any(|pid| alive(*pid)) {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    assert!(gone.is_ok(), "an agent of the dead runner is still running");
+    assert_eq!(agent.wait().unwrap().signal(), Some(9));
+    assert!(
+        std::fs::read_dir(world.work_dir.join(".pids"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "the record of the dead runner's agent is still there"
+    );
+}
+
+#[tokio::test]
+async fn a_running_job_is_recorded_for_the_next_runner_and_the_record_goes_with_the_job() {
+    let mut world = World::start().await;
+    let job = world.dispatch("Sleep", "fake-claude: sleep").await;
+
+    world
+        .live_event(job.id, |notice| {
+            notice.row.data["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("pids "))
+        })
+        .await;
+
+    let records = || std::fs::read_dir(world.work_dir.join(".pids")).unwrap().count();
+
+    assert_eq!(records(), 1);
+
+    world.store.cancel_job(Actor::User, job.id).await.unwrap();
+
+    timeout(Duration::from_secs(6), async {
+        while records() > 0 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the record of the cancelled job is still there");
+}
+
+/// A worktree on `branch` under `work_dir`, as a job that was aborted leaves it.
+fn leftover(work_dir: &Path, repo: &Path, branch: &str) -> PathBuf {
+    std::fs::create_dir_all(work_dir).unwrap();
+
+    let path = work_dir.join("job-0-0");
+
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            branch,
+            path.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+
+    path
+}
+
+#[tokio::test]
+async fn a_clean_worktree_an_aborted_job_left_on_the_branch_does_not_block_the_next_job() {
+    let mut stale = PathBuf::new();
+    let world = World::start_with(|work_dir, repo| stale = leftover(work_dir, repo, "kanban/1")).await;
+    let job = world.dispatch("Retry", "").await;
+
+    let done = world.until_finished(job.id).await;
+
+    assert_eq!(done.state, JobState::Done, "{:?}", done.result);
+    assert!(!stale.exists());
+}
+
+#[tokio::test]
+async fn a_dirty_worktree_an_aborted_job_left_on_the_branch_fails_the_next_job_naming_it() {
+    let mut stale = PathBuf::new();
+    let world = World::start_with(|work_dir, repo| {
+        stale = leftover(work_dir, repo, "kanban/1");
+        std::fs::write(stale.join("wip.txt"), "uncommitted").unwrap();
+    })
+    .await;
+    let job = world.dispatch("Retry", "").await;
+
+    let failed = world.until_finished(job.id).await;
+    let reason = failed.result.unwrap();
+
+    assert_eq!(failed.state, JobState::Failed);
+    assert!(reason.contains(&stale.display().to_string()), "{reason}");
+    assert!(stale.join("wip.txt").exists());
+}
+
+/// True while the process exists and is not a zombie waiting to be reaped.
+fn alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+
+        // `pid (name) state ...`; the name may hold spaces and parentheses, so look after the last one.
+        let state = stat.rsplit_once(')').map_or("", |(_, rest)| rest.trim_start());
+
+        !state.starts_with('Z')
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
+    }
+
+    #[cfg(windows)]
+    {
+        let output = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+
+        String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
+    }
+}

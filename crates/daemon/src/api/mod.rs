@@ -30,6 +30,7 @@ pub fn routes() -> Router<AppState> {
         .route("/activity", get(activity::list))
         .route("/jobs", get(jobs::list).post(jobs::dispatch))
         .route("/jobs/{id}", get(jobs::show))
+        .route("/jobs/{id}/events", get(jobs::events))
         .route("/jobs/{id}/cancel", post(jobs::cancel))
         .route("/squad", get(squad::show))
         .route("/preferences", get(preferences::show).put(preferences::update))

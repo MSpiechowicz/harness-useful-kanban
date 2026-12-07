@@ -2,6 +2,10 @@
 //!
 //! The stream subscribes to the hub first, then replays the rows after the client's cursor, then follows the hub and
 //! skips what the replay already sent. A client that fell too far behind is told to `resync`: it reloads the board.
+//!
+//! The job events of running jobs come on the same stream as `job.event`, without an id: they are not in the activity
+//! log, so a reconnect does not replay them (the board reads a job's history from `GET /api/jobs/{id}/events`). A
+//! client that fell behind on them is told to `resync` too.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -18,7 +22,7 @@ use tokio::sync::{broadcast, watch};
 
 use super::ApiError;
 use super::extract::ApiQuery;
-use crate::model::ActivityEvent;
+use crate::model::{ActivityEvent, JobEventNotice};
 use crate::state::AppState;
 use crate::store::Replay;
 
@@ -34,6 +38,7 @@ struct Feed {
     /// The replay, sent before anything live.
     pending: VecDeque<Event>,
     live: broadcast::Receiver<Arc<ActivityEvent>>,
+    job_events: broadcast::Receiver<Arc<JobEventNotice>>,
     shutdown: watch::Receiver<bool>,
     /// The newest row the replay sent: live events up to it were sent already.
     replayed: i64,
@@ -48,9 +53,11 @@ pub async fn stream(
 
     // Subscribe before reading the log: a row committed in between is then in the replay or in the stream, or both.
     let live = state.store.subscribe();
+    let job_events = state.store.subscribe_job_events();
     let mut feed = Feed {
         pending: VecDeque::new(),
         live,
+        job_events,
         shutdown: state.shutdown.subscribe(),
         replayed: 0,
     };
@@ -109,6 +116,12 @@ async fn next_event(mut feed: Feed) -> Option<(Result<Event, Infallible>, Feed)>
                 Err(RecvError::Lagged(_)) => return Some((Ok(resync()), feed)),
                 Err(RecvError::Closed) => return None,
             },
+
+            received = feed.job_events.recv() => match received {
+                Ok(notice) => return Some((Ok(job_event_to_sse(&notice)), feed)),
+                Err(RecvError::Lagged(_)) => return Some((Ok(resync()), feed)),
+                Err(RecvError::Closed) => return None,
+            },
         }
     }
 }
@@ -124,6 +137,14 @@ fn to_sse(event: &ActivityEvent) -> Event {
         .id(event.activity.id.to_string())
         .event(event.activity.kind.as_str())
         .json_data(event)
+        .unwrap_or_else(|_| resync())
+}
+
+/// A job event has no id, so it never moves the client's cursor.
+fn job_event_to_sse(notice: &JobEventNotice) -> Event {
+    Event::default()
+        .event("job.event")
+        .json_data(notice)
         .unwrap_or_else(|_| resync())
 }
 

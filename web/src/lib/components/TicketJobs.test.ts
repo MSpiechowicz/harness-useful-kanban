@@ -1,0 +1,227 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { Job, JobEventData, JobEventNotice, JobEventRow } from '$lib/api/types';
+import { jobEvents } from '$lib/stores/jobEvents.svelte';
+import { job, jobEvent, jsonResponse } from '$lib/testing/fixtures';
+
+import TicketJobs from './TicketJobs.svelte';
+
+/** A daemon with one ticket's jobs and the events of job 1, paged like the real one (limit and after). */
+function stubDaemon(jobs: Job[], events: JobEventRow[] = []) {
+  const fetchMock = vi.fn(async (path: string) => {
+    const url = new URL(path, 'http://daemon');
+
+    if (url.pathname.endsWith('/events')) {
+      const after = Number(url.searchParams.get('after') ?? 0);
+      const limit = Number(url.searchParams.get('limit') ?? 200);
+      const rest = events.filter((row) => row.id > after);
+      const items = rest.slice(0, limit);
+      const next = rest.length > limit ? items[items.length - 1].id : null;
+
+      return jsonResponse({ items, next_after: next });
+    }
+
+    return jsonResponse({ items: jobs, next_before: null });
+  });
+
+  vi.stubGlobal('fetch', fetchMock);
+
+  return fetchMock;
+}
+
+function open() {
+  return render(TicketJobs, { ticketId: 1, station: 'dev', badge: null, updatedAt: '2026-12-07T10:00:00Z' });
+}
+
+function notice(id: number, data: JobEventData): JobEventNotice {
+  return { ...jobEvent(id, data), ticket_id: 1 };
+}
+
+function eventRequests(fetchMock: ReturnType<typeof stubDaemon>): string[] {
+  return fetchMock.mock.calls.map(([path]) => String(path)).filter((path) => path.includes('/events'));
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('the log of a job', () => {
+  it('is open while the job runs and shows its history', async () => {
+    stubDaemon(
+      [job(1, { state: 'running', seat: 'developer-1' })],
+      [
+        jobEvent(1, { type: 'progress', text: 'Session started' }),
+        jobEvent(2, { type: 'tool', name: 'Bash', detail: 'git status' }),
+        jobEvent(3, { type: 'message', text: 'Reading the form' }),
+      ],
+    );
+    open();
+
+    const log = await screen.findByRole('list', { name: 'Log of #1/dev/r1' });
+
+    expect(within(log).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Session started',
+      'Bash: git status',
+      'Reading the form',
+    ]);
+    expect(log.closest('details')).toHaveAttribute('open');
+  });
+
+  it('adds the live events of the job as they arrive, once each', async () => {
+    stubDaemon([job(1, { state: 'running' })], [jobEvent(1, { type: 'progress', text: 'Session started' })]);
+    open();
+    await screen.findByText('Session started');
+
+    jobEvents.publish(notice(2, { type: 'message', text: 'Working on it' }));
+    jobEvents.publish(notice(2, { type: 'message', text: 'Working on it' }));
+    jobEvents.publish({ ...notice(3, { type: 'message', text: 'Another job' }), job_id: 2 });
+
+    expect(await screen.findByText('Working on it')).toBeInTheDocument();
+    expect(screen.getAllByText('Working on it')).toHaveLength(1);
+    expect(screen.queryByText('Another job')).not.toBeInTheDocument();
+  });
+
+  it('is a closed details element once the job has finished, and reads the history when opened', async () => {
+    const fetchMock = stubDaemon(
+      [job(1, { state: 'done', result: 'Shipped', head: 'abcdef1234567' })],
+      [jobEvent(1, { type: 'message', text: 'All done' })],
+    );
+    open();
+
+    const summary = await screen.findByText('Log');
+    const details = summary.closest('details')!;
+
+    expect(details).not.toHaveAttribute('open');
+    expect(eventRequests(fetchMock)).toEqual([]);
+
+    details.open = true;
+    await fireEvent(details, new Event('toggle'));
+
+    expect(await screen.findByText('All done')).toBeInTheDocument();
+    expect(eventRequests(fetchMock)).toHaveLength(1);
+  });
+
+  it('has none on a job that is still queued', async () => {
+    stubDaemon([job(1, { state: 'queued' })]);
+    open();
+
+    await screen.findByText('#1/dev/r1');
+
+    expect(screen.queryByText('Log')).not.toBeInTheDocument();
+  });
+
+  it('keeps the last 500 lines of a longer history, reading it page by page', async () => {
+    const history = Array.from({ length: 650 }, (_, index) =>
+      jobEvent(index + 1, { type: 'message', text: `line ${index + 1}` }),
+    );
+    const fetchMock = stubDaemon([job(1, { state: 'running' })], history);
+    open();
+
+    const log = await screen.findByRole('list', { name: 'Log of #1/dev/r1' });
+    await waitFor(() => expect(within(log).getAllByRole('listitem')).toHaveLength(500));
+
+    const lines = within(log).getAllByRole('listitem');
+
+    expect(lines[0]).toHaveTextContent('line 151');
+    expect(lines[499]).toHaveTextContent('line 650');
+    expect(screen.getByText('Showing the last 500 lines.')).toBeInTheDocument();
+    expect(eventRequests(fetchMock)).toHaveLength(2);
+
+    jobEvents.publish(notice(651, { type: 'message', text: 'line 651' }));
+
+    await waitFor(() => expect(within(log).getAllByRole('listitem')).toHaveLength(500));
+    expect(within(log).getAllByRole('listitem')[0]).toHaveTextContent('line 152');
+  });
+
+  it('shows text only: markup in an event is not interpreted', async () => {
+    stubDaemon(
+      [job(1, { state: 'running' })],
+      [jobEvent(1, { type: 'message', text: '<img src=x onerror="alert(1)"> <b>bold</b>' })],
+    );
+    open();
+
+    const log = await screen.findByRole('list', { name: 'Log of #1/dev/r1' });
+
+    expect(log).toHaveTextContent('<img src=x onerror="alert(1)"> <b>bold</b>');
+    expect(log.querySelector('img, b')).toBeNull();
+  });
+
+  it('reads the history again when the stream reopens', async () => {
+    const events = [jobEvent(1, { type: 'message', text: 'first' })];
+    const fetchMock = stubDaemon([job(1, { state: 'running' })], events);
+    open();
+    await screen.findByText('first');
+
+    events.push(jobEvent(2, { type: 'message', text: 'missed while disconnected' }));
+    jobEvents.reset();
+
+    expect(await screen.findByText('missed while disconnected')).toBeInTheDocument();
+    expect(eventRequests(fetchMock)).toHaveLength(2);
+  });
+
+  it('says so when the history cannot be read', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) =>
+        String(path).includes('/events')
+          ? jsonResponse({ error: 'internal', message: 'boom' }, 500)
+          : jsonResponse({ items: [job(1, { state: 'running' })], next_before: null }),
+      ),
+    );
+    open();
+
+    expect(await screen.findByText('Could not load the log.')).toBeInTheDocument();
+  });
+
+  it('formats usage, ask and a tool without detail as text lines', async () => {
+    stubDaemon(
+      [job(1, { state: 'running' })],
+      [
+        jobEvent(1, { type: 'usage', input_tokens: 10, output_tokens: 20, turns: 3, cost_usd: 0.5, duration_ms: 1200 }),
+        jobEvent(2, { type: 'ask', question: 'Which branch?' }),
+        jobEvent(3, { type: 'tool', name: 'Read', detail: '' }),
+      ],
+    );
+    open();
+
+    const log = await screen.findByRole('list', { name: 'Log of #1/dev/r1' });
+
+    expect(within(log).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Usage: 10 tokens in, 20 out, 3 turns, $0.50, 1.2 s',
+      '? Which branch?',
+      'Read',
+    ]);
+  });
+});
+
+describe('what a job row shows', () => {
+  it('shows the effort, the runtime, the branch and the short head', async () => {
+    stubDaemon([
+      job(1, { state: 'done', effort: 'high', branch: 'kanban/1', head: 'abcdef1234567', result: 'Shipped' }),
+    ]);
+    open();
+
+    const item = (await screen.findByText('#1/dev/r1')).closest('li')!;
+
+    expect(item).toHaveTextContent('Effort high');
+    expect(item).toHaveTextContent('Runtime process');
+    expect(item).toHaveTextContent('Branch kanban/1');
+    expect(item).toHaveTextContent('Head abcdef1');
+    expect(item).not.toHaveTextContent('abcdef12');
+    expect(screen.getByTitle('abcdef1234567')).toBeInTheDocument();
+  });
+
+  it('shows the image of a docker job and leaves out what it does not have', async () => {
+    stubDaemon([job(1, { state: 'queued', runtime: 'docker', image: 'rust:1.98' })]);
+    open();
+
+    const item = (await screen.findByText('#1/dev/r1')).closest('li')!;
+
+    expect(item).toHaveTextContent('Runtime docker rust:1.98');
+    expect(item).not.toHaveTextContent('Effort');
+    expect(item).not.toHaveTextContent('Branch');
+    expect(item).not.toHaveTextContent('Head');
+  });
+});

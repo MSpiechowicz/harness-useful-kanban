@@ -1,5 +1,7 @@
 //! A daemon over a temporary database, and helpers to talk to it.
 
+use std::net::SocketAddr;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::header::SET_COOKIE;
@@ -30,20 +32,36 @@ impl Daemon {
 
     /// A daemon whose roles run on `squad`.
     pub fn with_squad(squad: Squad) -> Self {
+        Self::configured(squad, |state| state)
+    }
+
+    /// A daemon whose roles run on `squad`, with `tweak` applied to its state (a project, a hello timeout).
+    pub fn configured(squad: Squad, tweak: impl FnOnce(AppState) -> AppState) -> Self {
         let dir = TempDir::new().unwrap();
         let store = Store::open(&dir.path().join("kanban.sqlite3"), EventHub::new(), squad).unwrap();
-        let state = AppState::new(
+        let state = tweak(AppState::new(
             store,
             TOKEN.to_owned(),
             "127.0.0.1:4327".parse().unwrap(),
             Shutdown::new(),
-        );
+        ));
 
         Self {
             app: harness_useful_kanban::app(state.clone()),
             state,
             dir,
         }
+    }
+
+    /// Serves the daemon on a real loopback port, for a client that needs a socket (a WebSocket).
+    pub async fn listen(&self) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = self.app.clone();
+
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        addr
     }
 
     pub async fn send(&self, request: Request<Body>) -> Response<Body> {

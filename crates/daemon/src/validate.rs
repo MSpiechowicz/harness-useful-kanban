@@ -12,6 +12,12 @@ pub const MAX_PAGE: usize = 200;
 /// Page size when the call names none.
 pub const DEFAULT_PAGE: usize = 50;
 
+/// Largest page of a job's events.
+pub const MAX_EVENT_PAGE: usize = 500;
+
+/// Page size of a job's events when the call names none.
+pub const DEFAULT_EVENT_PAGE: usize = 200;
+
 /// The title without its surrounding whitespace, which must be 1 to [`MAX_TITLE_CHARS`] characters.
 pub fn ticket_title(title: &str) -> Result<&str, String> {
     let title = title.trim();
@@ -40,6 +46,15 @@ pub fn page_size(limit: Option<i64>) -> Result<usize, String> {
         None => Ok(DEFAULT_PAGE),
         Some(limit) if limit < 1 => Err("the limit must be at least 1".to_owned()),
         Some(limit) => Ok((limit as usize).min(MAX_PAGE)),
+    }
+}
+
+/// The page size of a job's events: [`DEFAULT_EVENT_PAGE`] by default, at most [`MAX_EVENT_PAGE`], at least 1.
+pub fn event_page_size(limit: Option<i64>) -> Result<usize, String> {
+    match limit {
+        None => Ok(DEFAULT_EVENT_PAGE),
+        Some(limit) if limit < 1 => Err("the limit must be at least 1".to_owned()),
+        Some(limit) => Ok((limit as usize).min(MAX_EVENT_PAGE)),
     }
 }
 

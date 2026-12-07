@@ -5,7 +5,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use harness_useful_kanban_protocol::{JobKey, Role, Station};
+use harness_useful_kanban_protocol::{Effort, JobKey, Role, RuntimeKind, Station};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -112,9 +112,18 @@ pub struct Job {
     pub seat: Option<String>,
     pub harness: String,
     pub model: Option<String>,
+    /// How hard the model thinks; copied from the role when the job was queued.
+    pub effort: Option<Effort>,
+    pub runtime: RuntimeKind,
+    /// The container image of a `docker` job.
+    pub image: Option<String>,
     pub state: JobState,
     /// The summary of a job that is `done`, or the message of one that `failed`.
     pub result: Option<String>,
+    /// The git branch the job works on; set when a runner takes it.
+    pub branch: Option<String>,
+    /// The commit the branch pointed at when the job finished as `done`.
+    pub head: Option<String>,
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
@@ -143,6 +152,9 @@ pub struct RoleStatus {
     pub stations: Vec<Station>,
     pub harness: String,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
+    pub runtime: RuntimeKind,
+    pub image: Option<String>,
     pub seats: Vec<SeatStatus>,
     pub queued: i64,
 }
@@ -152,6 +164,34 @@ pub struct RoleStatus {
 pub struct SeatStatus {
     pub id: String,
     pub job: Option<Job>,
+}
+
+/// One thing a job's agent did, as stored.
+#[derive(Debug, Clone, Serialize)]
+pub struct JobEventRow {
+    pub id: i64,
+    pub job_id: i64,
+    pub at: String,
+    /// `progress`, `tool`, `message`, `usage` or `ask`.
+    pub kind: String,
+    /// The event as the runner sent it, with its `type`.
+    pub data: Value,
+}
+
+/// What the event stream carries for a job event: the row and the ticket the job works on.
+#[derive(Debug, Clone, Serialize)]
+pub struct JobEventNotice {
+    #[serde(flatten)]
+    pub row: JobEventRow,
+    pub ticket_id: i64,
+}
+
+/// One page of a job's events, oldest first.
+#[derive(Debug, Serialize)]
+pub struct JobEventPage {
+    pub items: Vec<JobEventRow>,
+    /// Pass it as `after` to get the next page; `None` on the last page.
+    pub next_after: Option<i64>,
 }
 
 /// A ticket with everything the detail view shows.

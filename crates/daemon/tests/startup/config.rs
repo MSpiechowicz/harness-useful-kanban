@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use harness_useful_kanban::cli::Flags;
 use harness_useful_kanban::config::{Config, ConfigError, DEFAULT_LISTEN};
+use harness_useful_kanban::project::Project;
 use harness_useful_kanban::squad::{Harness, RoleConfig, Squad};
+use harness_useful_kanban_protocol::{Effort, Runtime};
 use tempfile::TempDir;
 
 fn resolve(flags: &Flags, env: &[(&str, &str)]) -> Result<Config, ConfigError> {
@@ -196,6 +198,7 @@ fn the_squad_is_read_from_the_file_and_a_missing_role_gets_the_defaults() {
             harness: Harness::Codex,
             model: Some("gpt-5".to_owned()),
             seats: 1,
+            ..RoleConfig::default()
         }
     );
     assert_eq!(config.squad.tester.harness, Harness::Gemini);
@@ -252,4 +255,129 @@ fn a_bad_squad_is_an_error_that_names_the_field() {
 
     let longest = resolve_file(&format!("[squad.designer]\nmodel = \"{}\"\n", "m".repeat(100))).unwrap();
     assert_eq!(longest.squad.designer.model.as_deref().map(str::len), Some(100));
+}
+
+#[test]
+fn effort_and_runtime_are_read_for_a_role_and_default_to_none_and_process() {
+    let config = resolve_file(
+        "[squad.developer]\neffort = \"xhigh\"\n\n[squad.tester]\nruntime = \"docker\"\nimage = \"rust:1.98\"\n\n[squad.reviewer]\nruntime = \"process\"\n",
+    )
+    .unwrap();
+
+    assert_eq!(config.squad.developer.effort, Some(Effort::Xhigh));
+    assert_eq!(config.squad.developer.runtime, Runtime::Process);
+    assert_eq!(config.squad.tester.effort, None);
+    assert_eq!(
+        config.squad.tester.runtime,
+        Runtime::Docker {
+            image: "rust:1.98".to_owned()
+        }
+    );
+    assert_eq!(config.squad.reviewer.runtime, Runtime::Process);
+    assert_eq!(config.squad.pm, RoleConfig::default());
+
+    for effort in ["low", "medium", "high", "xhigh", "max"] {
+        resolve_file(&format!("[squad.pm]\neffort = \"{effort}\"\n")).unwrap();
+    }
+}
+
+#[test]
+fn a_bad_effort_runtime_or_image_is_an_error_that_names_the_field() {
+    for (text, field) in [
+        ("[squad.developer]\neffort = \"extreme\"\n", "squad.developer.effort"),
+        ("[squad.developer]\neffort = \"\"\n", "squad.developer.effort"),
+        ("[squad.developer]\nruntime = \"podman\"\n", "squad.developer.runtime"),
+        ("[squad.tester]\nruntime = \"docker\"\n", "squad.tester.image"),
+        (
+            "[squad.tester]\nruntime = \"process\"\nimage = \"rust:1\"\n",
+            "squad.tester.image",
+        ),
+        ("[squad.tester]\nimage = \"rust:1\"\n", "squad.tester.image"),
+        (
+            "[squad.tester]\nruntime = \"docker\"\nimage = \"\"\n",
+            "squad.tester.image",
+        ),
+        (
+            "[squad.tester]\nruntime = \"docker\"\nimage = \"rust 1\"\n",
+            "squad.tester.image",
+        ),
+        (
+            "[squad.tester]\nruntime = \"docker\"\nimage = \"--privileged\"\n",
+            "squad.tester.image",
+        ),
+    ] {
+        let error = resolve_file(text).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Squad(_)), "{text}: {error}");
+        assert!(error.to_string().contains(field), "{text}: {error}");
+    }
+
+    let long = format!(
+        "[squad.tester]\nruntime = \"docker\"\nimage = \"{}\"\n",
+        "i".repeat(201)
+    );
+    assert!(
+        resolve_file(&long)
+            .unwrap_err()
+            .to_string()
+            .contains("squad.tester.image")
+    );
+
+    let longest = format!(
+        "[squad.tester]\nruntime = \"docker\"\nimage = \"{}\"\n",
+        "i".repeat(200)
+    );
+    resolve_file(&longest).unwrap();
+}
+
+#[test]
+fn the_project_names_the_repository_and_the_base_ref() {
+    let repo = TempDir::new().unwrap();
+    let path = repo.path().to_str().unwrap().replace('\\', "/");
+
+    let config = resolve_file(&format!("[project]\nrepo = \"{path}\"\nbase_ref = \"main\"\n")).unwrap();
+    assert_eq!(config.project.repo.as_deref(), Some(repo.path()));
+    assert_eq!(config.project.base_ref, "main");
+
+    let defaults = resolve_file(&format!("[project]\nrepo = \"{path}\"\n")).unwrap();
+    assert_eq!(defaults.project.base_ref, "HEAD");
+
+    let none = resolve_file("").unwrap();
+    assert_eq!(none.project, Project::default());
+    assert_eq!(none.project.repo, None);
+    assert_eq!(none.project.base_ref, "HEAD");
+}
+
+#[test]
+fn a_bad_project_is_an_error_that_names_the_field() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, "x").unwrap();
+    let missing = dir.path().join("missing");
+
+    for (text, field) in [
+        ("[project]\nrepo = \"relative/path\"\n".to_owned(), "project.repo"),
+        (
+            format!(
+                "[project]\nrepo = \"{}\"\n",
+                missing.to_str().unwrap().replace('\\', "/")
+            ),
+            "project.repo",
+        ),
+        (
+            format!("[project]\nrepo = \"{}\"\n", file.to_str().unwrap().replace('\\', "/")),
+            "project.repo",
+        ),
+        ("[project]\nbase_ref = \"\"\n".to_owned(), "project.base_ref"),
+        ("[project]\nbase_ref = \"a b\"\n".to_owned(), "project.base_ref"),
+        ("[project]\nbase_ref = \"--force\"\n".to_owned(), "project.base_ref"),
+    ] {
+        let error = resolve_file(&text).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Project(_)), "{text}: {error}");
+        assert!(error.to_string().contains(field), "{text}: {error}");
+    }
+
+    let unknown = resolve_file("[project]\nbranch = \"x\"\n").unwrap_err();
+    assert!(matches!(unknown, ConfigError::Parse { .. }));
 }

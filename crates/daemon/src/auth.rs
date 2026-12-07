@@ -6,7 +6,8 @@
 //! header accepts only the token and the cookie only a live session. A request that sends an `Authorization` header
 //! is judged by it alone.
 //!
-//! The MCP server at `/mcp` takes the bearer token only (no cookie) and refuses a foreign `Origin`.
+//! The MCP server at `/mcp` takes the bearer token only (no cookie) and refuses a foreign `Origin`. The runner socket at
+//! `/runner` takes the bearer token only too, and refuses any `Origin`: a runner is no browser.
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -20,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::ApiError;
 use crate::mcp;
+use crate::runner;
 use crate::state::AppState;
 use crate::store::Store;
 use crate::token;
@@ -197,8 +199,8 @@ pub fn clearing_cookie() -> String {
     format!("{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
 }
 
-/// Runs before every handler: refuses a foreign `Host`, an `/mcp` request that is not a bearer-token call from this
-/// machine, and an `/api` request without the token or, signed in by cookie, without the CSRF header.
+/// Runs before every handler: refuses a foreign `Host`, an `/mcp` or `/runner` request that is not a bearer-token call
+/// from this machine, and an `/api` request without the token or, signed in by cookie, without the CSRF header.
 pub async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     if !state.auth.host_allowed(request.headers()) {
         return ApiError::Forbidden("this host name is not allowed").into_response();
@@ -206,6 +208,10 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
 
     if mcp::is_mcp_path(request.uri().path()) {
         return guard_mcp(&state, request, next).await;
+    }
+
+    if runner::is_runner_path(request.uri().path()) {
+        return guard_runner(&state, request, next).await;
     }
 
     if !needs_token(&request) {
@@ -232,6 +238,20 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
 async fn guard_mcp(state: &AppState, request: Request, next: Next) -> Response {
     if !state.auth.origin_allowed(request.headers()) {
         return ApiError::Forbidden("this origin is not allowed").into_response();
+    }
+
+    if !state.auth.has_bearer(request.headers()) {
+        return ApiError::Unauthorized.into_response();
+    }
+
+    next.run(request).await
+}
+
+/// The `/runner` checks: no `Origin` at all (a browser always sends one on a WebSocket, and a page on any site, this
+/// one included, must not drive a runner connection), and the token as a bearer header, never a cookie.
+async fn guard_runner(state: &AppState, request: Request, next: Next) -> Response {
+    if request.headers().contains_key(ORIGIN) {
+        return ApiError::Forbidden("a runner connection must not send an Origin").into_response();
     }
 
     if !state.auth.has_bearer(request.headers()) {

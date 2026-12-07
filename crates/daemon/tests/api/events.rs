@@ -5,7 +5,9 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
+use harness_useful_kanban::squad::Harness;
 use harness_useful_kanban::store::Actor;
+use harness_useful_kanban_protocol::{JobEvent, RuntimeKind};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -348,4 +350,84 @@ async fn a_replay_carries_the_badge_of_a_job_still_at_its_station() {
         queued.data["ticket"]["job"],
         json!({ "id": 1, "key": "#1/review/r1", "role": "reviewer", "seat": null, "state": "queued" })
     );
+}
+
+/// A running job on ticket 1, which sits at the dev station.
+async fn running_job(daemon: &Daemon) {
+    daemon.create("Login form").await;
+    daemon
+        .send(with_json(
+            authed("POST", "/api/tickets/1/move"),
+            &json!({ "station": "dev" }),
+        ))
+        .await;
+    daemon.state.store.dispatch_job(Actor::User, 1).await.unwrap();
+    daemon
+        .state
+        .store
+        .claim_next(&[Harness::Claude], &[RuntimeKind::Process])
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_job_event_streams_without_an_id_with_its_ticket() {
+    let daemon = Daemon::new();
+    running_job(&daemon).await;
+    let mut stream = connect(&daemon, "/api/events").await;
+
+    daemon
+        .state
+        .store
+        .append_job_event(
+            1,
+            JobEvent::Tool {
+                name: "Bash".to_owned(),
+                detail: "git status".to_owned(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let sent = stream.next().await.unwrap();
+
+    assert_eq!(sent.event, "job.event");
+    assert_eq!(sent.id, None);
+    assert_eq!(sent.data["job_id"], 1);
+    assert_eq!(sent.data["ticket_id"], 1);
+    assert_eq!(sent.data["kind"], "tool");
+    assert_eq!(
+        sent.data["data"],
+        json!({ "type": "tool", "name": "Bash", "detail": "git status" })
+    );
+    assert!(sent.data["id"].is_i64());
+    assert!(sent.data["at"].as_str().unwrap().ends_with('Z'));
+}
+
+#[tokio::test]
+async fn a_client_that_falls_behind_on_job_events_is_told_to_resync() {
+    let daemon = Daemon::new();
+    running_job(&daemon).await;
+    let mut stream = connect(&daemon, "/api/events").await;
+
+    for number in 0..300 {
+        daemon
+            .state
+            .store
+            .append_job_event(
+                1,
+                JobEvent::Message {
+                    text: format!("line {number}"),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let first = stream.next().await.unwrap();
+
+    assert_eq!(first.event, "resync");
+    assert_eq!(first.id, None);
 }

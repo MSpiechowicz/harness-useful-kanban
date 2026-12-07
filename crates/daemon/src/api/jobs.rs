@@ -1,4 +1,4 @@
-//! The job routes: dispatch, read, list and cancel.
+//! The job routes: dispatch, read, list, cancel and a job's events.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::extract::{ApiJson, ApiQuery};
 use super::{ApiError, parse_id};
-use crate::model::{Job, JobPage, JobState};
+use crate::model::{Job, JobEventPage, JobPage, JobState};
 use crate::state::AppState;
 use crate::store::{Actor, JobQuery};
 use crate::validate;
@@ -67,4 +67,21 @@ pub async fn list(
 /// that is done or failed.
 pub async fn cancel(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Job>, ApiError> {
     Ok(Json(state.store.cancel_job(Actor::User, parse_id(&id)?).await?))
+}
+
+#[derive(Deserialize)]
+pub struct EventParams {
+    after: Option<i64>,
+    limit: Option<i64>,
+}
+
+/// `GET /api/jobs/{id}/events?after=&limit=`: what the job's agent did, oldest first; 404 for a missing job.
+pub async fn events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiQuery(params): ApiQuery<EventParams>,
+) -> Result<Json<JobEventPage>, ApiError> {
+    let limit = validate::event_page_size(params.limit).map_err(ApiError::invalid)?;
+
+    Ok(Json(state.store.job_events(parse_id(&id)?, params.after, limit).await?))
 }

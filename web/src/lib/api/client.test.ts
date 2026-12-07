@@ -71,6 +71,21 @@ describe('api client', () => {
     expect(cancel[1]!.headers).toHaveProperty('X-Harness-Kanban', '1');
   });
 
+  it('reads a job\'s events after a cursor with a limit, as a plain read', async () => {
+    const page = { items: [], next_after: null };
+    const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) => jsonResponse(page));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api.jobEvents(4)).resolves.toEqual(page);
+    await api.jobEvents(4, { after: 17, limit: 500 });
+
+    const [plain, paged] = fetchMock.mock.calls;
+
+    expect(plain[0]).toBe('/api/jobs/4/events');
+    expect(paged[0]).toBe('/api/jobs/4/events?after=17&limit=500');
+    expect(paged[1]!.headers).not.toHaveProperty('X-Harness-Kanban');
+  });
+
   it('surfaces a 409 conflict message', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'conflict', message: 'job already open' }, 409)));
 

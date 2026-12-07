@@ -95,6 +95,47 @@ describe('connectEvents', () => {
     expect(events.map((event) => event.activity.kind)).toEqual([...kinds]);
   });
 
+  it('delivers a job event, which has no id, to its own handler and not to the board', async () => {
+    const jobEvents: unknown[] = [];
+
+    connectEvents({
+      prepare,
+      cursor: () => cursor,
+      onEvent: (event) => events.push(event),
+      onJobEvent: (event) => jobEvents.push(event),
+      onStatus: (status) => statuses.push(status),
+      createSource: (url) => new FakeSource(url) as unknown as EventSource,
+    });
+    await flush();
+
+    const row = { id: 3, job_id: 1, ticket_id: 1, at: '2026-12-07T10:00:00Z', kind: 'message', data: { type: 'message', text: 'hi' } };
+    FakeSource.instances[0].emit('job.event', row);
+    FakeSource.instances[0].emit('job.event', { nonsense: true });
+
+    expect(jobEvents).toEqual([row]);
+    expect(events).toEqual([]);
+  });
+
+  it('tells the logs when a connection opens, so they read what they missed', async () => {
+    const opened = vi.fn();
+
+    connectEvents({
+      prepare,
+      cursor: () => cursor,
+      onEvent: () => {},
+      onOpen: opened,
+      onStatus: () => {},
+      createSource: (url) => new FakeSource(url) as unknown as EventSource,
+    });
+    await flush();
+
+    expect(opened).not.toHaveBeenCalled();
+
+    FakeSource.instances[0].onopen?.();
+
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
   it('reconnects after an error with a fresh board and the new cursor', async () => {
     start();
     await flush();

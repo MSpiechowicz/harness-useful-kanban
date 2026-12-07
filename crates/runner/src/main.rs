@@ -1,32 +1,70 @@
-//! The runner: runs agent CLIs for the daemon. For now it only reports its version.
+//! The `harness-useful-runner` program.
 
 use std::process::ExitCode;
 
-use harness_useful_kanban_protocol::PROTOCOL_VERSION;
+use harness_useful_runner::cli::{Command, parse, usage, version_line};
 
-const VERSION: &str = env!("HARNESS_KANBAN_VERSION");
+#[tokio::main]
+async fn main() -> ExitCode {
+    let env = std::env::vars_os().collect();
 
-fn usage() -> String {
-    format!(
-        "Usage: harness-useful-runner [--version | --help]\n\nSpeaks protocol {PROTOCOL_VERSION} with harness-useful-kanban."
-    )
-}
+    match parse(std::env::args_os().skip(1).collect(), env) {
+        Ok(Command::Version) => {
+            println!("{}", version_line());
 
-fn main() -> ExitCode {
-    let args: Vec<Option<String>> = std::env::args_os().skip(1).map(|arg| arg.into_string().ok()).collect();
-
-    match args.iter().map(Option::as_deref).collect::<Vec<_>>()[..] {
-        [Some("--version")] => {
-            println!("harness-useful-runner {VERSION}");
             ExitCode::SUCCESS
         }
-        [Some("--help")] => {
+        Ok(Command::Help) => {
             println!("{}", usage());
+
             ExitCode::SUCCESS
         }
-        _ => {
-            eprintln!("{}", usage());
+        Ok(Command::Run(settings)) => match harness_useful_runner::run(*settings, interrupted()).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("harness-useful-runner: {error}");
+
+                ExitCode::FAILURE
+            }
+        },
+        Err(error) => {
+            eprintln!("harness-useful-runner: {error}\n\n{}", usage());
+
             ExitCode::from(2)
         }
+    }
+}
+
+/// Completes on Ctrl-C or, on Unix, SIGTERM, SIGHUP (the terminal closed) or SIGQUIT, so the runner stops its agents
+/// whichever way it is told to go.
+async fn interrupted() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let signals = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+            signal(SignalKind::quit()),
+        );
+
+        match signals {
+            (Ok(mut terminate), Ok(mut hangup), Ok(mut quit)) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                    _ = hangup.recv() => {}
+                    _ = quit.recv() => {}
+                }
+            }
+            _ => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }

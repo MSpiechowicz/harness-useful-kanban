@@ -22,19 +22,44 @@ harness-useful-kanban token
 ## Configure the squad
 
 Each role (`pm`, `designer`, `developer`, `tester`, `reviewer`) works one station: `spec`, `design`, `dev`, `test` and
-`review`. A job queued for a ticket runs on its station's role, with the harness and model that role has. Set them
-in the config file (`<data dir>/config.toml`, or `--config`); a role left out uses `claude` with no model. A change
-needs a restart, and a job already queued keeps what it was queued with.
+`review`. A job queued for a ticket runs on its station's role, with what that role is set to run on: the harness,
+model, effort and runtime. Set them in the config file (`<data dir>/config.toml`, or `--config`); a role left out uses
+`claude` with no model, no effort and the `process` runtime. A change needs a restart, and a job already queued keeps
+what it was queued with.
 
 ```toml
 [squad.developer]
 seats = 1            # v0 runs exactly one seat per role
 harness = "codex"    # claude, codex, gemini, vibe or opencode
 model = "gpt-5"      # optional, 1 to 100 characters
+effort = "high"      # optional: low, medium, high, xhigh or max
+runtime = "process"  # process (default), or docker with an image
+# image = "rust:1"   # required for docker, not allowed with process; no whitespace, at most 200 characters
+
+[project]
+repo = "/home/me/app"  # an existing folder: the git repository the jobs work in
+base_ref = "HEAD"      # optional: the ref a job's branch starts from
 ```
 
-In this version a job only waits in the queue: nothing runs it yet. A ticket has one open job at a time, and moving
-the ticket cancels its open job.
+A runner takes the oldest queued job whose harness and runtime it offers. A `docker` job waits until a runner that
+offers docker connects; no runner does yet. A job fails when a runner takes it and the config has no `[project] repo`.
+
+A ticket has one open job at a time, and moving the ticket cancels its open job.
+
+## Connect a runner
+
+A runner connects to the daemon at `ws://127.0.0.1:4327/runner` and takes jobs. The protocol is JSON text frames:
+`hello`, `welcome` or `refusal`, then `start`, `cancel`, `event`, `done` and `error` (see the `runner` module of
+`harness_useful_kanban_protocol`). It takes the daemon token as a bearer header, never a cookie, and refuses any
+`Origin`. A job shows its runner's events as a log in the ticket's detail. When the connection drops the daemon fails
+the jobs the runner held ("runner disconnected"), and when the daemon starts it fails every job that was running
+("the daemon restarted").
+
+The runner's allowlist of Bash git commands is a convenience, not containment: v0 has no isolation, and an agent runs
+as you, with your files. Every job is started with `--setting-sources user`, so Claude settings in the repository
+(`.claude/settings.json`, `.claude/settings.local.json`) are not loaded for kanban jobs: a job cannot grant itself
+permissions or hooks by committing them. A worktree that holds uncommitted changes or a nested git repository is kept,
+not removed.
 
 ## Connect an MCP client
 

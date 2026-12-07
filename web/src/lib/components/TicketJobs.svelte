@@ -4,6 +4,7 @@
   import { formatTime } from '$lib/format';
   import { isOpen, ROLE_LABELS, roleForStation, STATE_LABELS } from '$lib/jobs';
 
+  import JobLog from './JobLog.svelte';
   import JobStateDot from './JobStateDot.svelte';
 
   let {
@@ -108,6 +109,16 @@
           </p>
 
           <p class="text-xs text-fg-3">
+            {#if job.effort}Effort {job.effort} · {/if}Runtime {job.runtime}{job.image ? ` ${job.image}` : ''}
+            {#if job.branch}
+              · Branch <span class="font-mono">{job.branch}</span>
+            {/if}
+            {#if job.head}
+              · Head <span class="font-mono" title={job.head}>{job.head.slice(0, 7)}</span>
+            {/if}
+          </p>
+
+          <p class="text-xs text-fg-3">
             Queued <time datetime={job.created_at}>{formatTime(job.created_at)}</time>
             {#if job.started_at}
               · Started <time datetime={job.started_at}>{formatTime(job.started_at)}</time>
@@ -119,6 +130,10 @@
 
           {#if job.result}
             <p class="mt-2 text-sm break-words whitespace-pre-wrap text-fg">{job.result}</p>
+          {/if}
+
+          {#if job.state !== 'queued'}
+            <JobLog {job} />
           {/if}
 
           {#if isOpen(job.state)}

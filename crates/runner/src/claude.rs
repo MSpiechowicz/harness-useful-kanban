@@ -1,0 +1,422 @@
+//! The Claude Code adapter: the command line a job runs with, and the prompt it is given on stdin.
+//!
+//! The flags are the ones `claude --help` shows for Claude Code 2.1.337. Anything the agent might do beyond reading
+//! the repository is decided here by the role and the runner's permission policy, never by the daemon.
+
+use harness_useful_kanban_protocol::{JobStart, Role};
+
+/// The values `claude --permission-mode` accepts.
+pub const PERMISSION_MODES: [&str; 6] = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
+
+/// The mode of the roles that write code, unless the runner says otherwise.
+const EDIT_MODE: &str = "acceptEdits";
+
+/// The mode of the roles that only read: reads and read-only commands run, every edit asks, and asking is denied.
+const READ_ONLY_MODE: &str = "manual";
+
+/// The only mode that switches the permission checks off.
+const BYPASS_MODE: &str = "bypassPermissions";
+
+/// What a writing role may run besides editing files: the local git commands that change the worktree. No push, no
+/// config. Not `log`, `diff` and `show`: `git log --output=<path>` writes any file the agent can reach, and the agent
+/// reads history and diffs with its Read and Grep tools. None of these has an option that writes outside the worktree
+/// (`status` has none, `commit` only reads files with `-F` and `--template`, `add`, `rm`, `mv` and `restore` change the
+/// worktree and index). This is a convenience, not containment.
+const GIT_ALLOWLIST: [&str; 6] = [
+    "Bash(git status:*)",
+    "Bash(git add:*)",
+    "Bash(git commit:*)",
+    "Bash(git restore:*)",
+    "Bash(git rm:*)",
+    "Bash(git mv:*)",
+];
+
+/// The tools a read-only role may not use at all, on top of the mode that already denies what would ask.
+const EDIT_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
+
+/// The settings of the user's account are the only ones a job loads. A `.claude/settings.json` or
+/// `.claude/settings.local.json` in the repository, which an earlier job may have committed on the branch, could grant
+/// permissions or hooks to the next.
+const SETTING_SOURCES: &str = "user";
+
+/// The MCP configuration of every job: no servers, so the user's own (which may hold the board's token) stay unloaded.
+const NO_MCP_SERVERS: &str = r#"{"mcpServers":{}}"#;
+
+/// Why the runner's permission flags are refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PermissionError {
+    #[error(
+        "unknown permission mode `{0}`; claude accepts acceptEdits, auto, bypassPermissions, manual, dontAsk, plan"
+    )]
+    UnknownMode(String),
+
+    #[error(
+        "the permission mode bypassPermissions switches every check off; start the runner with --allow-bypass to allow it"
+    )]
+    BypassNotAllowed,
+}
+
+/// What the runner lets the agent do, as the operator chose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Permissions {
+    edit_mode: String,
+    extra_tools: Vec<String>,
+}
+
+impl Default for Permissions {
+    fn default() -> Self {
+        Self {
+            edit_mode: EDIT_MODE.to_owned(),
+            extra_tools: Vec::new(),
+        }
+    }
+}
+
+impl Permissions {
+    /// `mode` and `tools` apply to the roles that write; the others always read only. `bypassPermissions` is
+    /// refused unless `allow_bypass` is set.
+    pub fn new(mode: Option<String>, tools: Vec<String>, allow_bypass: bool) -> Result<Self, PermissionError> {
+        let edit_mode = match mode {
+            None => EDIT_MODE.to_owned(),
+            Some(mode) if !PERMISSION_MODES.contains(&mode.as_str()) => return Err(PermissionError::UnknownMode(mode)),
+            Some(mode) if mode == BYPASS_MODE && !allow_bypass => return Err(PermissionError::BypassNotAllowed),
+            Some(mode) => mode,
+        };
+
+        Ok(Self {
+            edit_mode,
+            extra_tools: tools,
+        })
+    }
+}
+
+/// True for the roles that change the repository.
+pub const fn writes(role: Role) -> bool {
+    matches!(role, Role::Developer | Role::Tester)
+}
+
+/// The arguments of `claude` for `start`. The prompt is not among them: it goes on stdin.
+pub fn args(start: &JobStart, permissions: &Permissions) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose"]
+        .map(str::to_owned)
+        .into();
+
+    if let Some(model) = &start.model {
+        if model.is_empty() || model.starts_with('-') {
+            return Err(format!("refusing the model name `{model}`"));
+        }
+
+        args.extend(["--model".to_owned(), model.clone()]);
+    }
+
+    if let Some(effort) = start.effort {
+        args.extend(["--effort".to_owned(), effort.to_string()]);
+    }
+
+    let mode = if writes(start.role) {
+        permissions.edit_mode.as_str()
+    } else {
+        READ_ONLY_MODE
+    };
+
+    // Nobody answers a permission question in a job: what would ask is denied.
+    args.extend([
+        "--permission-mode".to_owned(),
+        mode.to_owned(),
+        "--permission-prompts".to_owned(),
+        "none".to_owned(),
+    ]);
+
+    if writes(start.role) {
+        args.push("--allowedTools".to_owned());
+        args.extend(GIT_ALLOWLIST.map(str::to_owned));
+        args.extend(permissions.extra_tools.iter().cloned());
+    } else {
+        // Bash stays, for the read-only git commands; the editing tools do not.
+        args.push("--disallowedTools".to_owned());
+        args.extend(EDIT_TOOLS.map(str::to_owned));
+    }
+
+    args.extend(["--setting-sources".to_owned(), SETTING_SOURCES.to_owned()]);
+
+    args.extend([
+        "--strict-mcp-config".to_owned(),
+        "--mcp-config".to_owned(),
+        NO_MCP_SERVERS.to_owned(),
+    ]);
+
+    Ok(args)
+}
+
+/// What the agent is asked to do, written for stdin.
+pub fn prompt(start: &JobStart) -> String {
+    let id = start.ticket.id;
+    let key = &start.key;
+    let role = start.role;
+    let branch = &start.branch;
+    let title = &start.ticket.title;
+
+    let description = match start.ticket.description.as_str() {
+        "" => "(the ticket has no description)",
+        text => text,
+    };
+
+    let mut prompt = format!(
+        "You are the {role} on a kanban board.\n\n\
+         Ticket #{id}: {title}\n\
+         Job: {key}\n\
+         Branch: {branch} (this directory is a git worktree of it)\n\n\
+         {instruction}\n\n\
+         Ticket description:\n{description}\n\n\
+         Rules:\n\
+         - Stay in this directory; do not read or change anything outside it.\n\
+         - Never push, and never change git remotes or git configuration.\n",
+        instruction = instruction(role),
+    );
+
+    if writes(role) {
+        prompt.push_str(&format!(
+            "- Put these trailers on every commit message, after a blank line:\n\
+             Kanban-Ticket: #{id}\n\
+             Kanban-Job: {key}\n"
+        ));
+    } else {
+        prompt.push_str("- Do not edit files and do not make commits.\n");
+    }
+
+    prompt.push_str("- End with a short summary of what you found or did.\n");
+
+    prompt
+}
+
+fn instruction(role: Role) -> &'static str {
+    match role {
+        Role::Developer => "Implement the ticket on this branch, then commit your work.",
+        Role::Tester => {
+            "Write or extend the tests for the ticket on this branch, then commit them. \
+             Change production code only where a test cannot work without it."
+        }
+        Role::Pm => {
+            "Read only. Study the ticket and the repository, then say what is unclear, missing or risky, and \
+             what a good result looks like. Put your findings in the summary."
+        }
+        Role::Designer => {
+            "Read only. Study the ticket and the repository, then propose how it should look and behave. \
+             Put your proposal in the summary."
+        }
+        Role::Reviewer => {
+            "Read only. Review the changes on this branch against the ticket, most serious findings first. \
+             Put your findings in the summary."
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use harness_useful_kanban_protocol::{Effort, Harness, Limits, Runtime, TicketBrief};
+
+    use super::*;
+
+    fn start(role: Role) -> JobStart {
+        JobStart {
+            job_id: 1,
+            key: "#12/dev/r1".to_owned(),
+            ticket: TicketBrief {
+                id: 12,
+                title: "Add a login page".to_owned(),
+                description: "With a form.\nAnd a button.".to_owned(),
+            },
+            role,
+            harness: Harness::Claude,
+            model: Some("opus".to_owned()),
+            effort: Some(Effort::High),
+            runtime: Runtime::Process,
+            repo: "/work/app".to_owned(),
+            base_ref: "main".to_owned(),
+            branch: "kanban/12".to_owned(),
+            env_refs: Vec::new(),
+            limits: Limits { timeout_secs: 1800 },
+        }
+    }
+
+    fn args_of(role: Role) -> Vec<String> {
+        args(&start(role), &Permissions::default()).unwrap()
+    }
+
+    fn after<'a>(args: &'a [String], flag: &str) -> &'a str {
+        let at = args.iter().position(|arg| arg == flag).unwrap();
+
+        &args[at + 1]
+    }
+
+    #[test]
+    fn a_developer_edits_and_may_run_the_local_git_commands() {
+        let args = args_of(Role::Developer);
+
+        assert_eq!(after(&args, "--permission-mode"), "acceptEdits");
+        assert_eq!(after(&args, "--allowedTools"), "Bash(git status:*)");
+        assert!(args.contains(&"Bash(git commit:*)".to_owned()));
+        assert!(!args.iter().any(|arg| arg.contains("git push")));
+    }
+
+    /// `git log --output=<path>` (and the same for `diff` and `show`) writes any file the agent can reach.
+    #[test]
+    fn a_writing_role_may_not_run_the_git_commands_that_can_write_any_file() {
+        for role in [Role::Developer, Role::Tester] {
+            let args = args_of(role);
+            let at = args.iter().position(|arg| arg == "--allowedTools").unwrap();
+            let allowed: Vec<&str> = args[at + 1..]
+                .iter()
+                .take_while(|arg| !arg.starts_with("--"))
+                .map(String::as_str)
+                .collect();
+
+            assert_eq!(
+                allowed,
+                [
+                    "Bash(git status:*)",
+                    "Bash(git add:*)",
+                    "Bash(git commit:*)",
+                    "Bash(git restore:*)",
+                    "Bash(git rm:*)",
+                    "Bash(git mv:*)",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn every_job_loads_only_the_users_settings_never_the_repositorys() {
+        for role in [Role::Developer, Role::Tester, Role::Pm, Role::Designer, Role::Reviewer] {
+            assert_eq!(after(&args_of(role), "--setting-sources"), "user");
+        }
+    }
+
+    #[test]
+    fn the_stream_format_the_model_and_the_effort_are_passed() {
+        let args = args_of(Role::Developer);
+
+        assert_eq!(&args[..4], ["-p", "--output-format", "stream-json", "--verbose"]);
+        assert_eq!(after(&args, "--model"), "opus");
+        assert_eq!(after(&args, "--effort"), "high");
+    }
+
+    #[test]
+    fn without_a_model_or_an_effort_neither_flag_is_passed() {
+        let mut job = start(Role::Developer);
+        job.model = None;
+        job.effort = None;
+
+        let args = args(&job, &Permissions::default()).unwrap();
+
+        assert!(!args.contains(&"--model".to_owned()));
+        assert!(!args.contains(&"--effort".to_owned()));
+    }
+
+    #[test]
+    fn a_read_only_role_gets_a_non_editing_mode_and_no_allowlist() {
+        for role in [Role::Pm, Role::Designer, Role::Reviewer] {
+            let permissions = Permissions::new(
+                Some("acceptEdits".to_owned()),
+                vec!["Bash(cargo test:*)".to_owned()],
+                false,
+            )
+            .unwrap();
+            let args = args(&start(role), &permissions).unwrap();
+
+            assert_eq!(after(&args, "--permission-mode"), "manual");
+            assert!(!args.contains(&"--allowedTools".to_owned()));
+            assert!(!args.iter().any(|arg| arg.starts_with("Bash(")));
+        }
+    }
+
+    #[test]
+    fn a_read_only_role_may_not_use_the_editing_tools_and_a_writing_role_is_not_restricted() {
+        for role in [Role::Pm, Role::Designer, Role::Reviewer] {
+            let args = args_of(role);
+            let at = args.iter().position(|arg| arg == "--disallowedTools").unwrap();
+
+            assert_eq!(args[at + 1..at + 4], ["Edit", "Write", "NotebookEdit"]);
+            // The list ends at the next flag, and Bash is not on it.
+            assert!(args[at + 4].starts_with("--"));
+            assert!(!args.contains(&"Bash".to_owned()));
+        }
+
+        for role in [Role::Developer, Role::Tester] {
+            assert!(!args_of(role).contains(&"--disallowedTools".to_owned()));
+        }
+    }
+
+    #[test]
+    fn no_job_loads_mcp_servers() {
+        let args = args_of(Role::Reviewer);
+
+        assert!(args.contains(&"--strict-mcp-config".to_owned()));
+        assert_eq!(after(&args, "--mcp-config"), r#"{"mcpServers":{}}"#);
+    }
+
+    #[test]
+    fn the_operators_mode_and_tools_apply_to_the_writing_roles() {
+        let permissions =
+            Permissions::new(Some("dontAsk".to_owned()), vec!["Bash(cargo test:*)".to_owned()], false).unwrap();
+        let args = args(&start(Role::Tester), &permissions).unwrap();
+
+        assert_eq!(after(&args, "--permission-mode"), "dontAsk");
+        assert!(args.contains(&"Bash(cargo test:*)".to_owned()));
+    }
+
+    #[test]
+    fn bypass_permissions_is_refused_unless_allowed() {
+        assert_eq!(
+            Permissions::new(Some("bypassPermissions".to_owned()), Vec::new(), false),
+            Err(PermissionError::BypassNotAllowed)
+        );
+
+        let allowed = Permissions::new(Some("bypassPermissions".to_owned()), Vec::new(), true).unwrap();
+
+        assert_eq!(
+            after(&args(&start(Role::Developer), &allowed).unwrap(), "--permission-mode"),
+            "bypassPermissions"
+        );
+        // Even then a reviewer only reads.
+        assert_eq!(
+            after(&args(&start(Role::Reviewer), &allowed).unwrap(), "--permission-mode"),
+            "manual"
+        );
+    }
+
+    #[test]
+    fn an_unknown_mode_is_refused() {
+        assert_eq!(
+            Permissions::new(Some("yolo".to_owned()), Vec::new(), true),
+            Err(PermissionError::UnknownMode("yolo".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_model_that_looks_like_a_flag_is_refused() {
+        let mut job = start(Role::Developer);
+        job.model = Some("--dangerously-skip-permissions".to_owned());
+
+        assert!(args(&job, &Permissions::default()).is_err());
+    }
+
+    #[test]
+    fn the_developer_prompt_names_the_ticket_the_branch_the_trailers_and_keeps_the_description() {
+        let prompt = prompt(&start(Role::Developer));
+
+        assert!(prompt.contains("Ticket #12: Add a login page"));
+        assert!(prompt.contains("Job: #12/dev/r1"));
+        assert!(prompt.contains("kanban/12"));
+        assert!(prompt.contains("With a form.\nAnd a button."));
+        assert!(prompt.contains("\nKanban-Ticket: #12\n"));
+        assert!(prompt.contains("\nKanban-Job: #12/dev/r1\n"));
+    }
+
+    #[test]
+    fn a_read_only_prompt_asks_for_no_commits() {
+        let prompt = prompt(&start(Role::Reviewer));
+
+        assert!(!prompt.contains("Kanban-Ticket:"));
+    }
+}

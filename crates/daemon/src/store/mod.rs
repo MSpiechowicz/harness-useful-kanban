@@ -5,6 +5,7 @@
 //! stream sees rows in id order and never sees one that is not committed.
 
 mod activity;
+mod job_events;
 mod jobs;
 mod preferences;
 mod sessions;
@@ -13,17 +14,18 @@ mod tickets;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use harness_useful_kanban_protocol::{Role, Station};
+use harness_useful_kanban_protocol::{Harness, JobEvent, RuntimeKind, Station};
 use rusqlite::Connection;
 use tokio::sync::broadcast;
 
 pub use activity::Actor;
+pub use job_events::{MAX_EVENT_BYTES, MAX_EVENTS_PER_JOB};
 
 use crate::db::{self, DbError};
 use crate::events::EventHub;
 use crate::model::{
-    ActivityEvent, ActivityPage, Board, Job, JobPage, JobState, Preferences, SquadStatus, Theme, Ticket, TicketSummary,
-    now_millis,
+    ActivityEvent, ActivityPage, Board, Job, JobEventNotice, JobEventPage, JobEventRow, JobPage, JobState, Preferences,
+    SquadStatus, Theme, Ticket, TicketSummary, now_millis,
 };
 use crate::squad::Squad;
 
@@ -51,6 +53,23 @@ fn publish(hub: &EventHub, event: Option<ActivityEvent>) {
     if let Some(event) = event {
         hub.publish(event);
     }
+}
+
+fn fail_running(
+    conn: &mut Connection,
+    hub: &EventHub,
+    ids: Option<&[i64]>,
+    message: &str,
+) -> Result<Vec<Job>, StoreError> {
+    let failed = jobs::fail_running(conn, ids, message, now_millis())?;
+    let mut ended = Vec::with_capacity(failed.len());
+
+    for changed in failed {
+        publish(hub, changed.event);
+        ended.push(changed.job);
+    }
+
+    Ok(ended)
 }
 
 /// What a replay found after a cursor.
@@ -81,8 +100,8 @@ pub struct JobQuery {
 /// How a running job ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobOutcome {
-    /// It finished; `summary` becomes the job's `result`.
-    Done { summary: String },
+    /// It finished; `summary` becomes the job's `result` and `head` the commit its branch points at.
+    Done { summary: String, head: String },
     /// It failed; `message` becomes the job's `result`.
     Failed { message: String },
 }
@@ -113,6 +132,11 @@ impl Store {
     /// Receives every activity row committed from now on.
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<ActivityEvent>> {
         self.hub.subscribe()
+    }
+
+    /// Receives every job event stored from now on.
+    pub fn subscribe_job_events(&self) -> broadcast::Receiver<Arc<JobEventNotice>> {
+        self.hub.subscribe_job_events()
     }
 
     /// Creates a ticket in the backlog, logged as `actor`'s doing.
@@ -200,13 +224,16 @@ impl Store {
         self.run(move |conn, _| jobs::squad_status(conn, &squad)).await
     }
 
-    /// Starts the oldest queued job of `role` on its free seat, logged as the runner's doing. None when every seat of
-    /// the role is busy or nothing waits.
-    pub async fn claim_job(&self, role: Role) -> Result<Option<Job>, StoreError> {
+    /// Starts the oldest queued job a runner can run, logged as the runner's doing. `harnesses` and `runtimes` are what
+    /// the runner offers; a job is taken when it needs only those and its role has a free seat. It runs on that seat
+    /// and on the branch `kanban/<ticket>`. None when no such job waits.
+    pub async fn claim_next(&self, harnesses: &[Harness], runtimes: &[RuntimeKind]) -> Result<Option<Job>, StoreError> {
         let squad = Arc::clone(&self.squad);
+        let harnesses = harnesses.to_vec();
+        let runtimes = runtimes.to_vec();
 
         self.run(move |conn, hub| {
-            let Some(started) = jobs::claim(conn, &squad, role, now_millis())? else {
+            let Some(started) = jobs::claim_next(conn, &squad, &harnesses, &runtimes, now_millis())? else {
                 return Ok(None);
             };
 
@@ -228,6 +255,40 @@ impl Store {
             Ok(finished.job)
         })
         .await
+    }
+
+    /// Fails the running jobs among `ids` with `message`, logged as the daemon's doing; a job that is not running any
+    /// more is left alone. Returns the jobs it failed.
+    pub async fn fail_jobs(&self, ids: Vec<i64>, message: String) -> Result<Vec<Job>, StoreError> {
+        self.run(move |conn, hub| fail_running(conn, hub, Some(&ids), &message))
+            .await
+    }
+
+    /// Fails every running job with `message`, logged as the daemon's doing: the daemon starts with no runner
+    /// connected, so a job that was running cannot be.
+    pub async fn fail_running_jobs(&self, message: String) -> Result<Vec<Job>, StoreError> {
+        self.run(move |conn, hub| fail_running(conn, hub, None, &message)).await
+    }
+
+    /// Stores an event of a running job and publishes it to the job event stream. None when the job is not running
+    /// or its log is full; a missing job is [`StoreError::NotFound`].
+    pub async fn append_job_event(&self, job: i64, event: JobEvent) -> Result<Option<JobEventRow>, StoreError> {
+        self.run(move |conn, hub| {
+            let Some(notice) = job_events::append(conn, job, event, now_millis())? else {
+                return Ok(None);
+            };
+
+            let row = notice.row.clone();
+            hub.publish_job_event(notice);
+
+            Ok(Some(row))
+        })
+        .await
+    }
+
+    /// A page of a job's events, oldest first, after `after`.
+    pub async fn job_events(&self, job: i64, after: Option<i64>, limit: usize) -> Result<JobEventPage, StoreError> {
+        self.run(move |conn, _| job_events::page(conn, job, after, limit)).await
     }
 
     /// A page of the activity log, newest first.

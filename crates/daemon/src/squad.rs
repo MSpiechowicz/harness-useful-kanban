@@ -1,45 +1,28 @@
-//! The squad: which harness and model each role uses and how many seats it has.
+//! The squad: what each role runs on (harness, model, effort and runtime) and how many seats it has.
 //!
 //! In v0 the squad is the `[squad.<role>]` tables of the config file, read when the daemon starts. A role the file does
-//! not mention gets one seat and the `claude` harness with no model.
+//! not mention gets one seat and the `claude` harness with no model, no effort and the `process` runtime.
 
-use harness_useful_kanban_protocol::Role;
-use serde::{Deserialize, Serialize};
+pub use harness_useful_kanban_protocol::Harness;
+use harness_useful_kanban_protocol::{Effort, Role, Runtime, RuntimeKind};
+use serde::Deserialize;
 
 /// The longest model name, in characters.
 pub const MAX_MODEL_CHARS: usize = 100;
 
+/// The longest container image name, in characters.
+pub const MAX_IMAGE_CHARS: usize = 200;
+
 /// The seats a role has in v0.
 pub const SEATS: u32 = 1;
-
-/// A coding CLI a job runs in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Harness {
-    Claude,
-    Codex,
-    Gemini,
-    Vibe,
-    Opencode,
-}
-
-impl Harness {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Gemini => "gemini",
-            Self::Vibe => "vibe",
-            Self::Opencode => "opencode",
-        }
-    }
-}
 
 /// What one role runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleConfig {
     pub harness: Harness,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
+    pub runtime: Runtime,
     pub seats: u32,
 }
 
@@ -48,6 +31,8 @@ impl Default for RoleConfig {
         Self {
             harness: Harness::Claude,
             model: None,
+            effort: None,
+            runtime: Runtime::Process,
             seats: SEATS,
         }
     }
@@ -63,6 +48,23 @@ pub enum SquadError {
         "`squad.{role}.model` must be 1 to {MAX_MODEL_CHARS} characters of letters, digits and `. _ : / @ -`, not starting with `-`"
     )]
     Model { role: Role },
+
+    #[error("`squad.{role}.effort` is `{value}`, but it must be one of low, medium, high, xhigh, max")]
+    Effort { role: Role, value: String },
+
+    #[error("`squad.{role}.runtime` is `{value}`, but it must be `process` or `docker`")]
+    Runtime { role: Role, value: String },
+
+    #[error("`squad.{role}.image` is required when `squad.{role}.runtime` is `docker`")]
+    ImageMissing { role: Role },
+
+    #[error(
+        "`squad.{role}.image` is set, but `squad.{role}.runtime` is `process`; an image needs `runtime = \"docker\"`"
+    )]
+    ImageUnused { role: Role },
+
+    #[error("`squad.{role}.image` must be 1 to {MAX_IMAGE_CHARS} characters without whitespace, not starting with `-`")]
+    Image { role: Role },
 }
 
 /// The config of every role.
@@ -110,6 +112,9 @@ struct RoleFile {
     seats: Option<i64>,
     harness: Option<Harness>,
     model: Option<String>,
+    effort: Option<String>,
+    runtime: Option<String>,
+    image: Option<String>,
 }
 
 impl SquadFile {
@@ -142,11 +147,43 @@ fn resolve_role(role: Role, file: Option<RoleFile>) -> Result<RoleConfig, SquadE
         return Err(SquadError::Model { role });
     }
 
+    let effort = file
+        .effort
+        .map(|value| value.parse::<Effort>().map_err(|_| SquadError::Effort { role, value }))
+        .transpose()?;
+
     Ok(RoleConfig {
         harness: file.harness.unwrap_or(Harness::Claude),
         model: file.model,
+        effort,
+        runtime: resolve_runtime(role, file.runtime, file.image)?,
         seats: SEATS,
     })
+}
+
+/// The runtime a role names; `docker` needs an `image` and `process` takes none.
+fn resolve_runtime(role: Role, runtime: Option<String>, image: Option<String>) -> Result<Runtime, SquadError> {
+    let kind = match runtime {
+        None => RuntimeKind::Process,
+        Some(value) => value
+            .parse::<RuntimeKind>()
+            .map_err(|_| SquadError::Runtime { role, value })?,
+    };
+
+    match (kind, image) {
+        (RuntimeKind::Process, None) => Ok(Runtime::Process),
+        (RuntimeKind::Process, Some(_)) => Err(SquadError::ImageUnused { role }),
+        (RuntimeKind::Docker, None) => Err(SquadError::ImageMissing { role }),
+        (RuntimeKind::Docker, Some(image)) if is_image_name(&image) => Ok(Runtime::Docker { image }),
+        (RuntimeKind::Docker, Some(_)) => Err(SquadError::Image { role }),
+    }
+}
+
+/// True for an image name a runner can pass to a container tool as one argument.
+fn is_image_name(image: &str) -> bool {
+    (1..=MAX_IMAGE_CHARS).contains(&image.chars().count())
+        && !image.starts_with('-')
+        && !image.chars().any(char::is_whitespace)
 }
 
 /// True for a model name a runner can pass to a CLI as one argument: no blanks, no shell or option syntax.

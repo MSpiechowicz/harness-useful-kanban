@@ -543,7 +543,8 @@ Runs after CI succeeds on a push to `main`, or by hand on `main`. One release at
 | v4 | More secret providers, team database backends, multi-user sign-in. |
 
 The first coding pass of v0 is planned in [plan-v0-walking-skeleton.md](plan-v0-walking-skeleton.md), the second in
-[plan-v0-mcp-server.md](plan-v0-mcp-server.md), the third in [plan-v0-squad-jobs.md](plan-v0-squad-jobs.md). Work a pass left out of scope is tracked in [backlog.md](backlog.md).
+[plan-v0-mcp-server.md](plan-v0-mcp-server.md), the third in [plan-v0-squad-jobs.md](plan-v0-squad-jobs.md), the fourth in
+[plan-v0-local-runner.md](plan-v0-local-runner.md). Work a pass left out of scope is tracked in [backlog.md](backlog.md).
 
 ## 16. Open items
 

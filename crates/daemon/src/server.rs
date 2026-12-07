@@ -8,7 +8,7 @@ use crate::config::{Config, ConfigError};
 use crate::db::DbError;
 use crate::events::{EventHub, Shutdown};
 use crate::state::AppState;
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 use crate::token::{self, TokenError};
 
 /// The database file's name inside the data dir.
@@ -38,6 +38,9 @@ pub enum ServeError {
     #[error(transparent)]
     Database(#[from] DbError),
 
+    #[error(transparent)]
+    Store(#[from] StoreError),
+
     #[error("cannot listen on {addr}: {source}")]
     Bind {
         addr: std::net::SocketAddr,
@@ -60,6 +63,15 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         config.squad.clone(),
     )?;
 
+    // No runner is connected yet, so a job that was running when the daemon last stopped has nobody to finish it.
+    let abandoned = store.fail_running_jobs("the daemon restarted".to_owned()).await?;
+    if !abandoned.is_empty() {
+        tracing::warn!(
+            "failed {} job(s) that were running when the daemon stopped",
+            abandoned.len()
+        );
+    }
+
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|source| ServeError::Bind {
@@ -69,7 +81,7 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     tracing::info!("listening on http://{}", listener.local_addr()?);
 
     let shutdown = Shutdown::new();
-    let state = AppState::new(store, token, config.listen, shutdown.clone());
+    let state = AppState::new(store, token, config.listen, shutdown.clone()).with_project(config.project.clone());
 
     axum::serve(listener, crate::app(state))
         .with_graceful_shutdown(async move {

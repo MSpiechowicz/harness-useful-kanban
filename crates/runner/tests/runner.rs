@@ -1,0 +1,468 @@
+//! The runner against a stand-in for the daemon: what it sends, how it takes refusals, and how it answers a job it
+//! cannot run. The real daemon is exercised by the `e2e` crate.
+
+use std::ffi::OsString;
+use std::net::SocketAddr;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use harness_useful_runner::{DaemonUrl, Permissions, RunError, Settings, TokenSource};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http;
+use tokio_tungstenite::{WebSocketStream, accept_hdr_async};
+
+const TOKEN: &str = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// What the stand-in saw in the upgrade request.
+#[derive(Debug, Default, Clone)]
+struct Seen {
+    authorization: Option<String>,
+    origin: Option<String>,
+    path: String,
+}
+
+struct Mock {
+    listener: TcpListener,
+    addr: SocketAddr,
+}
+
+impl Mock {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        Self { listener, addr }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Accepts one connection and upgrades it, or answers the upgrade with `status`.
+    async fn accept(&self, status: Option<u16>) -> (Option<WebSocketStream<TcpStream>>, Seen) {
+        let (stream, _) = timeout(WAIT, self.listener.accept()).await.unwrap().unwrap();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let record = Arc::clone(&seen);
+
+        let callback = move |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+            let header = |name: &str| {
+                request
+                    .headers()
+                    .get(name)
+                    .map(|value| value.to_str().unwrap().to_owned())
+            };
+
+            *record.lock().unwrap() = Seen {
+                authorization: header("authorization"),
+                origin: header("origin"),
+                path: request.uri().path().to_owned(),
+            };
+
+            match status {
+                Some(status) => Err(http::Response::builder().status(status).body(None).unwrap()),
+                None => Ok(response),
+            }
+        };
+
+        let socket = accept_hdr_async(stream, callback).await.ok();
+        let seen = seen.lock().unwrap().clone();
+
+        (socket, seen)
+    }
+}
+
+fn settings(mock: &Mock, claude: &str, work_dir: &TempDir) -> Settings {
+    Settings {
+        daemon: DaemonUrl::parse(&mock.url()).unwrap(),
+        token: TokenSource::Value(TOKEN.to_owned()),
+        claude: claude.into(),
+        work_dir: work_dir.path().to_owned(),
+        permissions: Permissions::default(),
+        env: Vec::new(),
+    }
+}
+
+/// A program that exits successfully for `--version`, so the runner offers claude.
+fn some_program() -> &'static str {
+    env!("CARGO_BIN_EXE_harness-useful-runner")
+}
+
+async fn read_json(socket: &mut WebSocketStream<TcpStream>) -> Value {
+    loop {
+        let message = timeout(WAIT, socket.next()).await.unwrap().unwrap().unwrap();
+
+        if let Message::Text(text) = message {
+            return serde_json::from_str(text.as_str()).unwrap();
+        }
+    }
+}
+
+async fn write_json(socket: &mut WebSocketStream<TcpStream>, value: &Value) {
+    socket.send(Message::text(value.to_string())).await.unwrap();
+}
+
+fn welcome() -> Value {
+    json!({ "type": "welcome", "protocol": { "major": 1, "minor": 0 }, "daemon_version": "0.0.0-test" })
+}
+
+fn start(job_id: i64, harness: &str, runtime: Value) -> Value {
+    json!({
+        "type": "start", "job_id": job_id, "key": "#1/dev/r1",
+        "ticket": { "id": 1, "title": "t", "description": "" },
+        "role": "developer", "harness": harness, "runtime": runtime,
+        "repo": "/nowhere", "base_ref": "main", "branch": "kanban/1", "env_refs": [],
+        "limits": { "timeout_secs": 60 }
+    })
+}
+
+/// Runs the runner in the background; send on the returned channel to stop it.
+fn spawn_runner(settings: Settings) -> (tokio::task::JoinHandle<Result<(), RunError>>, oneshot::Sender<()>) {
+    let (stop, stopped) = oneshot::channel::<()>();
+    let handle = tokio::spawn(harness_useful_runner::run(settings, async move {
+        let _ = stopped.await;
+    }));
+
+    (handle, stop)
+}
+
+#[tokio::test]
+async fn it_connects_with_the_bearer_token_and_no_origin_and_says_hello() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let (runner, stop) = spawn_runner(settings(&mock, some_program(), &work));
+
+    let (socket, seen) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+
+    assert_eq!(seen.path, "/runner");
+    assert_eq!(seen.authorization.as_deref(), Some(format!("Bearer {TOKEN}").as_str()));
+    assert_eq!(seen.origin, None);
+
+    let hello = read_json(&mut socket).await;
+
+    assert_eq!(hello["type"], "hello");
+    assert_eq!(hello["protocol"], json!({ "major": 1, "minor": 0 }));
+    assert_eq!(hello["capabilities"]["slots"], 1);
+    assert_eq!(hello["capabilities"]["runtimes"], json!(["process"]));
+    assert_eq!(hello["capabilities"]["clis"][0]["name"], "claude");
+
+    stop.send(()).unwrap();
+
+    assert!(timeout(WAIT, runner).await.unwrap().unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn a_claude_that_cannot_run_is_not_offered() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let (runner, stop) = spawn_runner(settings(&mock, "/no/such/claude", &work));
+
+    let (socket, _) = mock.accept(None).await;
+    let hello = read_json(&mut socket.unwrap()).await;
+
+    assert_eq!(hello["capabilities"]["clis"], json!([]));
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_start_for_a_harness_or_runtime_it_does_not_offer_is_answered_with_an_error() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let (runner, stop) = spawn_runner(settings(&mock, some_program(), &work));
+
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+
+    read_json(&mut socket).await;
+    write_json(&mut socket, &welcome()).await;
+
+    write_json(&mut socket, &start(7, "codex", json!({ "kind": "process" }))).await;
+
+    assert_eq!(
+        read_json(&mut socket).await,
+        json!({ "type": "error", "job_id": 7, "message": "this runner does not offer codex" })
+    );
+
+    write_json(
+        &mut socket,
+        &start(8, "claude", json!({ "kind": "docker", "image": "rust:1" })),
+    )
+    .await;
+
+    assert_eq!(
+        read_json(&mut socket).await,
+        json!({ "type": "error", "job_id": 8, "message": "this runner does not offer docker" })
+    );
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_job_in_a_folder_that_is_not_a_repository_fails_with_a_message() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let (runner, stop) = spawn_runner(settings(&mock, some_program(), &work));
+
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+
+    read_json(&mut socket).await;
+    write_json(&mut socket, &welcome()).await;
+    write_json(&mut socket, &start(9, "claude", json!({ "kind": "process" }))).await;
+
+    let reply = read_json(&mut socket).await;
+
+    assert_eq!(reply["type"], "error");
+    assert_eq!(reply["job_id"], 9);
+    assert!(reply["message"].as_str().unwrap().contains("/nowhere"));
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_dropped_connection_is_retried() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let (runner, stop) = spawn_runner(settings(&mock, some_program(), &work));
+
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+
+    read_json(&mut socket).await;
+    write_json(&mut socket, &welcome()).await;
+    drop(socket);
+
+    // The wait after a connection that worked is one second.
+    let (again, _) = mock.accept(None).await;
+
+    assert!(again.is_some());
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_refusal_ends_the_runner_with_the_daemons_message() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let (runner, _stop) = spawn_runner(settings(&mock, some_program(), &work));
+
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+
+    read_json(&mut socket).await;
+    write_json(
+        &mut socket,
+        &json!({
+            "type": "refusal",
+            "runner_protocol": { "major": 1, "minor": 0 },
+            "daemon_accepts": { "major": 2, "minor": 0 },
+            "daemon_version": "9.9.9",
+            "message": "The runner speaks protocol 1.0, the daemon 9.9.9 speaks 2.0. Update the runner."
+        }),
+    )
+    .await;
+
+    let error = timeout(WAIT, runner).await.unwrap().unwrap().unwrap_err();
+
+    assert!(matches!(error, RunError::Refused(_)));
+    assert!(error.to_string().contains("Update the runner"));
+}
+
+#[tokio::test]
+async fn a_rejected_token_ends_the_runner() {
+    for status in [401, 403] {
+        let mock = Mock::start().await;
+        let work = TempDir::new().unwrap();
+        let (runner, _stop) = spawn_runner(settings(&mock, some_program(), &work));
+
+        mock.accept(Some(status)).await;
+
+        let error = timeout(WAIT, runner).await.unwrap().unwrap().unwrap_err();
+
+        assert!(error.to_string().contains(&status.to_string()), "{error}");
+    }
+}
+
+async fn run_binary(arguments: &[&str], mock: Option<&Mock>) -> (Option<i32>, String) {
+    let mut command = tokio::process::Command::new(some_program());
+
+    command
+        .args(arguments)
+        .env_remove("HARNESS_KANBAN_TOKEN")
+        .env_remove("HARNESS_KANBAN_URL")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    if let Some(mock) = mock {
+        command.arg("--daemon").arg(mock.url());
+    }
+
+    let output = timeout(WAIT, command.output()).await.unwrap().unwrap();
+
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// Runs `harness-useful-runner run` against the stand-in with a token file, and returns its exit code and stderr.
+async fn run_against(mock: &Mock) -> (Option<i32>, String) {
+    let dir = TempDir::new().unwrap();
+    let token_file = dir.path().join("token");
+    let work_dir = dir.path().join("work");
+    std::fs::write(&token_file, TOKEN).unwrap();
+
+    run_binary(
+        &[
+            "run",
+            "--token-file",
+            token_file.to_str().unwrap(),
+            "--work-dir",
+            work_dir.to_str().unwrap(),
+        ],
+        Some(mock),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_program_exits_1_when_the_daemon_rejects_its_token() {
+    let mock = Mock::start().await;
+
+    let server = async { mock.accept(Some(401)).await };
+    let ((code, stderr), _) = tokio::join!(run_against(&mock), server);
+
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("rejected the token"), "{stderr}");
+}
+
+#[tokio::test]
+async fn the_program_exits_1_on_a_refusal_without_printing_the_token() {
+    let mock = Mock::start().await;
+
+    let server = async {
+        let (socket, _) = mock.accept(None).await;
+        let mut socket = socket.unwrap();
+
+        read_json(&mut socket).await;
+        write_json(
+            &mut socket,
+            &json!({
+                "type": "refusal",
+                "runner_protocol": { "major": 1, "minor": 0 },
+                "daemon_accepts": { "major": 2, "minor": 0 },
+                "daemon_version": "9.9.9",
+                "message": "Update the runner."
+            }),
+        )
+        .await;
+    };
+    let ((code, stderr), ()) = tokio::join!(run_against(&mock), server);
+
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("Update the runner."), "{stderr}");
+    assert!(!stderr.contains(TOKEN));
+}
+
+#[tokio::test]
+async fn the_program_exits_2_for_an_address_off_this_machine() {
+    let (code, stderr) = run_binary(
+        &[
+            "run",
+            "--daemon",
+            "http://example.com:4327",
+            "--token-file",
+            "/t",
+            "--work-dir",
+            "/w",
+        ],
+        None,
+    )
+    .await;
+
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("not on this machine"), "{stderr}");
+}
+
+#[tokio::test]
+async fn the_program_exits_2_for_a_usage_error_and_0_for_version_and_help() {
+    assert_eq!(run_binary(&[], None).await.0, Some(2));
+    assert_eq!(run_binary(&["run", "--nope"], None).await.0, Some(2));
+    assert_eq!(run_binary(&["--version"], None).await.0, Some(0));
+    assert_eq!(run_binary(&["--help"], None).await.0, Some(0));
+}
+
+/// Without a handler these signals end the program at once, leaving the agents of its jobs running.
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_sighup_and_sigquit_stop_the_program_cleanly() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    for signal in [Signal::SIGTERM, Signal::SIGHUP, Signal::SIGQUIT] {
+        let mock = Mock::start().await;
+        let dir = TempDir::new().unwrap();
+        let token_file = dir.path().join("token");
+        std::fs::write(&token_file, TOKEN).unwrap();
+
+        let mut program = tokio::process::Command::new(some_program())
+            .args(["run", "--token-file"])
+            .arg(&token_file)
+            .arg("--work-dir")
+            .arg(dir.path().join("work"))
+            .arg("--daemon")
+            .arg(mock.url())
+            .env_remove("HARNESS_KANBAN_TOKEN")
+            .env_remove("HARNESS_KANBAN_URL")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+
+        // Once it has said hello it is running, with its signal handlers in place.
+        let (socket, _) = mock.accept(None).await;
+        let mut socket = socket.unwrap();
+
+        read_json(&mut socket).await;
+        write_json(&mut socket, &welcome()).await;
+
+        kill(Pid::from_raw(program.id().unwrap().try_into().unwrap()), signal).unwrap();
+
+        let status = timeout(WAIT, program.wait()).await.unwrap().unwrap();
+
+        assert_eq!(status.code(), Some(0), "{signal}: {status}");
+    }
+}
+
+#[test]
+fn a_settings_value_does_not_print_the_token() {
+    let settings = Settings {
+        daemon: DaemonUrl::parse("http://127.0.0.1:1").unwrap(),
+        token: TokenSource::Value(TOKEN.to_owned()),
+        claude: "claude".into(),
+        work_dir: "/w".into(),
+        permissions: Permissions::default(),
+        env: vec![(OsString::from("A"), OsString::from("b"))],
+    };
+
+    assert!(!format!("{settings:?}").contains(TOKEN));
+}

@@ -2,9 +2,10 @@
 
 use axum::http::StatusCode;
 use axum::http::header::LOCATION;
+use harness_useful_kanban::model::Job;
 use harness_useful_kanban::squad::{Harness, RoleConfig, Squad};
-use harness_useful_kanban::store::{Actor, JobOutcome};
-use harness_useful_kanban_protocol::Role;
+use harness_useful_kanban::store::{Actor, JobOutcome, Store};
+use harness_useful_kanban_protocol::{Effort, Runtime, RuntimeKind};
 use serde_json::{Value, json};
 use tokio::time::{Duration, sleep, timeout};
 
@@ -17,9 +18,15 @@ fn daemon_with_codex_developer() -> Daemon {
             harness: Harness::Codex,
             model: Some("gpt-5".to_owned()),
             seats: 1,
+            ..RoleConfig::default()
         },
         ..Squad::default()
     })
+}
+
+/// What a runner that offers every harness and plain processes takes.
+async fn claim(store: &Store) -> Option<Job> {
+    store.claim_next(&Harness::ALL, &[RuntimeKind::Process]).await.unwrap()
 }
 
 async fn get(daemon: &Daemon, uri: &str) -> (StatusCode, Value) {
@@ -297,12 +304,13 @@ async fn a_finished_job_cannot_be_cancelled() {
     let store = &daemon.state.store;
     let ticket = ticket_at(&daemon, "dev").await;
     dispatch(&daemon, ticket).await;
-    store.claim_job(Role::Developer).await.unwrap().unwrap();
+    claim(store).await.unwrap();
     store
         .finish_job(
             1,
             JobOutcome::Done {
                 summary: "Shipped".to_owned(),
+                head: "abc123".to_owned(),
             },
         )
         .await
@@ -317,7 +325,7 @@ async fn a_finished_job_cannot_be_cancelled() {
 
     // A failed job is just as final.
     dispatch(&daemon, ticket).await;
-    store.claim_job(Role::Developer).await.unwrap().unwrap();
+    claim(store).await.unwrap();
     store
         .finish_job(
             2,
@@ -339,7 +347,7 @@ async fn cancelling_a_running_job_frees_its_seat() {
     let daemon = Daemon::new();
     let ticket = ticket_at(&daemon, "dev").await;
     dispatch(&daemon, ticket).await;
-    daemon.state.store.claim_job(Role::Developer).await.unwrap().unwrap();
+    claim(&daemon.state.store).await.unwrap();
 
     let (_, squad) = get(&daemon, "/api/squad").await;
     assert_eq!(squad["roles"][2]["seats"][0]["job"]["id"], 1);
@@ -402,7 +410,7 @@ async fn a_finished_job_does_not_block_a_move_and_logs_no_cancel() {
     let daemon = Daemon::new();
     let ticket = ticket_at(&daemon, "dev").await;
     dispatch(&daemon, ticket).await;
-    daemon.state.store.claim_job(Role::Developer).await.unwrap().unwrap();
+    claim(&daemon.state.store).await.unwrap();
     daemon
         .state
         .store
@@ -410,6 +418,7 @@ async fn a_finished_job_does_not_block_a_move_and_logs_no_cancel() {
             1,
             JobOutcome::Done {
                 summary: "Done".to_owned(),
+                head: "abc123".to_owned(),
             },
         )
         .await
@@ -450,7 +459,7 @@ async fn the_cards_carry_the_badge_of_the_newest_job_at_their_station() {
     assert_eq!(get(&daemon, "/api/tickets/1").await.1["job"], badge);
 
     // A running job shows its seat; the newest job wins, whatever its state.
-    daemon.state.store.claim_job(Role::Developer).await.unwrap().unwrap();
+    claim(&daemon.state.store).await.unwrap();
     assert_eq!(
         get(&daemon, "/api/tickets/1").await.1["job"],
         json!({ "id": 1, "key": "#1/dev/r1", "role": "developer", "seat": "developer-1", "state": "running" })
@@ -497,7 +506,7 @@ async fn the_squad_lists_the_five_roles_with_their_seats_and_queues() {
     dispatch(&daemon, first).await;
     dispatch(&daemon, second).await;
     dispatch(&daemon, designer).await;
-    daemon.state.store.claim_job(Role::Developer).await.unwrap().unwrap();
+    claim(&daemon.state.store).await.unwrap();
 
     let (status, squad) = get(&daemon, "/api/squad").await;
     assert_eq!(status, StatusCode::OK);
@@ -539,11 +548,15 @@ async fn a_seat_runs_one_job_at_a_time_in_fifo_order() {
     let mut live = store.subscribe();
 
     assert!(
-        store.claim_job(Role::Tester).await.unwrap().is_none(),
-        "nothing waits for a tester"
+        store
+            .claim_next(&[Harness::Gemini], &[RuntimeKind::Process])
+            .await
+            .unwrap()
+            .is_none(),
+        "no job runs on gemini"
     );
 
-    let started = store.claim_job(Role::Developer).await.unwrap().unwrap();
+    let started = claim(store).await.unwrap();
     assert_eq!(started.id, 1);
     assert_eq!(started.seat.as_deref(), Some("developer-1"));
     assert!(started.started_at.is_some());
@@ -555,7 +568,7 @@ async fn a_seat_runs_one_job_at_a_time_in_fifo_order() {
     assert_eq!(event.activity.data["job"]["seat"], "developer-1");
 
     // The seat is busy: the second job waits.
-    assert!(store.claim_job(Role::Developer).await.unwrap().is_none());
+    assert!(claim(store).await.is_none());
     assert_eq!(get(&daemon, "/api/jobs/2").await.1["state"], "queued");
 
     let done = store
@@ -563,6 +576,7 @@ async fn a_seat_runs_one_job_at_a_time_in_fifo_order() {
             1,
             JobOutcome::Done {
                 summary: "Added the form".to_owned(),
+                head: "abc123".to_owned(),
             },
         )
         .await
@@ -572,7 +586,7 @@ async fn a_seat_runs_one_job_at_a_time_in_fifo_order() {
     assert!(done.finished_at.is_some());
     assert_eq!(live.recv().await.unwrap().activity.kind, "job.done");
 
-    let next = store.claim_job(Role::Developer).await.unwrap().unwrap();
+    let next = claim(store).await.unwrap();
     assert_eq!(next.id, 2);
     assert_eq!(next.seat.as_deref(), Some("developer-1"));
 
@@ -599,6 +613,7 @@ async fn only_a_running_job_can_be_finished() {
     dispatch(&daemon, ticket).await;
     let outcome = || JobOutcome::Done {
         summary: "x".to_owned(),
+        head: "abc123".to_owned(),
     };
 
     let queued = store.finish_job(1, outcome()).await;
@@ -613,7 +628,7 @@ async fn only_a_running_job_can_be_finished() {
         Err(harness_useful_kanban::store::StoreError::NotFound)
     ));
 
-    store.claim_job(Role::Developer).await.unwrap().unwrap();
+    claim(store).await.unwrap();
     store.finish_job(1, outcome()).await.unwrap();
 
     let twice = store.finish_job(1, outcome()).await;
@@ -631,7 +646,7 @@ async fn the_runner_and_the_user_are_told_apart_in_the_log() {
     let daemon = Daemon::new();
     let ticket = ticket_at(&daemon, "dev").await;
     dispatch(&daemon, ticket).await;
-    daemon.state.store.claim_job(Role::Developer).await.unwrap().unwrap();
+    claim(&daemon.state.store).await.unwrap();
     daemon.state.store.cancel_job(Actor::Mcp, 1).await.unwrap();
 
     let (_, page) = get(&daemon, "/api/activity?limit=3").await;
@@ -643,4 +658,146 @@ async fn the_runner_and_the_user_are_told_apart_in_the_log() {
         .collect();
 
     assert_eq!(actors, ["mcp", "runner", "user"]);
+}
+
+/// A daemon whose developer runs on `opus` at `max` effort and whose tester runs in a docker image.
+fn daemon_with_effort_and_docker() -> Daemon {
+    Daemon::with_squad(Squad {
+        developer: RoleConfig {
+            model: Some("opus".to_owned()),
+            effort: Some(Effort::Max),
+            ..RoleConfig::default()
+        },
+        tester: RoleConfig {
+            runtime: Runtime::Docker {
+                image: "rust:1".to_owned(),
+            },
+            ..RoleConfig::default()
+        },
+        ..Squad::default()
+    })
+}
+
+#[tokio::test]
+async fn a_job_copies_the_effort_and_runtime_of_its_role_and_the_squad_shows_them() {
+    let daemon = daemon_with_effort_and_docker();
+    let developer = ticket_at(&daemon, "dev").await;
+    let tester = ticket_at(&daemon, "test").await;
+    let designer = ticket_at(&daemon, "design").await;
+
+    let dev_job = dispatch(&daemon, developer).await;
+    assert_eq!(dev_job["effort"], "max");
+    assert_eq!(dev_job["runtime"], "process");
+    assert_eq!(dev_job["image"], Value::Null);
+    assert_eq!(dev_job["branch"], Value::Null);
+    assert_eq!(dev_job["head"], Value::Null);
+
+    let test_job = dispatch(&daemon, tester).await;
+    assert_eq!(test_job["effort"], Value::Null);
+    assert_eq!(test_job["runtime"], "docker");
+    assert_eq!(test_job["image"], "rust:1");
+
+    let design_job = dispatch(&daemon, designer).await;
+    assert_eq!(design_job["runtime"], "process");
+
+    let (_, squad) = get(&daemon, "/api/squad").await;
+    let roles = squad["roles"].as_array().unwrap();
+    assert_eq!(roles[2]["effort"], "max");
+    assert_eq!(roles[2]["runtime"], "process");
+    assert_eq!(roles[2]["image"], Value::Null);
+    assert_eq!(roles[3]["effort"], Value::Null);
+    assert_eq!(roles[3]["runtime"], "docker");
+    assert_eq!(roles[3]["image"], "rust:1");
+}
+
+#[tokio::test]
+async fn claim_next_takes_the_oldest_job_the_runner_can_run_on_a_free_seat() {
+    let daemon = daemon_with_effort_and_docker();
+    let store = &daemon.state.store;
+    let docker = ticket_at(&daemon, "test").await;
+    let first = ticket_at(&daemon, "dev").await;
+    let second = ticket_at(&daemon, "dev").await;
+    let docker_job = dispatch(&daemon, docker).await["id"].as_i64().unwrap();
+    let first_job = dispatch(&daemon, first).await["id"].as_i64().unwrap();
+    // Only one open job per ticket, so the second developer job is for another ticket.
+    let second_job = dispatch(&daemon, second).await["id"].as_i64().unwrap();
+
+    // A process-only runner skips the older docker job.
+    let taken = store
+        .claim_next(&[Harness::Claude], &[RuntimeKind::Process])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(taken.id, first_job);
+    assert_eq!(taken.branch.as_deref(), Some(format!("kanban/{first}").as_str()));
+    assert_eq!(taken.seat.as_deref(), Some("developer-1"));
+
+    // The developer seat is busy, so the next developer job waits and nothing else fits.
+    assert!(
+        store
+            .claim_next(&[Harness::Claude], &[RuntimeKind::Process])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        get(&daemon, &format!("/api/jobs/{second_job}")).await.1["state"],
+        "queued"
+    );
+
+    // A runner that offers docker takes the docker job, on the tester's seat.
+    let both = store
+        .claim_next(&[Harness::Claude], &[RuntimeKind::Process, RuntimeKind::Docker])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(both.id, docker_job);
+    assert_eq!(both.seat.as_deref(), Some("tester-1"));
+}
+
+#[tokio::test]
+async fn failing_running_jobs_is_the_daemons_doing_and_leaves_the_rest_alone() {
+    let daemon = Daemon::new();
+    let store = &daemon.state.store;
+    let running = ticket_at(&daemon, "dev").await;
+    let waiting = ticket_at(&daemon, "design").await;
+    let finished = ticket_at(&daemon, "test").await;
+    dispatch(&daemon, running).await;
+    dispatch(&daemon, waiting).await;
+    dispatch(&daemon, finished).await;
+    claim(store).await.unwrap();
+    store
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process])
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .finish_job(
+            2,
+            JobOutcome::Done {
+                summary: "ok".to_owned(),
+                head: "abc".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut live = store.subscribe();
+
+    let failed = store
+        .fail_running_jobs("the daemon restarted".to_owned())
+        .await
+        .unwrap();
+
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].id, 1);
+    assert_eq!(failed[0].result.as_deref(), Some("the daemon restarted"));
+    assert_eq!(get(&daemon, "/api/jobs/1").await.1["state"], "failed");
+    assert_eq!(get(&daemon, "/api/jobs/2").await.1["state"], "done");
+    assert_eq!(get(&daemon, "/api/jobs/3").await.1["state"], "queued");
+
+    let event = live.recv().await.unwrap();
+    assert_eq!(event.activity.kind, "job.failed");
+    assert_eq!(event.activity.actor, "daemon");
+
+    assert!(store.fail_running_jobs("again".to_owned()).await.unwrap().is_empty());
 }

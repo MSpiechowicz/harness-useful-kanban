@@ -8,12 +8,28 @@ rust-version.workspace = true
 publish = false
 description = "The harness-useful-kanban runner: runs agent CLIs for the daemon."
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "harness-useful-runner"
 path = "src/main.rs"
 
 [dependencies]
 harness_useful_kanban_protocol = { path = "../protocol" }
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+dirs.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

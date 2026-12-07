@@ -1,0 +1,30 @@
+[package]
+name = "harness_useful_e2e"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "End-to-end tests: the daemon and the runner together, with a fake agent CLI instead of Claude Code."
+
+[[bin]]
+name = "fake-claude"
+path = "src/bin/fake_claude.rs"
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+harness_useful_kanban = { path = "../daemon" }
+harness_useful_runner = { path = "../runner" }
+harness_useful_kanban_protocol = { path = "../protocol" }
+axum.workspace = true
+tokio.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+nix.workspace = true
+
+[lints]
+workspace = true

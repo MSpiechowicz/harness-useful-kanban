@@ -1,0 +1,452 @@
+//! One job: a worktree, the agent CLI running in it, what it did reported as events, and how it ended.
+
+use std::path::PathBuf;
+use std::process::ExitStatus;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use harness_useful_kanban_protocol::{JobEvent, JobStart, RunnerMessage};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::ChildStderr;
+use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::time::{sleep, timeout};
+
+use crate::claude::{self, Permissions};
+use crate::env::Vars;
+use crate::git::{Cleanup, Worktree};
+use crate::lines::{Line, LineReader};
+use crate::process::Process;
+use crate::stream::{self, Finished, Item};
+use crate::text::{MAX_LINE_BYTES, MAX_STDERR_TAIL_BYTES, MAX_SUMMARY_BYTES, cut, tail};
+
+/// How long to wait for the end of the agent's stderr once the agent is gone.
+const STDERR_WAIT: Duration = Duration::from_secs(2);
+
+/// What a job needs from the runner that is the same for every job.
+#[derive(Debug)]
+pub struct Shared {
+    pub work_dir: PathBuf,
+    pub claude: PathBuf,
+    pub permissions: Permissions,
+    /// The environment the agent gets, already cut down to what it may see.
+    pub env: Vars,
+}
+
+/// What a job task hands to the connection that owns it.
+#[derive(Debug)]
+pub enum Out {
+    /// A message for the daemon.
+    Frame(RunnerMessage),
+    /// The job's task is over; its bookkeeping can go.
+    Ended(i64),
+}
+
+/// How a job ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done {
+        branch: String,
+        head: String,
+        summary: String,
+    },
+    Failed(String),
+    /// The daemon cancelled it; nothing is reported.
+    Cancelled,
+}
+
+/// The job's way to tell the daemon what its agent does.
+#[derive(Clone)]
+struct Reporter {
+    job_id: i64,
+    tx: mpsc::Sender<Out>,
+}
+
+impl Reporter {
+    async fn event(&self, event: JobEvent) {
+        let frame = RunnerMessage::Event {
+            job_id: self.job_id,
+            event,
+        };
+
+        // The connection is gone when this fails, and the job with it.
+        let _ = self.tx.send(Out::Frame(frame)).await;
+    }
+}
+
+/// Runs a job when a slot is free, and reports how it went. This is the body of the job's task.
+pub async fn run(
+    shared: Arc<Shared>,
+    slots: Arc<Semaphore>,
+    start: JobStart,
+    mut cancel: watch::Receiver<bool>,
+    tx: mpsc::Sender<Out>,
+) {
+    let job_id = start.job_id;
+
+    let outcome = tokio::select! {
+        biased;
+
+        () = cancelled(&mut cancel) => Outcome::Cancelled,
+
+        permit = slots.acquire_owned() => match permit {
+            Ok(_permit) => {
+                let reporter = Reporter { job_id, tx: tx.clone() };
+
+                execute(&shared, &start, &mut cancel, &reporter).await
+            }
+            Err(_) => Outcome::Failed("the runner is shutting down".to_owned()),
+        },
+    };
+
+    let frame = match outcome {
+        Outcome::Done { branch, head, summary } => Some(RunnerMessage::Done {
+            job_id,
+            branch,
+            head,
+            summary,
+        }),
+        Outcome::Failed(message) => Some(RunnerMessage::Error { job_id, message }),
+        Outcome::Cancelled => None,
+    };
+
+    if let Some(frame) = frame {
+        let _ = tx.send(Out::Frame(frame)).await;
+    }
+
+    let _ = tx.send(Out::Ended(job_id)).await;
+}
+
+/// Completes when the job is cancelled; never when its connection handle is simply gone.
+async fn cancelled(cancel: &mut watch::Receiver<bool>) {
+    if cancel.wait_for(|cancelled| *cancelled).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+async fn execute(
+    shared: &Shared,
+    start: &JobStart,
+    cancel: &mut watch::Receiver<bool>,
+    reporter: &Reporter,
+) -> Outcome {
+    let worktree = match Worktree::add(
+        std::path::Path::new(&start.repo),
+        &shared.work_dir,
+        start.job_id,
+        &start.branch,
+        &start.base_ref,
+        &shared.env,
+    )
+    .await
+    {
+        Ok(worktree) => worktree,
+        Err(message) => return Outcome::Failed(message),
+    };
+
+    let agent = run_agent(shared, start, &worktree, cancel, reporter).await;
+    let head = worktree.head().await;
+    let cleanup = worktree.finish().await;
+
+    conclude(start, agent, head, &cleanup)
+}
+
+/// How the agent's run ended.
+#[derive(Debug)]
+enum Agent {
+    Finished(Finished),
+    /// The CLI exited without saying it was done.
+    NoResult {
+        status: Option<ExitStatus>,
+        stderr: String,
+    },
+    TimedOut,
+    Cancelled,
+    /// The CLI could not be started.
+    Failed(String),
+}
+
+async fn run_agent(
+    shared: &Shared,
+    start: &JobStart,
+    worktree: &Worktree,
+    cancel: &mut watch::Receiver<bool>,
+    reporter: &Reporter,
+) -> Agent {
+    if *cancel.borrow() {
+        return Agent::Cancelled;
+    }
+
+    let args = match claude::args(start, &shared.permissions) {
+        Ok(args) => args,
+        Err(message) => return Agent::Failed(message),
+    };
+
+    let (process, pipes) = match Process::spawn(
+        &shared.claude,
+        &args,
+        worktree.path(),
+        &shared.env,
+        Some(&shared.work_dir),
+    ) {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            return Agent::Failed(format!("cannot start {}: {error}", shared.claude.display()));
+        }
+    };
+
+    let prompt = claude::prompt(start);
+    let mut stdin = pipes.stdin;
+
+    // Written on its own, so a CLI that does not read it cannot block the job.
+    tokio::spawn(async move {
+        let _ = stdin.write_all(prompt.as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    });
+
+    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let stderr_task = tokio::spawn(keep_tail(pipes.stderr, Arc::clone(&stderr)));
+
+    let mut reader = LineReader::new(BufReader::new(pipes.stdout), MAX_LINE_BYTES);
+    let mut finished = None;
+    let deadline = sleep(Duration::from_secs(start.limits.timeout_secs.max(1)));
+    tokio::pin!(deadline);
+
+    let status = tokio::select! {
+        biased;
+
+        () = cancelled(cancel) => {
+            process.terminate().await;
+
+            return Agent::Cancelled;
+        }
+
+        () = &mut deadline => {
+            process.terminate().await;
+
+            return Agent::TimedOut;
+        }
+
+        status = read(&mut reader, &process, reporter, &mut finished) => status,
+    };
+
+    if let Some(finished) = finished {
+        return Agent::Finished(finished);
+    }
+
+    // The agent is gone, so its stderr ends soon; what was read by then is the tail.
+    let _ = timeout(STDERR_WAIT, stderr_task).await;
+    let stderr = tail(
+        &stderr.lock().map(|bytes| bytes.clone()).unwrap_or_default(),
+        MAX_STDERR_TAIL_BYTES,
+    );
+
+    Agent::NoResult { status, stderr }
+}
+
+/// Reads the agent's output to the end, sending what it did, then waits for it to exit.
+async fn read(
+    reader: &mut LineReader<BufReader<tokio::process::ChildStdout>>,
+    process: &Process,
+    reporter: &Reporter,
+    finished: &mut Option<Finished>,
+) -> Option<ExitStatus> {
+    let mut skipped = 0u64;
+
+    loop {
+        match reader.next_line().await {
+            Ok(Some(Line::Text(text))) => {
+                for item in stream::parse(&text) {
+                    match item {
+                        Item::Event(event) => reporter.event(event).await,
+                        Item::Finished(result) => *finished = Some(result),
+                    }
+                }
+            }
+            Ok(Some(Line::TooLong)) => skipped += 1,
+            Ok(None) | Err(_) => break,
+        }
+    }
+
+    if skipped > 0 {
+        reporter
+            .event(JobEvent::Progress {
+                text: format!("skipped {skipped} output line(s) longer than {MAX_LINE_BYTES} bytes"),
+            })
+            .await;
+    }
+
+    process.wait().await
+}
+
+/// Keeps the last [`MAX_STDERR_TAIL_BYTES`] of `stderr` in `kept` until the stream ends.
+async fn keep_tail(mut stderr: ChildStderr, kept: Arc<Mutex<Vec<u8>>>) {
+    let mut chunk = [0u8; 4096];
+
+    loop {
+        let Ok(read) = stderr.read(&mut chunk).await else {
+            return;
+        };
+
+        if read == 0 {
+            return;
+        }
+
+        let Ok(mut bytes) = kept.lock() else {
+            return;
+        };
+
+        bytes.extend_from_slice(&chunk[..read]);
+
+        if bytes.len() > 2 * MAX_STDERR_TAIL_BYTES {
+            let drop = bytes.len() - MAX_STDERR_TAIL_BYTES;
+            bytes.drain(..drop);
+        }
+    }
+}
+
+/// What the job amounts to, given how the agent ended and what became of the worktree.
+fn conclude(start: &JobStart, agent: Agent, head: Result<String, String>, cleanup: &Cleanup) -> Outcome {
+    let note = cleanup.note();
+    let with_note = |text: String| match &note {
+        Some(note) if text.is_empty() => note.clone(),
+        Some(note) => format!("{text}\n\n{note}"),
+        None => text,
+    };
+
+    match agent {
+        Agent::Cancelled => Outcome::Cancelled,
+        Agent::Failed(message) => Outcome::Failed(with_note(message)),
+        Agent::TimedOut => Outcome::Failed(with_note(format!(
+            "the job timed out after {} s",
+            start.limits.timeout_secs
+        ))),
+        Agent::NoResult { status, stderr } => {
+            let exit = status.map_or_else(|| "unknown status".to_owned(), |status| status.to_string());
+            let mut message = format!("Claude Code exited ({exit}) without a result");
+
+            if !stderr.trim().is_empty() {
+                message.push_str(&format!(":\n{}", stderr.trim()));
+            }
+
+            Outcome::Failed(with_note(cut(&message, MAX_SUMMARY_BYTES)))
+        }
+        Agent::Finished(finished) if finished.is_error => Outcome::Failed(with_note(finished.text)),
+        Agent::Finished(finished) => match head {
+            Ok(head) => Outcome::Done {
+                branch: start.branch.clone(),
+                head,
+                summary: with_note(finished.text),
+            },
+            Err(message) => Outcome::Failed(with_note(message)),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use harness_useful_kanban_protocol::{Harness, Limits, Role, Runtime, TicketBrief};
+
+    use super::*;
+
+    fn start() -> JobStart {
+        JobStart {
+            job_id: 1,
+            key: "#1/dev/r1".to_owned(),
+            ticket: TicketBrief {
+                id: 1,
+                title: "t".to_owned(),
+                description: String::new(),
+            },
+            role: Role::Developer,
+            harness: Harness::Claude,
+            model: None,
+            effort: None,
+            runtime: Runtime::Process,
+            repo: "/work/app".to_owned(),
+            base_ref: "main".to_owned(),
+            branch: "kanban/1".to_owned(),
+            env_refs: Vec::new(),
+            limits: Limits { timeout_secs: 1800 },
+        }
+    }
+
+    fn kept() -> Cleanup {
+        Cleanup::Kept {
+            path: "/work/job-1".into(),
+            reason: "it has uncommitted changes".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_finished_job_is_done_on_its_branch_at_its_head() {
+        let agent = Agent::Finished(Finished {
+            is_error: false,
+            text: "All done.".to_owned(),
+        });
+
+        assert_eq!(
+            conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed),
+            Outcome::Done {
+                branch: "kanban/1".to_owned(),
+                head: "abc".to_owned(),
+                summary: "All done.".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn a_kept_worktree_is_named_in_the_summary() {
+        let agent = Agent::Finished(Finished {
+            is_error: false,
+            text: "All done.".to_owned(),
+        });
+
+        let Outcome::Done { summary, .. } = conclude(&start(), agent, Ok("abc".to_owned()), &kept()) else {
+            panic!("not done");
+        };
+
+        assert!(summary.starts_with("All done."));
+        assert!(summary.contains("/work/job-1"));
+        assert!(summary.contains("uncommitted changes"));
+    }
+
+    #[test]
+    fn an_error_result_fails_the_job_with_its_text() {
+        let agent = Agent::Finished(Finished {
+            is_error: true,
+            text: "Claude Code ended with error_max_turns".to_owned(),
+        });
+
+        assert_eq!(
+            conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed),
+            Outcome::Failed("Claude Code ended with error_max_turns".to_owned())
+        );
+    }
+
+    #[test]
+    fn exit_without_a_result_fails_with_the_stderr_tail() {
+        let agent = Agent::NoResult {
+            status: None,
+            stderr: "boom: not logged in\n".to_owned(),
+        };
+
+        let Outcome::Failed(message) = conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed) else {
+            panic!("not failed");
+        };
+
+        assert!(message.contains("without a result"));
+        assert!(message.ends_with("boom: not logged in"));
+    }
+
+    #[test]
+    fn a_timeout_names_the_limit_and_a_cancel_reports_nothing() {
+        assert_eq!(
+            conclude(&start(), Agent::TimedOut, Err("x".to_owned()), &Cleanup::Removed),
+            Outcome::Failed("the job timed out after 1800 s".to_owned())
+        );
+        assert_eq!(
+            conclude(&start(), Agent::Cancelled, Err("x".to_owned()), &Cleanup::Removed),
+            Outcome::Cancelled
+        );
+    }
+}

@@ -1,4 +1,4 @@
-import type { JobState, Role, StationId } from '$lib/api/types';
+import type { JobEventData, JobEventRow, JobState, Role, StationId } from '$lib/api/types';
 
 /** The role that works a station; the other four stations (backlog, awaiting approval, merge, done) have none. */
 const STATION_ROLES: Partial<Record<StationId, Role>> = {
@@ -33,4 +33,49 @@ export function roleForStation(station: StationId): Role | undefined {
 /** A job that still holds the ticket: the daemon allows only one of these per ticket. */
 export function isOpen(state: JobState): boolean {
   return state === 'queued' || state === 'running' || state === 'parked';
+}
+
+/** How many events of a job's log the board keeps and shows. */
+export const LOG_LINES = 500;
+
+/** One event of a job as a line of plain text. */
+export function eventLine(data: JobEventData): string {
+  switch (data.type) {
+    case 'progress':
+    case 'message':
+      return data.text;
+    case 'tool':
+      return data.detail ? `${data.name}: ${data.detail}` : data.name;
+    case 'ask':
+      return `? ${data.question}`;
+    case 'usage':
+      return usageLine(data);
+  }
+}
+
+function usageLine(data: Extract<JobEventData, { type: 'usage' }>): string {
+  const parts = [`${data.input_tokens} tokens in`, `${data.output_tokens} out`];
+
+  if (data.turns !== undefined) {
+    parts.push(`${data.turns} turns`);
+  }
+  if (data.cost_usd !== undefined) {
+    parts.push(`$${data.cost_usd.toFixed(2)}`);
+  }
+  if (data.duration_ms !== undefined) {
+    parts.push(`${(data.duration_ms / 1000).toFixed(1)} s`);
+  }
+
+  return `Usage: ${parts.join(', ')}`;
+}
+
+/** Merges event rows into a log: by id, oldest first, keeping the last [`LOG_LINES`]. */
+export function mergeEvents(current: JobEventRow[], incoming: JobEventRow[]): JobEventRow[] {
+  const byId = new Map<number, JobEventRow>();
+
+  for (const row of [...current, ...incoming]) {
+    byId.set(row.id, row);
+  }
+
+  return [...byId.values()].sort((a, b) => a.id - b.id).slice(-LOG_LINES);
 }

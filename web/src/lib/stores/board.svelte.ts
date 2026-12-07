@@ -2,6 +2,8 @@ import { api } from '$lib/api/client';
 import { connectEvents, type StreamStatus } from '$lib/api/events';
 import type { BoardStation, StreamEvent, TicketSummary } from '$lib/api/types';
 
+import { jobEvents } from './jobEvents.svelte';
+
 export interface BoardState {
   stations: BoardStation[];
   /** The id of the newest activity row applied. */
@@ -105,6 +107,8 @@ class BoardStore {
       prepare: () => this.load(),
       cursor: () => this.cursor,
       onEvent: (event) => this.apply(event),
+      onJobEvent: (event) => jobEvents.publish(event),
+      onOpen: () => jobEvents.reset(),
       onStatus: (status) => {
         this.status = status;
       },

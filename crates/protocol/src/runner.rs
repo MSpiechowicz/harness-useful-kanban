@@ -1,0 +1,340 @@
+//! The messages the daemon and a runner exchange over the `/runner` WebSocket, one JSON object per text frame.
+//!
+//! Both enums are tagged by `type` in snake case. The runner opens with `hello`; the daemon answers `welcome` or
+//! `refusal`, and from then on sends `start` and `cancel` while the runner sends `event`, `done` and `error`.
+
+use serde::{Deserialize, Serialize};
+
+use crate::handshake::{DaemonWelcome, Refusal, RunnerHello};
+use crate::harness::{Effort, Harness, Runtime};
+use crate::role::Role;
+
+/// What a runner sends to the daemon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RunnerMessage {
+    /// The first frame: who the runner is and what it offers.
+    Hello(RunnerHello),
+    /// Something the job's agent did.
+    Event { job_id: i64, event: JobEvent },
+    /// The job finished on `branch`, which now points at `head`; `summary` is the agent's closing words.
+    Done {
+        job_id: i64,
+        branch: String,
+        head: String,
+        summary: String,
+    },
+    /// The job failed, or the runner cannot run it.
+    Error { job_id: i64, message: String },
+}
+
+/// What the daemon sends to a runner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DaemonMessage {
+    /// The runner is accepted.
+    Welcome(DaemonWelcome),
+    /// The runner is not accepted; the daemon closes the socket after this.
+    Refusal(Refusal),
+    /// Run this job.
+    Start(JobStart),
+    /// Stop this job and everything it started.
+    Cancel { job_id: i64 },
+}
+
+/// The ticket a job works on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketBrief {
+    pub id: i64,
+    pub title: String,
+    pub description: String,
+}
+
+/// What bounds a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    pub timeout_secs: u64,
+}
+
+/// Everything a runner needs to run one job; it holds no per-role knowledge of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobStart {
+    pub job_id: i64,
+    /// The job's key as text, like `#12/dev/r1`.
+    pub key: String,
+    pub ticket: TicketBrief,
+    pub role: Role,
+    pub harness: Harness,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    pub runtime: Runtime,
+    /// The repository the job works in, an absolute path on the runner's machine.
+    pub repo: String,
+    /// The ref the job's branch starts from when it does not exist yet.
+    pub base_ref: String,
+    pub branch: String,
+    /// Names of secrets the job needs; always empty in v0.
+    pub env_refs: Vec<String>,
+    pub limits: Limits,
+}
+
+/// One thing a job's agent did, as the board shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum JobEvent {
+    Progress {
+        text: String,
+    },
+    Tool {
+        name: String,
+        detail: String,
+    },
+    Message {
+        text: String,
+    },
+    Usage {
+        input_tokens: u64,
+        output_tokens: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
+    Ask {
+        question: String,
+    },
+}
+
+impl JobEvent {
+    /// The `kind` the daemon stores the event under.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Progress { .. } => "progress",
+            Self::Tool { .. } => "tool",
+            Self::Message { .. } => "message",
+            Self::Usage { .. } => "usage",
+            Self::Ask { .. } => "ask",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::handshake::{Capabilities, CliInfo};
+    use crate::harness::RuntimeKind;
+    use crate::version::PROTOCOL_VERSION;
+
+    fn start() -> JobStart {
+        JobStart {
+            job_id: 7,
+            key: "#12/dev/r1".to_owned(),
+            ticket: TicketBrief {
+                id: 12,
+                title: "Add a login page".to_owned(),
+                description: "With a form.".to_owned(),
+            },
+            role: Role::Developer,
+            harness: Harness::Claude,
+            model: Some("opus".to_owned()),
+            effort: Some(Effort::High),
+            runtime: Runtime::Process,
+            repo: "/work/app".to_owned(),
+            base_ref: "HEAD".to_owned(),
+            branch: "kanban/12".to_owned(),
+            env_refs: Vec::new(),
+            limits: Limits { timeout_secs: 1800 },
+        }
+    }
+
+    fn round_trip<T>(value: &T) -> Value
+    where
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+    {
+        let json = serde_json::to_value(value).unwrap();
+        let back: T = serde_json::from_value(json.clone()).unwrap();
+
+        assert_eq!(&back, value);
+
+        json
+    }
+
+    #[test]
+    fn start_is_one_flat_object_tagged_by_type() {
+        let json = round_trip(&DaemonMessage::Start(start()));
+
+        assert_eq!(
+            json,
+            json!({
+                "type": "start",
+                "job_id": 7,
+                "key": "#12/dev/r1",
+                "ticket": { "id": 12, "title": "Add a login page", "description": "With a form." },
+                "role": "developer",
+                "harness": "claude",
+                "model": "opus",
+                "effort": "high",
+                "runtime": { "kind": "process" },
+                "repo": "/work/app",
+                "base_ref": "HEAD",
+                "branch": "kanban/12",
+                "env_refs": [],
+                "limits": { "timeout_secs": 1800 }
+            })
+        );
+    }
+
+    #[test]
+    fn start_without_model_or_effort_omits_them_and_reads_back() {
+        let mut job = start();
+        job.model = None;
+        job.effort = None;
+        job.runtime = Runtime::Docker {
+            image: "rust:1".to_owned(),
+        };
+
+        let json = round_trip(&job);
+
+        assert!(json.get("model").is_none());
+        assert!(json.get("effort").is_none());
+        assert_eq!(json["runtime"], json!({ "kind": "docker", "image": "rust:1" }));
+    }
+
+    #[test]
+    fn every_daemon_message_round_trips() {
+        round_trip(&DaemonMessage::Welcome(DaemonWelcome {
+            protocol: PROTOCOL_VERSION,
+            daemon_version: "0.1.0".to_owned(),
+        }));
+        round_trip(&DaemonMessage::Refusal(Refusal {
+            runner_protocol: PROTOCOL_VERSION,
+            daemon_accepts: PROTOCOL_VERSION,
+            daemon_version: "0.1.0".to_owned(),
+            message: "Update the runner.".to_owned(),
+        }));
+
+        assert_eq!(
+            round_trip(&DaemonMessage::Cancel { job_id: 7 }),
+            json!({ "type": "cancel", "job_id": 7 })
+        );
+    }
+
+    #[test]
+    fn every_runner_message_round_trips() {
+        let hello = RunnerMessage::Hello(RunnerHello {
+            protocol: PROTOCOL_VERSION,
+            runner_version: "0.1.0".to_owned(),
+            capabilities: Capabilities {
+                clis: vec![CliInfo {
+                    name: "claude".to_owned(),
+                    version: "2.1.337".to_owned(),
+                    logged_in: true,
+                }],
+                labels: Vec::new(),
+                slots: 1,
+                runtimes: vec![RuntimeKind::Process],
+            },
+        });
+        let hello = round_trip(&hello);
+
+        assert_eq!(hello["type"], "hello");
+        assert_eq!(hello["protocol"], json!({ "major": 1, "minor": 0 }));
+        assert_eq!(hello["capabilities"]["runtimes"], json!(["process"]));
+
+        assert_eq!(
+            round_trip(&RunnerMessage::Done {
+                job_id: 7,
+                branch: "kanban/12".to_owned(),
+                head: "abc123".to_owned(),
+                summary: "Done.".to_owned(),
+            }),
+            json!({ "type": "done", "job_id": 7, "branch": "kanban/12", "head": "abc123", "summary": "Done." })
+        );
+        assert_eq!(
+            round_trip(&RunnerMessage::Error {
+                job_id: 7,
+                message: "boom".to_owned(),
+            }),
+            json!({ "type": "error", "job_id": 7, "message": "boom" })
+        );
+    }
+
+    #[test]
+    fn events_round_trip_with_their_kind() {
+        let events = [
+            JobEvent::Progress {
+                text: "started".to_owned(),
+            },
+            JobEvent::Tool {
+                name: "Bash".to_owned(),
+                detail: "git status".to_owned(),
+            },
+            JobEvent::Message {
+                text: "hello".to_owned(),
+            },
+            JobEvent::Usage {
+                input_tokens: 10,
+                output_tokens: 20,
+                cost_usd: Some(0.5),
+                turns: Some(3),
+                duration_ms: Some(1200),
+            },
+            JobEvent::Usage {
+                input_tokens: 1,
+                output_tokens: 2,
+                cost_usd: None,
+                turns: None,
+                duration_ms: None,
+            },
+            JobEvent::Ask {
+                question: "which?".to_owned(),
+            },
+        ];
+
+        for event in events {
+            let json = round_trip(&RunnerMessage::Event {
+                job_id: 7,
+                event: event.clone(),
+            });
+
+            assert_eq!(json["type"], "event");
+            assert_eq!(json["event"]["type"], event.kind());
+        }
+
+        assert_eq!(
+            round_trip(&JobEvent::Usage {
+                input_tokens: 1,
+                output_tokens: 2,
+                cost_usd: None,
+                turns: None,
+                duration_ms: None,
+            }),
+            json!({ "type": "usage", "input_tokens": 1, "output_tokens": 2 })
+        );
+    }
+
+    #[test]
+    fn a_hello_without_runtimes_offers_process() {
+        let hello = json!({
+            "protocol": { "major": 1, "minor": 0 },
+            "runner_version": "0.1.0",
+            "capabilities": { "clis": [], "labels": [], "slots": 1 }
+        });
+
+        let hello: RunnerHello = serde_json::from_value(hello).unwrap();
+
+        assert_eq!(hello.capabilities.runtimes, vec![RuntimeKind::Process]);
+    }
+
+    #[test]
+    fn an_unknown_message_type_is_an_error() {
+        assert!(serde_json::from_value::<RunnerMessage>(json!({ "type": "reboot" })).is_err());
+        assert!(serde_json::from_value::<DaemonMessage>(json!({ "type": "reboot" })).is_err());
+    }
+}

@@ -3,6 +3,7 @@ import type {
   ApiErrorBody,
   BoardSnapshot,
   Job,
+  JobEventPage,
   JobPage,
   Preferences,
   StationId,
@@ -75,6 +76,22 @@ export class ApiClient {
 
   dispatchJob(ticketId: number): Promise<Job> {
     return this.request('POST', '/api/jobs', { body: { ticket: ticketId } });
+  }
+
+  /** What a job's agent did, oldest first; `after` is the id of the last event already held. */
+  jobEvents(id: number, options: { after?: number; limit?: number } = {}): Promise<JobEventPage> {
+    const query = new URLSearchParams();
+
+    if (options.after !== undefined) {
+      query.set('after', String(options.after));
+    }
+    if (options.limit !== undefined) {
+      query.set('limit', String(options.limit));
+    }
+
+    const suffix = query.size > 0 ? `?${query}` : '';
+
+    return this.request('GET', `/api/jobs/${id}/events${suffix}`);
   }
 
   cancelJob(id: number): Promise<Job> {

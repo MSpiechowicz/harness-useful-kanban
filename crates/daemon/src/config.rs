@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::cli::Flags;
+use crate::project::{Project, ProjectError, ProjectFile};
 use crate::squad::{Squad, SquadError, SquadFile};
 
 pub const ENV_CONFIG: &str = "HARNESS_KANBAN_CONFIG";
@@ -32,6 +33,7 @@ struct FileConfig {
     listen: Option<String>,
     data_dir: Option<PathBuf>,
     squad: Option<SquadFile>,
+    project: Option<ProjectFile>,
 }
 
 /// The settings the daemon runs with.
@@ -41,6 +43,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// The harness, model and seats of each role; they change with a restart.
     pub squad: Squad,
+    /// The repository jobs work in.
+    pub project: Project,
     /// The token `HARNESS_KANBAN_TOKEN` sets, if any. It is a secret: see the `Debug` impl.
     pub token: Option<String>,
 }
@@ -51,6 +55,7 @@ impl std::fmt::Debug for Config {
             .field("listen", &self.listen)
             .field("data_dir", &self.data_dir)
             .field("squad", &self.squad)
+            .field("project", &self.project)
             .field("token", &self.token.as_ref().map(|_| "<set>"))
             .finish()
     }
@@ -67,6 +72,9 @@ pub enum ConfigError {
 
     #[error("invalid squad in the config file: {0}")]
     Squad(#[from] SquadError),
+
+    #[error("invalid project in the config file: {0}")]
+    Project(#[from] ProjectError),
 
     #[error("`{0}` is not a listen address; use IP:PORT, for example 127.0.0.1:4327")]
     InvalidListen(String),
@@ -109,11 +117,13 @@ impl Config {
             .ok_or(ConfigError::NoDataDir)?;
 
         let squad = file.squad.unwrap_or_default().resolve()?;
+        let project = file.project.unwrap_or_default().resolve()?;
 
         Ok(Self {
             listen,
             data_dir,
             squad,
+            project,
             token: var(ENV_TOKEN),
         })
     }

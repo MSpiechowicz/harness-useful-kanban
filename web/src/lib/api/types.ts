@@ -18,6 +18,10 @@ export type ThemePref = 'system' | 'light' | 'dark';
 
 export type Role = 'pm' | 'designer' | 'developer' | 'tester' | 'reviewer';
 
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export type RuntimeKind = 'process' | 'docker';
+
 export type JobState = 'queued' | 'running' | 'parked' | 'done' | 'failed' | 'cancelled';
 
 /** One unit of work a role's seat does on a ticket. Times are RFC 3339 strings, like the rest of the API. */
@@ -34,8 +38,17 @@ export interface Job {
   seat: string | null;
   harness: string;
   model: string | null;
+  /** How hard the model thinks, as its role chose when the job was queued. */
+  effort: Effort | null;
+  runtime: RuntimeKind;
+  /** The container image of a `docker` job. */
+  image: string | null;
   state: JobState;
   result: string | null;
+  /** The git branch the job works on; set when a runner takes it. */
+  branch: string | null;
+  /** The commit the branch pointed at when the job finished as `done`. */
+  head: string | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -108,7 +121,40 @@ export interface StreamEvent {
   ticket: TicketSummary | null;
 }
 
-/** Event names the daemon sends with an id; `resync` is handled separately. */
+/** What a job's agent did, as the runner sent it. */
+export type JobEventData =
+  | { type: 'progress'; text: string }
+  | { type: 'tool'; name: string; detail: string }
+  | { type: 'message'; text: string }
+  | {
+      type: 'usage';
+      input_tokens: number;
+      output_tokens: number;
+      cost_usd?: number;
+      turns?: number;
+      duration_ms?: number;
+    }
+  | { type: 'ask'; question: string };
+
+export interface JobEventRow {
+  id: number;
+  job_id: number;
+  at: string;
+  kind: JobEventData['type'];
+  data: JobEventData;
+}
+
+export interface JobEventPage {
+  items: JobEventRow[];
+  next_after: number | null;
+}
+
+/** The payload of a `job.event` SSE event: the stored row and the ticket its job works on. */
+export interface JobEventNotice extends JobEventRow {
+  ticket_id: number;
+}
+
+/** Event names the daemon sends with an id; `resync` and the id-less `job.event` are handled separately. */
 export const ACTIVITY_KINDS = [
   'ticket.created',
   'ticket.moved',
