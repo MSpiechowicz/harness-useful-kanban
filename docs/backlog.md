@@ -11,6 +11,18 @@ Milestones follow [design.md](design.md) section 15.
 ## v0 (still open)
 
 - [ ] Plain-git forge: approve on the board, the daemon merges and pushes (WS, design 10)
+- [ ] Agent configuration per role (user decision 2026-12-07; order against the forge not decided yet). Three levels:
+      1. Safe defaults shipped by us: what the Claude adapter hard-codes today (`--safe-mode`,
+         `--setting-sources ""`, `--strict-mcp-config` with no servers, env allowlist, no Edit/Write for read-only
+         roles, git-only Bash allowlist for writing roles, the role prompt). A client who sets nothing gets these.
+      2. The client overrides per role on the board side (`[squad.<role>]`, later Settings → Squad): permission mode,
+         allowed / disallowed tools, whether to load the repo's CLAUDE.md, an extra prompt or role instruction, MCP
+         servers for the agent (later our `task_*`). All of it travels in `job.start` with harness, model, effort
+         and runtime.
+      3. The runner keeps only a hard safety floor set by the machine owner (e.g. `bypassPermissions` only with
+         `--allow-bypass`; the env allowlist and process kill always apply) and refuses a job that asks for more,
+         like it refuses a CLI it does not offer. The runner flags `--permission-mode` and `--allowed-tool` move into
+         the role config. (RUNNER follow-up)
 - [ ] MCP tools for the PM: `ticket_spec`, `ticket_route`, `task_answer` (MCP, design 13)
 - [ ] MCP tools for workers: `task_get`, `task_update`, `task_done`, `task_ask` (MCP, design 13)
 - [ ] MCP tools for secrets: `secret_list`, `secret_request` (MCP, design 13)
@@ -27,15 +39,7 @@ Milestones follow [design.md](design.md) section 15.
 - [ ] Board: the Jobs list keeps the previous ticket's jobs until the new load returns; no "load more" past 50 jobs
       (JOBS review)
 
-- [ ] Runner config holds only the connection (daemon URL, credential) and what the runner offers (CLIs, Docker,
-      labels, slots). What runs is chosen per role on the board side: agent/harness CLI, model, effort, and runtime
-      (local process or a Docker image with that CLI), sent in `job.start`. User requirement, 2026-12-07.
 
-- [ ] Real Claude Code run (uses the user's login and quota): confirm stream-json shapes, whether `--verbose` is
-      required, `manual` + `--permission-prompts none` for read-only roles, and save a sanitized transcript as a
-      parser fixture (RUNNER, design 16)
-- [ ] Read-only roles still load user/project/local Claude settings (allow rules, hooks), including a
-      `.claude/settings.json` committed by an earlier job; consider `--setting-sources user` or `--restricted` (RUNNER review)
 - [ ] The daemon token file is readable by the agent (same user, `HOME` passed); real fix is isolation (RUNNER review)
 - [ ] SIGKILL/OOM of the runner leaves the agent running until the next runner start sweeps it (RUNNER review)
 - [ ] The Bash git allowlist is convenience, not containment: the agent's own `git add`/`git commit` still run the
@@ -51,6 +55,13 @@ Milestones follow [design.md](design.md) section 15.
 - [ ] The runner's git timeout kills git but not grandchildren it spawned (e.g. a filter program) (RUNNER review)
 - [ ] Read-only roles have no Bash allowlist and rely on Claude's `manual` classification for `git log --output`;
       verify in the real run (RUNNER review)
+- [ ] Real run 2026-12-07 (Claude Code 2.1.337, haiku, effort low): a dev job made `HELLO.md`, committed on
+      `kanban/1` with both trailers, ended `done` in ~10 s for $0.006; cancel killed the agent and removed the clean
+      worktree. Stream-json shapes match the parser. Still to do: save a sanitized raw transcript as a parser fixture
+      (RUNNER smoke)
+- [ ] Jobs run with `--setting-sources ""` and `--safe-mode` (fixed 2026-12-07 after the real run): the repository's
+      own CLAUDE.md is no longer loaded either; pass it in through `--append-system-prompt-file` if agents need it.
+      Claude Code's built-in Co-Authored-By trailer is still added (setting via `--settings` if unwanted) (RUNNER smoke)
 - [ ] Execute `runtime = "docker"` jobs (contract is in place; the v0 runner offers only `process`) (RUNNER)
 
 ## v1 and later

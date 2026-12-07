@@ -56,9 +56,10 @@ the jobs the runner held ("runner disconnected"), and when the daemon starts it 
 ("the daemon restarted").
 
 The runner's allowlist of Bash git commands is a convenience, not containment: v0 has no isolation, and an agent runs
-as you, with your files. Every job is started with `--setting-sources user`, so Claude settings in the repository
-(`.claude/settings.json`, `.claude/settings.local.json`) are not loaded for kanban jobs: a job cannot grant itself
-permissions or hooks by committing them. A worktree that holds uncommitted changes or a nested git repository is kept,
+as you, with your files. Every job is started with `--setting-sources ""` and `--safe-mode`: no settings files (yours
+or the repository's), CLAUDE.md files, plugins, hooks, skills or MCP servers are loaded, so a job sees only the
+runner's prompt and cannot grant itself permissions or hooks by committing them. Your Claude login still works. In
+`acceptEdits` a job may also write files in its worktree with shell redirections; other programs are denied. A worktree that holds uncommitted changes or a nested git repository is kept,
 not removed.
 
 ## Connect an MCP client

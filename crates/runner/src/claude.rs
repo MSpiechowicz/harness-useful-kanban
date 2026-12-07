@@ -34,10 +34,14 @@ const GIT_ALLOWLIST: [&str; 6] = [
 /// The tools a read-only role may not use at all, on top of the mode that already denies what would ask.
 const EDIT_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 
-/// The settings of the user's account are the only ones a job loads. A `.claude/settings.json` or
-/// `.claude/settings.local.json` in the repository, which an earlier job may have committed on the branch, could grant
-/// permissions or hooks to the next.
-const SETTING_SOURCES: &str = "user";
+/// A job loads no settings files at all. A `.claude/settings.json` or `.claude/settings.local.json` in the repository,
+/// which an earlier job may have committed on the branch, could grant permissions or hooks to the next; the user's own
+/// settings would hand the job their allow rules, hooks and plugins. The login is not a setting and still works.
+const SETTING_SOURCES: &str = "";
+
+/// Turns off every customization (CLAUDE.md files, skills, plugins, hooks, MCP servers, custom agents and commands), so
+/// a job sees only the prompt the runner gives it, whatever the user or the repository has set up.
+const SAFE_MODE: &str = "--safe-mode";
 
 /// The MCP configuration of every job: no servers, so the user's own (which may hold the board's token) stay unloaded.
 const NO_MCP_SERVERS: &str = r#"{"mcpServers":{}}"#;
@@ -138,6 +142,7 @@ pub fn args(start: &JobStart, permissions: &Permissions) -> Result<Vec<String>, 
     }
 
     args.extend(["--setting-sources".to_owned(), SETTING_SOURCES.to_owned()]);
+    args.push(SAFE_MODE.to_owned());
 
     args.extend([
         "--strict-mcp-config".to_owned(),
@@ -286,9 +291,11 @@ mod tests {
     }
 
     #[test]
-    fn every_job_loads_only_the_users_settings_never_the_repositorys() {
+    fn every_job_loads_no_settings_files_and_no_customizations() {
         for role in [Role::Developer, Role::Tester, Role::Pm, Role::Designer, Role::Reviewer] {
-            assert_eq!(after(&args_of(role), "--setting-sources"), "user");
+            let args = args_of(role);
+            assert_eq!(after(&args, "--setting-sources"), "");
+            assert!(args.iter().any(|arg| arg == "--safe-mode"), "{role:?}: {args:?}");
         }
     }
 
