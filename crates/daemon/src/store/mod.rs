@@ -335,9 +335,10 @@ impl Store {
         self.run(move |conn, _| jobs::squad_status(conn, &squad)).await
     }
 
-    /// Starts the oldest queued job a runner can run, logged as the runner's doing. `harnesses` and `runtimes` are what
-    /// the runner offers; a job is taken when it needs only those and its role has a free seat. It runs on that seat
-    /// and on the branch `kanban/<ticket>`. None when no such job waits.
+    /// Starts the queued job a runner can run, in queue order (design 5): a ticket already in flight (rework) before
+    /// a new ticket, oldest first within each group. `harnesses` and `runtimes` are what the runner offers; a job is
+    /// taken when it needs only those and its role has a free seat. It runs on that seat and on the branch
+    /// `kanban/<ticket>`, logged as the runner's doing. None when no such job waits.
     pub async fn claim_next(&self, harnesses: &[Harness], runtimes: &[RuntimeKind]) -> Result<Option<Job>, StoreError> {
         let squad = Arc::clone(&self.squad);
         let harnesses = harnesses.to_vec();

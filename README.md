@@ -76,8 +76,10 @@ The runner keeps a hard safety floor of its own, set by the machine owner at sta
 unless the runner runs with `--allow-bypass`, and a job asking for more than the floor (or for an unsafe value) is
 refused, like a CLI the runner does not offer. The env allowlist and the process kill always apply.
 
-A runner takes the oldest queued job whose harness and runtime it offers. A `docker` job waits until a runner that
-offers docker connects; no runner does yet. A job fails when a runner takes it and the config has no `[project] repo`.
+A runner takes the queued job whose harness and runtime it offers, in queue order (design 5): rework on a ticket
+already in flight before a brand-new ticket, oldest first within each group. A `docker` job waits until a runner
+that offers docker connects; no runner does yet. A job fails when a runner takes it and the config has no
+`[project] repo`.
 
 A ticket has one open job at a time, and moving the ticket cancels its open job.
 

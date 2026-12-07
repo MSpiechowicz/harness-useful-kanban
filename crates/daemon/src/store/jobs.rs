@@ -286,8 +286,10 @@ pub(super) fn cancel(conn: &Connection, actor: Actor, job: &Job, now: i64) -> Re
     })
 }
 
-/// Starts the oldest queued job that the runner can run (its harness and runtime are offered) and whose role has a free
-/// seat, on that seat and on the branch `kanban/<ticket>`; none when no such job waits.
+/// Starts the queued job that the runner can run (its harness and runtime are offered) and whose role has a free
+/// seat, in queue order (design 5): a job of a ticket already in flight (rework) before a new ticket, oldest first
+/// within each group. Parked jobs are not in the queue — they resume through their own session. The job runs on
+/// that seat and on the branch `kanban/<ticket>`; none when no such job waits.
 pub(super) fn claim_next(
     conn: &mut Connection,
     squad: &Squad,
@@ -303,7 +305,11 @@ pub(super) fn claim_next(
         .collect::<Result<_, _>>()?;
 
     let queued: Vec<(i64, i64, Role, String, RuntimeKind)> = tx
-        .prepare("SELECT id, ticket_id, role, harness, runtime FROM jobs WHERE state = 'queued' ORDER BY id")?
+        .prepare(
+            "SELECT id, ticket_id, role, harness, runtime FROM jobs
+             WHERE state = 'queued'
+             ORDER BY EXISTS(SELECT 1 FROM jobs other WHERE other.ticket_id = jobs.ticket_id AND other.id != jobs.id) DESC, id",
+        )?
         .query_map([], |row| {
             Ok((row.get(0)?, row.get(1)?, parsed(row, 2)?, row.get(3)?, parsed(row, 4)?))
         })?

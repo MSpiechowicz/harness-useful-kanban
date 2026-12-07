@@ -42,7 +42,10 @@ Milestones follow [design.md](design.md) section 15.
       `dev` from test/review/awaiting_approval/merge; `ticket_move` and `ticket_route` over MCP check it and refuse
       with a message naming both stations. REST moves on the board stay unchecked, as before.
 
-- [ ] Queue priority from design 5 (parked, then rework, then new); the queue is FIFO today (JOBS)
+- [x] Queue priority from design 5 (parked, then rework, then new); the queue is FIFO today (JOBS). Delivered
+      2026-12-07: `claim_next` orders queued jobs by "ticket already has another job" (in flight, i.e. rework)
+      first, then oldest first within each group. Parked jobs are still not in the queue — they resume through
+      their own session once parking lands.
 - [ ] Rework loop: increment `ticket.round`, round caps, PM re-plan (JOBS, design 5)
 - [ ] Parking and resume (`parked` is in the schema, unused) (JOBS)
 - [ ] MCP `job_cancel` and `job_list` tools (JOBS)

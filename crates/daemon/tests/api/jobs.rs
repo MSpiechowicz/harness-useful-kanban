@@ -803,3 +803,77 @@ async fn failing_running_jobs_is_the_daemons_doing_and_leaves_the_rest_alone() {
 
     assert!(store.fail_running_jobs("again".to_owned()).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn the_queue_runs_rework_on_tickets_in_flight_before_new_tickets_and_stays_fifo_within_each_group() {
+    let daemon = Daemon::new();
+    let store = &daemon.state.store;
+
+    // Ticket 1 is worked once and finished: it is in flight now.
+    let first = ticket_at(&daemon, "dev").await;
+    dispatch(&daemon, first).await;
+    claim(store).await.unwrap();
+    store
+        .finish_job(
+            1,
+            JobOutcome::Done {
+                summary: "First pass".to_owned(),
+                head: "abc".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Ticket 2 is brand new. Both queue a job now: ticket 2's job is older in the queue.
+    let second = ticket_at(&daemon, "dev").await;
+    dispatch(&daemon, second).await; // job 2: new ticket
+    dispatch(&daemon, first).await; // job 3: rework of ticket 1
+
+    // The rework goes first, even though it was queued later.
+    let rework = claim(store).await.unwrap();
+    assert_eq!(rework.id, 3);
+    assert_eq!(rework.key.to_string(), "#1/dev/r1.2");
+    store
+        .finish_job(
+            3,
+            JobOutcome::Failed {
+                message: "still broken".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Then the new ticket's job.
+    let new = claim(store).await.unwrap();
+    assert_eq!(new.id, 2);
+    assert_eq!(new.key.to_string(), "#2/dev/r1");
+    store
+        .finish_job(
+            2,
+            JobOutcome::Done {
+                summary: "done".to_owned(),
+                head: "h".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Two new tickets still run oldest first.
+    let third = ticket_at(&daemon, "dev").await;
+    let fourth = ticket_at(&daemon, "dev").await;
+    dispatch(&daemon, third).await;
+    dispatch(&daemon, fourth).await;
+    let a = claim(store).await.unwrap();
+    store
+        .finish_job(
+            a.id,
+            JobOutcome::Done {
+                summary: "x".to_owned(),
+                head: "h".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let b = claim(store).await.unwrap();
+    assert!(a.id < b.id, "FIFO among new tickets: {} then {}", a.id, b.id);
+}
