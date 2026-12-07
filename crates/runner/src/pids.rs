@@ -432,10 +432,14 @@ mod tests {
         );
         assert_eq!(records(work.path()), 0);
 
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", &format!("-{}", child.id())])
-            .status();
-        child.wait().unwrap();
+        // Kill the child's group in-process, the way the sweep does, and never our own group.
+        let group = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap());
+
+        if nix::unistd::getpgrp() != group {
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+        }
+
+        let _ = child.wait();
     }
 
     #[test]

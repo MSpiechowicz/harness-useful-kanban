@@ -510,6 +510,14 @@ mod tests {
 
     use super::*;
 
+    /// `path` as git prints it in `worktree list --porcelain`: resolved, without the verbatim prefix, forward slashes.
+    fn as_git_prints(path: &Path) -> String {
+        plain(&path.canonicalize().unwrap_or_else(|_| path.to_owned()))
+            .display()
+            .to_string()
+            .replace('\\', "/")
+    }
+
     #[test]
     fn strip_verbatim_takes_the_windows_verbatim_prefixes_off() {
         assert_eq!(strip_verbatim(r"\\?\C:\repo"), r"C:\repo");
@@ -723,7 +731,8 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(error.contains(&stale.display().to_string()), "{error}");
+        // git lists the worktree with resolved names and forward slashes, whatever the platform's separators are.
+        assert!(error.replace('\\', "/").contains(&as_git_prints(&stale)), "{error}");
         assert!(error.contains("uncommitted changes"), "{error}");
         assert!(stale.join("wip.txt").exists());
     }
