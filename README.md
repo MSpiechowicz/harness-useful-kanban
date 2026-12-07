@@ -118,8 +118,10 @@ the handoff packet), `task_update` (progress into the job's log), `task_ask` (as
 `secret_request` for secrets — names only, never values: the project declares its references as
 `[project] secrets = ["op://Dev/app-db/url", …]` and `secret_request` records a missing one in the activity log as
 `secret.requested` for you to provide out of band. A ticket made or moved this way, or a job queued or finished this
-way, shows on the board at once and is logged with the actor `mcp`. Per-job scoped tokens come later: today one token
-gives every MCP caller full board rights.
+way, shows on the board at once and is logged with the actor `mcp`. MCP moves follow the train (design 5): one step
+forward, or back to dev from test, review, awaiting_approval or merge — a move that skips the flow is refused; moves
+made by hand on the board are not checked. Per-job scoped tokens come later: today one token gives every MCP caller
+full board rights.
 
 With Claude Code:
 

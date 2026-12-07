@@ -290,7 +290,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Move a ticket to any station. Moving it to the station it is in changes nothing.",
+        description = "Move a ticket along the train: one step forward, or back to dev from test, review, awaiting_approval or merge. Moving it to the station it is in changes nothing.",
         annotations(idempotent_hint = true)
     )]
     async fn ticket_move(&self, Parameters(args): Parameters<MoveTicket>) -> Result<CallToolResult, ErrorData> {
@@ -306,7 +306,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Route a ticket to its next station (the PM): spec, design, dev, test, review, awaiting_approval, merge or done.",
+        description = "Route a ticket to its next station (the PM), following the train: one step forward, or back to dev with findings.",
         annotations(idempotent_hint = true)
     )]
     async fn ticket_route(&self, Parameters(args): Parameters<MoveTicket>) -> Result<CallToolResult, ErrorData> {
@@ -408,6 +408,22 @@ impl Kanban {
 
     async fn move_to(&self, args: MoveTicket) -> Result<crate::model::Ticket, Failure> {
         let station = parse_station(&args.station)?;
+        let ticket = self
+            .store
+            .ticket(args.id)
+            .await
+            .map_err(|error| ticket_failure(error, args.id))?;
+
+        // PM-driven moves follow the train (design 5): one step forward, or back to dev with findings. Moving to
+        // the station the ticket is in stays a no-op; manual moves on the board are not checked.
+        if ticket.summary.station != station && !ticket.summary.station.allows_flow_to(station) {
+            return Err(Failure::Rejected(format!(
+                "the flow does not allow #{} from {} to {}: one step forward along the train, or back to dev from test, review, awaiting_approval or merge",
+                args.id,
+                ticket.summary.station.label(),
+                station.label()
+            )));
+        }
 
         self.store
             .move_ticket(Actor::Mcp, args.id, station)

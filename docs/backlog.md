@@ -37,7 +37,10 @@ Milestones follow [design.md](design.md) section 15.
 - [x] `ticket_list` with filters over MCP (MCP). Delivered 2026-12-07: `ticket_list` returns the same
       `{"items": […]}` as REST `GET /api/tickets`, oldest first, with an optional `station` filter (enum in the
       schema, unknown stations refused listing the nine).
-- [ ] Validate PM-driven moves against the section-5 flow; manual moves to any station bypass it today (WS risks)
+- [x] Validate PM-driven moves against the section-5 flow; manual moves to any station bypass it today (WS risks).
+      Delivered 2026-12-07: `Station::allows_flow_to` (protocol) allows one step forward along the train or back to
+      `dev` from test/review/awaiting_approval/merge; `ticket_move` and `ticket_route` over MCP check it and refuse
+      with a message naming both stations. REST moves on the board stay unchecked, as before.
 
 - [ ] Queue priority from design 5 (parked, then rework, then new); the queue is FIFO today (JOBS)
 - [ ] Rework loop: increment `ticket.round`, round caps, PM re-plan (JOBS, design 5)

@@ -62,6 +62,36 @@ async fn activity_rows(daemon: &Daemon) -> Vec<Value> {
     json_body(response).await["items"].as_array().unwrap().clone()
 }
 
+/// Moves a ticket through the train one step at a time until it is in `station` — the PM's MCP moves are checked
+/// against the flow, so tests walk forward instead of jumping.
+async fn walk_to(daemon: &Daemon, id: i64, station: &str) {
+    let train = [
+        "spec",
+        "design",
+        "dev",
+        "test",
+        "review",
+        "awaiting_approval",
+        "merge",
+        "done",
+    ];
+    let mut at = parsed(&call(daemon, "ticket_get", json!({ "id": id })).await)["station"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    for step in train {
+        if at == station {
+            return;
+        }
+
+        call(daemon, "ticket_move", json!({ "id": id, "station": step })).await;
+        at = step.to_owned();
+    }
+
+    assert_eq!(at, station);
+}
+
 fn mcp_with(builder: Builder) -> Request<axum::body::Body> {
     with_json(builder.header(ACCEPT, ACCEPT_BOTH), &rpc("ping", json!({})))
 }
@@ -347,7 +377,7 @@ async fn the_server_offers_exactly_the_sixteen_board_tools() {
 async fn a_job_is_dispatched_over_mcp_as_mcp() {
     let daemon = Daemon::new();
     daemon.create("Ticket").await;
-    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    walk_to(&daemon, 1, "dev").await;
 
     let job = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
     assert_eq!(job["id"], 1);
@@ -385,7 +415,7 @@ async fn a_job_the_board_refuses_is_a_tool_error() {
         text(&backlog)
     );
 
-    call(&daemon, "ticket_move", json!({ "id": 1, "station": "test" })).await;
+    walk_to(&daemon, 1, "test").await;
     parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
 
     let open = call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await;
@@ -422,14 +452,8 @@ async fn a_ticket_is_created_read_moved_and_listed() {
     let read = parsed(&call(&daemon, "ticket_get", json!({ "id": 1 })).await);
     assert_eq!(read, created);
 
-    let moved = parsed(
-        &call(
-            &daemon,
-            "ticket_move",
-            json!({ "id": 1, "station": "awaiting_approval" }),
-        )
-        .await,
-    );
+    walk_to(&daemon, 1, "awaiting_approval").await;
+    let moved = parsed(&call(&daemon, "ticket_get", json!({ "id": 1 })).await);
     assert_eq!(moved["station"], "awaiting_approval");
 
     let board = parsed(&call(&daemon, "board_list", json!({})).await);
@@ -437,7 +461,8 @@ async fn a_ticket_is_created_read_moved_and_listed() {
     assert_eq!(stations.len(), 9);
     assert_eq!(stations[6]["id"], "awaiting_approval");
     assert_eq!(stations[6]["tickets"][0]["id"], 1);
-    assert_eq!(board["cursor"], 2);
+    // The creation plus the six steps of the walk.
+    assert_eq!(board["cursor"], 7);
 
     // The REST API shows the same ticket.
     let rest = json_body(daemon.send(without_body(authed("GET", "/api/tickets/1"))).await).await;
@@ -648,17 +673,24 @@ async fn a_change_over_mcp_reaches_the_live_board() {
     let mut events = daemon.state.store.subscribe();
 
     call(&daemon, "ticket_create", json!({ "title": "Live" })).await;
-    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    walk_to(&daemon, 1, "dev").await;
 
     let created = timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
     assert_eq!(created.activity.kind, "ticket.created");
     assert_eq!(created.activity.actor, "mcp");
     assert_eq!(created.ticket.as_ref().unwrap().title, "Live");
 
-    let moved = timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
-    assert_eq!(moved.activity.kind, "ticket.moved");
-    assert_eq!(moved.activity.actor, "mcp");
-    assert_eq!(moved.ticket.as_ref().unwrap().station.as_str(), "dev");
+    // The walk publishes one move per step; the last lands in dev.
+    let mut moved = None;
+
+    for _ in 0..3 {
+        let event = timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+        assert_eq!(event.activity.kind, "ticket.moved");
+        assert_eq!(event.activity.actor, "mcp");
+        moved = Some(event);
+    }
+
+    assert_eq!(moved.unwrap().ticket.as_ref().unwrap().station.as_str(), "dev");
 }
 
 #[tokio::test]
@@ -748,7 +780,7 @@ async fn ticket_route_moves_the_ticket_as_mcp() {
 async fn task_answer_logs_the_answer_with_the_newest_asked_question() {
     let daemon = Daemon::new();
     daemon.create("Ticket").await;
-    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    walk_to(&daemon, 1, "dev").await;
 
     // A worker's running job asks a question.
     daemon
@@ -824,7 +856,7 @@ async fn task_answer_without_a_question_anywhere_is_refused() {
 async fn daemon_with_running_job() -> (Daemon, i64) {
     let daemon = Daemon::new();
     daemon.create("Ticket").await;
-    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    walk_to(&daemon, 1, "dev").await;
     let job = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
     let id = job["id"].as_i64().unwrap();
 
@@ -897,7 +929,7 @@ async fn task_update_and_task_ask_land_in_the_running_jobs_log() {
 async fn task_update_and_task_ask_refuse_a_job_that_is_not_running() {
     let daemon = Daemon::new();
     daemon.create("Ticket").await;
-    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    walk_to(&daemon, 1, "dev").await;
     let job = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
 
     // Still queued: nothing is running yet.
@@ -984,7 +1016,7 @@ async fn task_done_without_a_head_reads_the_branch_in_the_project_repository() {
         })
     });
     daemon.create("Ticket").await;
-    call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    walk_to(&daemon, 1, "dev").await;
     parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
     daemon
         .state
@@ -1079,8 +1111,8 @@ async fn ticket_list_lists_tickets_oldest_first_and_filters_by_station() {
     daemon.create("First").await;
     daemon.create("Second").await;
     daemon.create("Third").await;
-    call(&daemon, "ticket_move", json!({ "id": 2, "station": "dev" })).await;
-    call(&daemon, "ticket_move", json!({ "id": 3, "station": "dev" })).await;
+    walk_to(&daemon, 2, "dev").await;
+    walk_to(&daemon, 3, "dev").await;
 
     let all = parsed(&call(&daemon, "ticket_list", json!({})).await);
     let items = all["items"].as_array().unwrap();
@@ -1107,4 +1139,55 @@ async fn ticket_list_lists_tickets_oldest_first_and_filters_by_station() {
     let bad = call(&daemon, "ticket_list", json!({ "station": "limbo" })).await;
     assert_eq!(bad["isError"], true);
     assert!(text(&bad).starts_with("unknown station `limbo`"), "{}", text(&bad));
+}
+
+#[tokio::test]
+async fn pm_moves_that_skip_the_flow_are_refused_and_log_nothing() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+
+    // Jumping ahead is refused.
+    let jump = call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    assert_eq!(jump["isError"], true);
+    assert!(
+        text(&jump).contains("the flow does not allow #1 from Backlog to Dev"),
+        "{}",
+        text(&jump)
+    );
+
+    // Going backwards is refused.
+    walk_to(&daemon, 1, "dev").await;
+    let back = call(&daemon, "ticket_move", json!({ "id": 1, "station": "backlog" })).await;
+    assert_eq!(back["isError"], true);
+    assert!(text(&back).contains("the flow does not allow"), "{}", text(&back));
+
+    // Out of done is refused.
+    walk_to(&daemon, 1, "done").await;
+    let out = call(&daemon, "ticket_route", json!({ "id": 1, "station": "dev" })).await;
+    assert_eq!(out["isError"], true);
+
+    // The refused moves logged nothing: only the walked steps are there (backlog→dev is 3 moves, dev→done is 5).
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows.iter().filter(|row| row["kind"] == "ticket.moved").count(), 8);
+
+    // One step forward works, and back to dev with findings works.
+    let daemon2 = Daemon::new();
+    daemon2.create("Ticket").await;
+    let step = parsed(&call(&daemon2, "ticket_route", json!({ "id": 1, "station": "spec" })).await);
+    assert_eq!(step["station"], "spec");
+
+    walk_to(&daemon2, 1, "test").await;
+    let rework = parsed(&call(&daemon2, "ticket_move", json!({ "id": 1, "station": "dev" })).await);
+    assert_eq!(rework["station"], "dev");
+
+    // Manual moves on the board (REST) are not checked: backlog straight to done works there.
+    daemon2.create("Manual").await;
+    let rest = daemon2
+        .send(with_json(
+            authed("POST", "/api/tickets/2/move"),
+            &json!({ "station": "done" }),
+        ))
+        .await;
+    assert_eq!(rest.status(), StatusCode::OK);
+    assert_eq!(json_body(rest).await["station"], "done");
 }
