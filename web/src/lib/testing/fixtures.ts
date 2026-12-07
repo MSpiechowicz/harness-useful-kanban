@@ -17,6 +17,7 @@ export const AGENT_DEFAULTS: AgentConfig = {
   disallowed_tools: [],
   claude_md: false,
   prompt: null,
+  mcp_servers: {},
 };
 
 const LABELS: Record<StationId, string> = {

@@ -6,7 +6,9 @@
 //! agent defaults.
 
 pub use harness_useful_kanban_protocol::Harness;
-use harness_useful_kanban_protocol::{AgentConfig, AgentError, Effort, Role, Runtime, RuntimeKind};
+use std::collections::BTreeMap;
+
+use harness_useful_kanban_protocol::{AgentConfig, AgentError, Effort, McpServer, Role, Runtime, RuntimeKind};
 use serde::Deserialize;
 
 /// The longest model name, in characters.
@@ -136,6 +138,7 @@ struct AgentFile {
     disallowed_tools: Option<Vec<String>>,
     claude_md: Option<bool>,
     prompt: Option<String>,
+    mcp_servers: Option<BTreeMap<String, McpServer>>,
 }
 
 impl AgentFile {
@@ -146,6 +149,7 @@ impl AgentFile {
             disallowed_tools: self.disallowed_tools.unwrap_or_default(),
             claude_md: self.claude_md.unwrap_or(false),
             prompt: self.prompt,
+            mcp_servers: self.mcp_servers.unwrap_or_default(),
         };
 
         agent

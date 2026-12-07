@@ -11,7 +11,7 @@ pub mod runner;
 pub mod station;
 pub mod version;
 
-pub use agent::{AgentConfig, AgentError};
+pub use agent::{AgentConfig, AgentError, McpServer};
 pub use handshake::{Capabilities, CliInfo, DaemonWelcome, Refusal, RunnerHello, negotiate};
 pub use harness::{Effort, Harness, Runtime, RuntimeKind, UnknownName};
 pub use job_key::{InvalidJobKey, JobKey};

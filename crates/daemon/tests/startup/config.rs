@@ -1,13 +1,13 @@
 //! Where each setting comes from: flags beat the environment, which beats the file, which beats the defaults.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use harness_useful_kanban::cli::Flags;
 use harness_useful_kanban::config::{Config, ConfigError, DEFAULT_LISTEN};
 use harness_useful_kanban::project::Project;
 use harness_useful_kanban::squad::{Harness, RoleConfig, Squad};
-use harness_useful_kanban_protocol::{AgentConfig, Effort, Runtime};
+use harness_useful_kanban_protocol::{AgentConfig, Effort, McpServer, Runtime};
 use tempfile::TempDir;
 
 fn resolve(flags: &Flags, env: &[(&str, &str)]) -> Result<Config, ConfigError> {
@@ -423,6 +423,7 @@ fn the_agent_config_is_read_per_role_and_a_missing_table_gets_the_defaults() {
             disallowed_tools: vec!["Bash(git push:*)".to_owned()],
             claude_md: true,
             prompt: Some("Run the tests.".to_owned()),
+            ..AgentConfig::default()
         }
     );
     assert_eq!(
@@ -460,4 +461,52 @@ fn a_bad_agent_config_is_an_error_that_names_the_role() {
     let error = resolve_file("[squad.developer.agent]\nspeed = 3\n").unwrap_err();
     assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
     assert!(error.to_string().contains("speed"), "{error}");
+}
+
+#[test]
+fn mcp_servers_are_read_per_role_from_the_agent_table() {
+    let config = resolve_file(
+        "[squad.developer.agent.mcp_servers.memory]\n\
+         type = \"stdio\"\n\
+         command = \"harness-memory\"\n\
+         args = [\"mcp\"]\n\
+         env = { DB = \"team\" }\n\
+         \n\
+         [squad.developer.agent.mcp_servers.docs]\n\
+         type = \"http\"\n\
+         url = \"https://mcp.example.com/mcp\"\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        config.squad.developer.agent.mcp_servers,
+        BTreeMap::from([
+            (
+                "memory".to_owned(),
+                McpServer::Stdio {
+                    command: "harness-memory".to_owned(),
+                    args: vec!["mcp".to_owned()],
+                    env: BTreeMap::from([("DB".to_owned(), "team".to_owned())]),
+                }
+            ),
+            (
+                "docs".to_owned(),
+                McpServer::Http {
+                    url: "https://mcp.example.com/mcp".to_owned()
+                }
+            ),
+        ])
+    );
+    assert!(config.squad.pm.agent.mcp_servers.is_empty());
+
+    // Unsafe servers are refused with the role named.
+    for text in [
+        "[squad.developer.agent.mcp_servers.x]\ntype = \"stdio\"\ncommand = \"--evil\"\n",
+        "[squad.developer.agent.mcp_servers.x]\ntype = \"http\"\nurl = \"ftp://x\"\n",
+        "[squad.developer.agent.mcp_servers.\"a b\"]\ntype = \"http\"\nurl = \"https://x\"\n",
+        "[squad.developer.agent.mcp_servers.x]\ntype = \"stdio\"\ncommand = \"srv\"\nenv = { \"A=B\" = \"v\" }\n",
+    ] {
+        let error = resolve_file(text).unwrap_err();
+        assert!(error.to_string().contains("squad.developer.agent"), "{text}: {error}");
+    }
 }

@@ -235,6 +235,7 @@ mod tests {
             disallowed_tools: vec!["Bash(git push:*)".to_owned()],
             claude_md: true,
             prompt: Some("Run the tests.".to_owned()),
+            ..AgentConfig::default()
         };
 
         let json = round_trip(&job);

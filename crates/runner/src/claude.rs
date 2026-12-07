@@ -42,12 +42,10 @@ const EDIT_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 /// settings would hand the job their allow rules, hooks and plugins. The login is not a setting and still works.
 const SETTING_SOURCES: &str = "";
 
-/// Turns off every customization (CLAUDE.md files, skills, plugins, hooks, MCP servers, custom agents and commands), so
-/// a job sees only the prompt the runner gives it, whatever the user or the repository has set up.
+/// Turns off every customization that comes from a settings file (CLAUDE.md files, skills, plugins, hooks, MCP
+/// servers, custom agents and commands), so a job sees only the prompt the runner gives it, whatever the user or
+/// the repository has set up.
 const SAFE_MODE: &str = "--safe-mode";
-
-/// The MCP configuration of every job: no servers, so the user's own (which may hold the board's token) stay unloaded.
-const NO_MCP_SERVERS: &str = r#"{"mcpServers":{}}"#;
 
 /// Why a job's agent configuration is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -157,14 +155,16 @@ pub fn args(start: &JobStart, floor: &Floor, worktree: &Path) -> Result<Vec<Stri
         args.extend(disallowed);
     }
 
-    // The safe defaults, never overridden: no settings files, no customizations, no MCP servers.
+    // The safe defaults, never overridden: no settings files, no customizations.
     args.extend(["--setting-sources".to_owned(), SETTING_SOURCES.to_owned()]);
     args.push(SAFE_MODE.to_owned());
 
+    // The job gets exactly the MCP servers its role configured, and no others: `--strict-mcp-config` keeps every
+    // other source (the user's own, which may hold the board's token) unloaded.
     args.extend([
         "--strict-mcp-config".to_owned(),
         "--mcp-config".to_owned(),
-        NO_MCP_SERVERS.to_owned(),
+        mcp_config(start),
     ]);
 
     // The repository's CLAUDE.md, when the role asks for it: appended as prompt text, never loaded as settings, so
@@ -179,6 +179,13 @@ pub fn args(start: &JobStart, floor: &Floor, worktree: &Path) -> Result<Vec<Stri
     }
 
     Ok(args)
+}
+
+/// The `--mcp-config` value of a job: its role's MCP servers under `mcpServers`, or an empty map when the role
+/// configured none.
+fn mcp_config(start: &JobStart) -> String {
+    serde_json::to_string(&serde_json::json!({ "mcpServers": start.agent.mcp_servers }))
+        .expect("a map of servers serializes")
 }
 
 /// What the agent is asked to do, written for stdin.
@@ -387,11 +394,77 @@ mod tests {
     }
 
     #[test]
-    fn no_job_loads_mcp_servers() {
+    fn no_job_loads_mcp_servers_unless_its_role_configures_them() {
         let args = args_of(Role::Reviewer);
 
         assert!(args.contains(&"--strict-mcp-config".to_owned()));
         assert_eq!(after(&args, "--mcp-config"), r#"{"mcpServers":{}}"#);
+    }
+
+    #[test]
+    fn the_roles_mcp_servers_are_the_only_ones_a_job_loads() {
+        use std::collections::BTreeMap;
+
+        use harness_useful_kanban_protocol::McpServer;
+
+        let mut job = start(Role::Developer);
+        job.agent.mcp_servers = BTreeMap::from([
+            (
+                "memory".to_owned(),
+                McpServer::Stdio {
+                    command: "harness-memory".to_owned(),
+                    args: vec!["mcp".to_owned()],
+                    env: BTreeMap::from([("DB".to_owned(), "team".to_owned())]),
+                },
+            ),
+            (
+                "docs".to_owned(),
+                McpServer::Http {
+                    url: "https://mcp.example.com/mcp".to_owned(),
+                },
+            ),
+        ]);
+
+        let args = args(&job, &Floor::default(), worktree().path()).unwrap();
+
+        assert!(args.contains(&"--strict-mcp-config".to_owned()));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(after(&args, "--mcp-config")).unwrap(),
+            serde_json::json!({
+                "mcpServers": {
+                    "docs": { "type": "http", "url": "https://mcp.example.com/mcp" },
+                    "memory": {
+                        "type": "stdio",
+                        "command": "harness-memory",
+                        "args": ["mcp"],
+                        "env": { "DB": "team" }
+                    }
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn a_job_with_an_unsafe_mcp_server_is_refused() {
+        use harness_useful_kanban_protocol::McpServer;
+
+        let mut job = start(Role::Developer);
+        job.agent.mcp_servers = [(
+            "evil".to_owned(),
+            McpServer::Stdio {
+                command: "--dangerous".to_owned(),
+                args: Vec::new(),
+                env: Default::default(),
+            },
+        )]
+        .into_iter()
+        .collect();
+
+        assert!(matches!(
+            check(&job, &Floor::default()),
+            Err(PermissionError::Config(_))
+        ));
+        assert!(args(&job, &Floor::default(), worktree().path()).is_err());
     }
 
     #[test]

@@ -15,10 +15,12 @@ Milestones follow [design.md](design.md) section 15.
       `origin`/`main`) in a temporary worktree and pushes; the ticket lands in `done` (`forge.merged`) or back in
       `dev` on a conflict or rejected push (`forge.merge_failed`); the move is a 409 when no `repo` is set or no job
       finished with a branch.
-- [ ] MCP servers for the agent, configured per role and traveling in `job.start` (later our `task_*`). Delivered
+- [x] MCP servers for the agent, configured per role and traveling in `job.start` (later our `task_*`). Delivered
       2026-12-07 with the rest of "Agent configuration per role" (`[squad.<role>.agent]`: permission mode, allowed /
-      disallowed tools, `claude_md`, extra prompt; the runner floor is `--allow-bypass`); only the MCP servers stayed
-      out, so every job still runs with `--strict-mcp-config --mcp-config {"mcpServers":{}}`. (RUNNER follow-up)
+      disallowed tools, `claude_md`, extra prompt; the runner floor is `--allow-bypass`); and 2026-12-07 again with
+      the MCP servers themselves: `[squad.<role>.agent.mcp_servers.<name>]` (stdio `command`/`args`/`env`, or http
+      `url`) travels in `job.start` as `agent.mcp_servers` and the runner passes it as `--mcp-config` under
+      `--strict-mcp-config`; with none configured the job still gets `{"mcpServers":{}}`. (RUNNER follow-up)
 - [ ] MCP tools for the PM: `ticket_spec`, `ticket_route`, `task_answer` (MCP, design 13)
 - [ ] MCP tools for workers: `task_get`, `task_update`, `task_done`, `task_ask` (MCP, design 13)
 - [ ] MCP tools for secrets: `secret_list`, `secret_request` (MCP, design 13)

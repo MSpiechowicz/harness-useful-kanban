@@ -55,11 +55,22 @@ allowed_tools = ["Bash(cargo test:*)"]      # optional; extra tools a writing ro
 disallowed_tools = ["Bash(git push:*)"]      # optional; tools no role may use at all
 claude_md = true                             # optional; append the repo's CLAUDE.md to the prompt (as prompt text, never as settings)
 prompt = "Always run the tests first."      # optional; an extra role instruction appended to the role prompt
+
+[squad.developer.agent.mcp_servers.memory]   # optional; the MCP servers the job loads, by name
+type = "stdio"                               # stdio (a command) or http (a url)
+command = "harness-memory"
+args = ["mcp"]                               # optional
+env = { DB = "team" }                        # optional; plain values in v0, secret references come with secrets
+
+[squad.developer.agent.mcp_servers.docs]
+type = "http"
+url = "https://mcp.example.com/mcp"
 ```
 
 The safe defaults every job gets, which this config only narrows or extends: no settings files, no customizations
-(`--safe-mode`), no MCP servers, the git-only Bash allowlist for writing roles, and no Edit/Write tools for the
-read-only roles (pm, designer, reviewer). A read-only role cannot take a permission mode or an allowlist.
+(`--safe-mode`), no MCP servers beyond the role's own (`--strict-mcp-config`, so the user's own servers — which may
+hold the board's token — stay unloaded), the git-only Bash allowlist for writing roles, and no Edit/Write tools for
+the read-only roles (pm, designer, reviewer). A read-only role cannot take a permission mode or an allowlist.
 
 The runner keeps a hard safety floor of its own, set by the machine owner at start: `bypassPermissions` is refused
 unless the runner runs with `--allow-bypass`, and a job asking for more than the floor (or for an unsafe value) is

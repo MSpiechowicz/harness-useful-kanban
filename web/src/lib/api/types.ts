@@ -24,6 +24,11 @@ export type RuntimeKind = 'process' | 'docker';
 
 export type JobState = 'queued' | 'running' | 'parked' | 'done' | 'failed' | 'cancelled';
 
+/** One MCP server a role's agent gets; the shape the CLIs' `--mcp-config` expects inside `mcpServers`. */
+export type McpServer =
+  | { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
+  | { type: 'http'; url: string };
+
 /**
  * What a role's agent may do and is asked to do, beyond the harness's safe defaults. Empty fields mean the defaults
  * apply. Set per role on the daemon's board side (`[squad.<role>.agent]` in the config file for now).
@@ -39,6 +44,8 @@ export interface AgentConfig {
   claude_md: boolean;
   /** An extra instruction for the role, appended to the role prompt. */
   prompt: string | null;
+  /** The MCP servers the role's agent gets, by name; the job loads exactly these (`--strict-mcp-config`). */
+  mcp_servers: Record<string, McpServer>;
 }
 
 /** One unit of work a role's seat does on a ticket. Times are RFC 3339 strings, like the rest of the API. */

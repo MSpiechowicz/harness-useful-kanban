@@ -1,6 +1,7 @@
 //! The runner socket at `/runner`: who may connect, the handshake, which jobs a runner is given, what it reports back,
 //! cancellation, and what happens to its jobs when it goes away. Driven through a real listener and a WebSocket client.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use harness_useful_kanban::model::Job;
 use harness_useful_kanban::project::Project;
 use harness_useful_kanban::squad::{Harness, RoleConfig, Squad};
-use harness_useful_kanban_protocol::{AgentConfig, DaemonMessage, Effort, JobStart, Role, Runtime};
+use harness_useful_kanban_protocol::{AgentConfig, DaemonMessage, Effort, JobStart, McpServer, Role, Runtime};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
@@ -375,6 +376,14 @@ async fn the_roles_agent_config_travels_in_job_start_and_stays_with_the_queued_j
         disallowed_tools: vec!["Bash(git push:*)".to_owned()],
         claude_md: true,
         prompt: Some("Run the tests.".to_owned()),
+        mcp_servers: BTreeMap::from([(
+            "memory".to_owned(),
+            McpServer::Stdio {
+                command: "harness-memory".to_owned(),
+                args: vec!["mcp".to_owned()],
+                env: BTreeMap::from([("DB".to_owned(), "team".to_owned())]),
+            },
+        )]),
     };
     let daemon = Daemon::configured(
         Squad {
@@ -406,7 +415,15 @@ async fn the_roles_agent_config_travels_in_job_start_and_stays_with_the_queued_j
             "allowed_tools": ["Bash(cargo test:*)"],
             "disallowed_tools": ["Bash(git push:*)"],
             "claude_md": true,
-            "prompt": "Run the tests."
+            "prompt": "Run the tests.",
+            "mcp_servers": {
+                "memory": {
+                    "type": "stdio",
+                    "command": "harness-memory",
+                    "args": ["mcp"],
+                    "env": { "DB": "team" }
+                }
+            }
         })
     );
 

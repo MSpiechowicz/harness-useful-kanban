@@ -4,6 +4,7 @@
 //! the runner in [`crate::runner::JobStart::agent`], and the runner enforces its own safety floor on top of it: it
 //! refuses a job that asks for more than the floor allows.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,50 @@ pub const MAX_TOOLS: usize = 50;
 
 /// The longest extra role prompt, in characters.
 pub const MAX_PROMPT_CHARS: usize = 20_000;
+
+/// The most MCP servers a role's agent gets.
+pub const MAX_MCP_SERVERS: usize = 10;
+
+/// The longest MCP server name, in characters.
+pub const MAX_SERVER_NAME_CHARS: usize = 64;
+
+/// The longest stdio command, in characters.
+pub const MAX_COMMAND_CHARS: usize = 200;
+
+/// The longest one argument of a stdio command, in characters.
+pub const MAX_ARG_CHARS: usize = 1_000;
+
+/// The most arguments of a stdio command.
+pub const MAX_ARGS: usize = 50;
+
+/// The most environment entries of a stdio server.
+pub const MAX_ENV: usize = 50;
+
+/// The longest environment variable name, in characters.
+pub const MAX_ENV_NAME_CHARS: usize = 128;
+
+/// The longest environment variable value, in characters.
+pub const MAX_ENV_VALUE_CHARS: usize = 10_000;
+
+/// The longest URL of a remote MCP server, in characters.
+pub const MAX_URL_CHARS: usize = 2_000;
+
+/// One MCP server a role's agent gets. Serializes to the shape the CLIs' `--mcp-config` expects inside
+/// `mcpServers`, so the map [`AgentConfig::mcp_servers`] nests under `mcpServers` as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum McpServer {
+    /// Runs a command: `{"type": "stdio", "command": …, "args": […], "env": {…}}`.
+    Stdio {
+        command: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+    },
+    /// A remote server: `{"type": "http", "url": …}`.
+    Http { url: String },
+}
 
 /// What a role's agent may do and is asked to do, beyond the safe defaults. Every field is optional: a client who
 /// sets nothing gets the defaults.
@@ -42,6 +87,10 @@ pub struct AgentConfig {
     /// An extra instruction for the role, appended to the role prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The MCP servers the role's agent gets, by name. The CLIs load exactly these (`--strict-mcp-config`), so the
+    /// user's own servers — which may hold the board's token — stay unloaded. Empty means none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp_servers: BTreeMap<String, McpServer>,
 }
 
 /// True for a `bool` that should not be serialized.
@@ -106,6 +155,80 @@ impl AgentConfig {
             return Err(AgentError::Prompt);
         }
 
+        if self.mcp_servers.len() > MAX_MCP_SERVERS {
+            return Err(AgentError::TooManyServers {
+                count: self.mcp_servers.len(),
+            });
+        }
+
+        for (name, server) in &self.mcp_servers {
+            if !is_server_name(name) {
+                return Err(AgentError::ServerName(name.clone()));
+            }
+
+            match server {
+                McpServer::Stdio { command, args, env } => {
+                    if !is_safe_argument(command, MAX_COMMAND_CHARS) {
+                        return Err(AgentError::Command {
+                            name: name.clone(),
+                            command: command.clone(),
+                        });
+                    }
+
+                    if args.len() > MAX_ARGS {
+                        return Err(AgentError::TooManyArgs {
+                            name: name.clone(),
+                            count: args.len(),
+                        });
+                    }
+
+                    for arg in args {
+                        if !is_safe_argument(arg, MAX_ARG_CHARS) {
+                            return Err(AgentError::Arg {
+                                name: name.clone(),
+                                arg: arg.clone(),
+                            });
+                        }
+                    }
+
+                    if env.len() > MAX_ENV {
+                        return Err(AgentError::TooMuchEnv {
+                            name: name.clone(),
+                            count: env.len(),
+                        });
+                    }
+
+                    for (key, value) in env {
+                        if !is_env_name(key) {
+                            return Err(AgentError::EnvName {
+                                name: name.clone(),
+                                key: key.clone(),
+                            });
+                        }
+
+                        if value.chars().count() > MAX_ENV_VALUE_CHARS || value.chars().any(char::is_control) {
+                            return Err(AgentError::EnvValue {
+                                name: name.clone(),
+                                key: key.clone(),
+                            });
+                        }
+                    }
+                }
+                McpServer::Http { url } => {
+                    let ok = (url.starts_with("http://") || url.starts_with("https://"))
+                        && url.chars().count() <= MAX_URL_CHARS
+                        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+
+                    if !ok {
+                        return Err(AgentError::Url {
+                            name: name.clone(),
+                            url: url.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
         Ok(())
     }
 }
@@ -125,6 +248,24 @@ pub enum AgentError {
     Tool { field: String, tool: String },
     /// The extra prompt is longer than [`MAX_PROMPT_CHARS`] characters.
     Prompt,
+    /// More than [`MAX_MCP_SERVERS`] MCP servers.
+    TooManyServers { count: usize },
+    /// A server name that is not letters, digits, `_` and `-`.
+    ServerName(String),
+    /// A stdio command that is not one safe argument.
+    Command { name: String, command: String },
+    /// A stdio command with more than [`MAX_ARGS`] arguments.
+    TooManyArgs { name: String, count: usize },
+    /// A stdio argument that is not one safe argument.
+    Arg { name: String, arg: String },
+    /// A stdio server with more than [`MAX_ENV`] environment entries.
+    TooMuchEnv { name: String, count: usize },
+    /// An environment variable name that is not valid.
+    EnvName { name: String, key: String },
+    /// An environment variable value that is too long or holds a control character.
+    EnvValue { name: String, key: String },
+    /// An http server whose URL is not `http://`/`https://`, too long, or holds whitespace.
+    Url { name: String, url: String },
 }
 
 impl fmt::Display for AgentError {
@@ -154,6 +295,48 @@ impl fmt::Display for AgentError {
                 "a `{field}` pattern `{tool}` must be 1 to {MAX_TOOL_CHARS} characters without control characters, not starting with `-`"
             ),
             Self::Prompt => write!(f, "the extra prompt must be at most {MAX_PROMPT_CHARS} characters"),
+            Self::TooManyServers { count } => {
+                write!(
+                    f,
+                    "{count} MCP servers are configured, but at most {MAX_MCP_SERVERS} are allowed"
+                )
+            }
+            Self::ServerName(name) => write!(
+                f,
+                "the MCP server name `{name}` must be 1 to {MAX_SERVER_NAME_CHARS} characters of letters, digits, `_` and `-`"
+            ),
+            Self::Command { name, command } => write!(
+                f,
+                "the command of the MCP server `{name}` (`{command}`) must be 1 to {MAX_COMMAND_CHARS} characters without control characters, not starting with `-`"
+            ),
+            Self::TooManyArgs { name, count } => {
+                write!(
+                    f,
+                    "the MCP server `{name}` has {count} arguments, but at most {MAX_ARGS} are allowed"
+                )
+            }
+            Self::Arg { name, arg } => write!(
+                f,
+                "the argument `{arg}` of the MCP server `{name}` must be 1 to {MAX_ARG_CHARS} characters without control characters, not starting with `-`"
+            ),
+            Self::TooMuchEnv { name, count } => {
+                write!(
+                    f,
+                    "the MCP server `{name}` has {count} environment entries, but at most {MAX_ENV} are allowed"
+                )
+            }
+            Self::EnvName { name, key } => write!(
+                f,
+                "the environment name `{key}` of the MCP server `{name}` must be 1 to {MAX_ENV_NAME_CHARS} characters of letters, digits and `_`, not starting with a digit"
+            ),
+            Self::EnvValue { name, key } => write!(
+                f,
+                "the environment value of `{key}` of the MCP server `{name}` must be at most {MAX_ENV_VALUE_CHARS} characters without control characters"
+            ),
+            Self::Url { name, url } => write!(
+                f,
+                "the URL of the MCP server `{name}` (`{url}`) must start with `http://` or `https://`, be at most {MAX_URL_CHARS} characters and hold no whitespace"
+            ),
         }
     }
 }
@@ -166,6 +349,26 @@ fn is_safe_argument(text: &str, max: usize) -> bool {
     let length = text.chars().count();
 
     (1..=max).contains(&length) && !text.starts_with('-') && !text.chars().any(char::is_control)
+}
+
+/// True for an MCP server name: letters, digits, `_` and `-`.
+fn is_server_name(name: &str) -> bool {
+    let length = name.chars().count();
+
+    (1..=MAX_SERVER_NAME_CHARS).contains(&length)
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// True for an environment variable name: letters, digits and `_`, not starting with a digit.
+fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let length = name.chars().count();
+
+    (1..=MAX_ENV_NAME_CHARS).contains(&length)
+        && chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[cfg(test)]
@@ -181,6 +384,22 @@ mod tests {
             disallowed_tools: vec!["Bash(git push:*)".to_owned()],
             claude_md: true,
             prompt: Some("Always run the tests.".to_owned()),
+            mcp_servers: BTreeMap::from([
+                (
+                    "memory".to_owned(),
+                    McpServer::Stdio {
+                        command: "harness-memory".to_owned(),
+                        args: vec!["mcp".to_owned()],
+                        env: BTreeMap::from([("DB".to_owned(), "team".to_owned())]),
+                    },
+                ),
+                (
+                    "docs".to_owned(),
+                    McpServer::Http {
+                        url: "https://mcp.example.com/mcp".to_owned(),
+                    },
+                ),
+            ]),
         }
     }
 
@@ -204,12 +423,185 @@ mod tests {
                 "allowed_tools": ["Bash(cargo test:*)"],
                 "disallowed_tools": ["Bash(git push:*)"],
                 "claude_md": true,
-                "prompt": "Always run the tests."
+                "prompt": "Always run the tests.",
+                "mcp_servers": {
+                    "memory": {
+                        "type": "stdio",
+                        "command": "harness-memory",
+                        "args": ["mcp"],
+                        "env": { "DB": "team" }
+                    },
+                    "docs": { "type": "http", "url": "https://mcp.example.com/mcp" }
+                }
             })
         );
 
         let back: AgentConfig = serde_json::from_value(json).unwrap();
         assert_eq!(back, config());
+    }
+
+    #[test]
+    fn mcp_servers_nest_under_mcp_servers_as_the_clis_mcp_config_expects() {
+        let config = config();
+        let mcp_config = json!({ "mcpServers": config.mcp_servers });
+
+        assert_eq!(
+            mcp_config,
+            json!({
+                "mcpServers": {
+                    "memory": {
+                        "type": "stdio",
+                        "command": "harness-memory",
+                        "args": ["mcp"],
+                        "env": { "DB": "team" }
+                    },
+                    "docs": { "type": "http", "url": "https://mcp.example.com/mcp" }
+                }
+            })
+        );
+
+        // Empty args and env are omitted, and an empty map is omitted from the config as a whole.
+        let minimal = AgentConfig {
+            mcp_servers: BTreeMap::from([(
+                "srv".to_owned(),
+                McpServer::Stdio {
+                    command: "srv".to_owned(),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                },
+            )]),
+            ..AgentConfig::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&minimal).unwrap(),
+            json!({ "mcp_servers": { "srv": { "type": "stdio", "command": "srv" } } })
+        );
+        assert_eq!(
+            serde_json::to_value(AgentConfig::default()).unwrap(),
+            json!({}),
+            "no servers configured is omitted from the wire"
+        );
+    }
+
+    #[test]
+    fn mcp_servers_are_validated() {
+        assert_eq!(config().validate(Role::Developer), Ok(()));
+
+        let servers_only = AgentConfig {
+            mcp_servers: config().mcp_servers.clone(),
+            ..AgentConfig::default()
+        };
+        assert_eq!(
+            servers_only.validate(Role::Pm),
+            Ok(()),
+            "read-only roles get servers too"
+        );
+
+        let with = |name: &str, server: McpServer| AgentConfig {
+            mcp_servers: BTreeMap::from([(name.to_owned(), server)]),
+            ..AgentConfig::default()
+        };
+        let stdio = |command: &str| McpServer::Stdio {
+            command: command.to_owned(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        };
+
+        for name in ["", "a b", "a/b", &"n".repeat(MAX_SERVER_NAME_CHARS + 1)] {
+            assert!(
+                matches!(
+                    with(name, stdio("srv")).validate(Role::Developer),
+                    Err(AgentError::ServerName(_))
+                ),
+                "{name:?}"
+            );
+        }
+
+        for command in ["", "--evil", &"c".repeat(MAX_COMMAND_CHARS + 1), "bad\ncmd"] {
+            assert!(
+                matches!(
+                    with("srv", stdio(command)).validate(Role::Developer),
+                    Err(AgentError::Command { .. })
+                ),
+                "{command:?}"
+            );
+        }
+
+        let too_many_args = AgentConfig {
+            mcp_servers: BTreeMap::from([(
+                "srv".to_owned(),
+                McpServer::Stdio {
+                    command: "srv".to_owned(),
+                    args: vec!["a".to_owned(); MAX_ARGS + 1],
+                    env: BTreeMap::new(),
+                },
+            )]),
+            ..AgentConfig::default()
+        };
+        assert!(matches!(
+            too_many_args.validate(Role::Developer),
+            Err(AgentError::TooManyArgs { .. })
+        ));
+
+        let bad_arg = with(
+            "srv",
+            McpServer::Stdio {
+                command: "srv".to_owned(),
+                args: vec!["--flag".to_owned()],
+                env: BTreeMap::new(),
+            },
+        );
+        assert!(matches!(bad_arg.validate(Role::Developer), Err(AgentError::Arg { .. })));
+
+        for key in ["", "A=B", "1A", "a b"] {
+            let server = McpServer::Stdio {
+                command: "srv".to_owned(),
+                args: Vec::new(),
+                env: BTreeMap::from([(key.to_owned(), "v".to_owned())]),
+            };
+            assert!(
+                matches!(
+                    with("srv", server).validate(Role::Developer),
+                    Err(AgentError::EnvName { .. })
+                ),
+                "{key:?}"
+            );
+        }
+
+        let long_value = McpServer::Stdio {
+            command: "srv".to_owned(),
+            args: Vec::new(),
+            env: BTreeMap::from([("A".to_owned(), "v".repeat(MAX_ENV_VALUE_CHARS + 1))]),
+        };
+        assert!(matches!(
+            with("srv", long_value).validate(Role::Developer),
+            Err(AgentError::EnvValue { .. })
+        ));
+
+        for url in [
+            "",
+            "ftp://x",
+            "https://a b",
+            &format!("https://{}", "u".repeat(MAX_URL_CHARS)),
+        ] {
+            let server = McpServer::Http { url: url.to_owned() };
+            assert!(
+                matches!(
+                    with("srv", server).validate(Role::Developer),
+                    Err(AgentError::Url { .. })
+                ),
+                "{url:?}"
+            );
+        }
+
+        let too_many = AgentConfig {
+            mcp_servers: (0..=MAX_MCP_SERVERS).map(|i| (format!("s{i}"), stdio("srv"))).collect(),
+            ..AgentConfig::default()
+        };
+        assert!(matches!(
+            too_many.validate(Role::Developer),
+            Err(AgentError::TooManyServers { .. })
+        ));
     }
 
     #[test]
