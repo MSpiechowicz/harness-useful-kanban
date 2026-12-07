@@ -22,6 +22,9 @@ pub const DEFAULT_REMOTE: &str = "origin";
 /// The branch on the remote an approved ticket is merged into when the config names none.
 pub const DEFAULT_BASE_BRANCH: &str = "main";
 
+/// The most secret references a project declares.
+pub const MAX_SECRETS: usize = 50;
+
 /// Why a `[project]` table is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProjectError {
@@ -39,6 +42,11 @@ pub enum ProjectError {
 
     #[error("`project.base_branch` must be 1 to {MAX_REF_CHARS} characters without whitespace, not starting with `-`")]
     BaseBranch,
+
+    #[error(
+        "`project.secrets` must be at most {MAX_SECRETS} references, each 1 to {MAX_REF_CHARS} characters without whitespace, not starting with `-`"
+    )]
+    Secrets,
 }
 
 /// The repository jobs work in, and where approved tickets are merged and pushed.
@@ -50,6 +58,8 @@ pub struct Project {
     pub remote: String,
     /// The branch on `remote` an approved ticket is merged into.
     pub base_branch: String,
+    /// The secret references the project declares, names only (`op://…`, `vault://…#…`); values never live here.
+    pub secrets: Vec<String>,
 }
 
 impl Default for Project {
@@ -59,6 +69,7 @@ impl Default for Project {
             base_ref: DEFAULT_BASE_REF.to_owned(),
             remote: DEFAULT_REMOTE.to_owned(),
             base_branch: DEFAULT_BASE_BRANCH.to_owned(),
+            secrets: Vec::new(),
         }
     }
 }
@@ -71,6 +82,7 @@ pub(crate) struct ProjectFile {
     base_ref: Option<String>,
     remote: Option<String>,
     base_branch: Option<String>,
+    secrets: Option<Vec<String>>,
 }
 
 impl ProjectFile {
@@ -103,11 +115,18 @@ impl ProjectFile {
             Some(_) => return Err(ProjectError::BaseBranch),
         };
 
+        let secrets = self.secrets.unwrap_or_default();
+
+        if secrets.len() > MAX_SECRETS || secrets.iter().any(|name| !is_ref_name(name)) {
+            return Err(ProjectError::Secrets);
+        }
+
         Ok(Project {
             repo: self.repo,
             base_ref,
             remote,
             base_branch,
+            secrets,
         })
     }
 }

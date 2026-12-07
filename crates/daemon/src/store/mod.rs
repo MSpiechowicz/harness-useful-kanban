@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use harness_useful_kanban_protocol::{Harness, JobEvent, RuntimeKind, Station};
 use rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 pub use activity::Actor;
@@ -25,8 +25,8 @@ pub use job_events::{MAX_EVENT_BYTES, MAX_EVENTS_PER_JOB};
 use crate::db::{self, DbError};
 use crate::events::EventHub;
 use crate::model::{
-    ActivityEvent, ActivityPage, Board, Job, JobEventNotice, JobEventPage, JobEventRow, JobPage, JobState, Preferences,
-    SquadStatus, Theme, Ticket, TicketSummary, now_millis,
+    Activity, ActivityEvent, ActivityPage, Board, Job, JobEventNotice, JobEventPage, JobEventRow, JobPage, JobState,
+    Preferences, SquadStatus, Theme, Ticket, TicketSummary, now_millis,
 };
 use crate::squad::Squad;
 
@@ -201,6 +201,54 @@ impl Store {
             hub.publish(event);
 
             tickets::get(conn, ticket_id)
+        })
+        .await
+    }
+
+    /// Logs a secret request as a `secret.requested` row with the name only — never a value (design 9: MCP carries
+    /// names and requests only). `ticket` is the ticket it is about, when there is one; a missing ticket is
+    /// [`StoreError::NotFound`]. Returns the row.
+    pub async fn request_secret(
+        &self,
+        actor: Actor,
+        ticket: Option<i64>,
+        name: String,
+    ) -> Result<Activity, StoreError> {
+        self.run(move |conn, hub| {
+            let (ticket_id, station, round, summary) = match ticket {
+                Some(id) => {
+                    let found = tickets::get(conn, id)?;
+
+                    (
+                        Some(id),
+                        Some(found.summary.station),
+                        Some(found.summary.round),
+                        Some(found.summary),
+                    )
+                }
+                None => (None, None, None, None),
+            };
+
+            let row = activity::insert(
+                conn,
+                now_millis(),
+                &activity::NewActivity {
+                    actor,
+                    ticket_id,
+                    kind: "secret.requested",
+                    station,
+                    round,
+                    summary: format!("Requested the secret `{name}`"),
+                    data: json!({ "name": name }),
+                },
+            )?;
+
+            hub.publish(ActivityEvent {
+                activity: row.clone(),
+                ticket: summary,
+            });
+
+            Ok(row)
         })
         .await
     }

@@ -152,6 +152,14 @@ struct TaskDone {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct SecretRequest {
+    /// The secret's reference, like `op://Dev/app-db/url`. A name only, never a value.
+    name: String,
+    /// The ticket the request is about, when there is one.
+    ticket: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ActivityFilter {
     /// Only the activity of this ticket.
     ticket: Option<i64>,
@@ -326,6 +334,21 @@ impl Kanban {
     }
 
     #[tool(
+        description = "List the secret references the project declares — names only, never values.",
+        annotations(read_only_hint = true)
+    )]
+    async fn secret_list(&self) -> Result<CallToolResult, ErrorData> {
+        reply(Ok(json!({ "names": self.project.secrets })))
+    }
+
+    #[tool(
+        description = "Request a secret the job needs but does not have. Only the name travels (never a value); the request lands in the activity log as `secret.requested` for the user to provide out of band."
+    )]
+    async fn secret_request(&self, Parameters(args): Parameters<SecretRequest>) -> Result<CallToolResult, ErrorData> {
+        reply(self.request_secret(args).await)
+    }
+
+    #[tool(
         description = "Queue a job for a ticket at its current station: the role that works the station runs it. Only the spec, design, dev, test and review stations have a role, and a ticket can have one open job at a time. A job waits in the queue until a runner takes it."
     )]
     async fn job_dispatch(&self, Parameters(args): Parameters<DispatchJob>) -> Result<CallToolResult, ErrorData> {
@@ -496,6 +519,19 @@ impl Kanban {
             )
             .await
             .map_err(|error| job_failure(error, args.job))
+    }
+
+    /// Logs the secret request; a missing ticket is the caller's to fix.
+    async fn request_secret(&self, args: SecretRequest) -> Result<crate::model::Activity, Failure> {
+        validate::secret_name(&args.name)?;
+
+        self.store
+            .request_secret(Actor::Mcp, args.ticket, args.name)
+            .await
+            .map_err(|error| match (error, args.ticket) {
+                (StoreError::NotFound, Some(id)) => Failure::Rejected(format!("ticket {id} was not found")),
+                (other, _) => Failure::from(other),
+            })
     }
 
     async fn activity(&self, args: ActivityFilter) -> Result<ActivityPage, Failure> {

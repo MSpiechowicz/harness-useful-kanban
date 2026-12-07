@@ -288,7 +288,7 @@ async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has(
 }
 
 #[tokio::test]
-async fn the_server_offers_exactly_the_thirteen_board_tools() {
+async fn the_server_offers_exactly_the_fifteen_board_tools() {
     let daemon = Daemon::new();
 
     let reply = send(&daemon, "tools/list", json!({})).await;
@@ -302,6 +302,8 @@ async fn the_server_offers_exactly_the_thirteen_board_tools() {
             "activity_list",
             "board_list",
             "job_dispatch",
+            "secret_list",
+            "secret_request",
             "task_answer",
             "task_ask",
             "task_done",
@@ -324,6 +326,7 @@ async fn the_server_offers_exactly_the_thirteen_board_tools() {
     assert_eq!(by_name("ticket_get")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("activity_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("task_get")["annotations"]["readOnlyHint"], true);
+    assert_eq!(by_name("secret_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("ticket_move")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_route")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_spec")["annotations"]["idempotentHint"], true);
@@ -996,5 +999,74 @@ async fn task_done_without_a_head_reads_the_branch_in_the_project_repository() {
     assert_eq!(
         done["head"], tip,
         "the head is the branch tip in the project repository"
+    );
+}
+
+#[tokio::test]
+async fn secret_list_returns_the_declared_names_and_nothing_else() {
+    use harness_useful_kanban::project::Project;
+    use harness_useful_kanban::squad::Squad;
+
+    let daemon = Daemon::configured(Squad::default(), |state| {
+        state.with_project(Project {
+            secrets: vec![
+                "op://Dev/app-db/url".to_owned(),
+                "vault://kv/test/stripe#key".to_owned(),
+            ],
+            ..Project::default()
+        })
+    });
+
+    let list = parsed(&call(&daemon, "secret_list", json!({})).await);
+    assert_eq!(
+        list["names"],
+        json!(["op://Dev/app-db/url", "vault://kv/test/stripe#key"])
+    );
+
+    // A daemon that declares none lists none.
+    let empty = Daemon::new();
+    let list = parsed(&call(&empty, "secret_list", json!({})).await);
+    assert_eq!(list["names"], json!([]));
+}
+
+#[tokio::test]
+async fn secret_request_logs_the_name_only_as_secret_requested() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+
+    let row = parsed(
+        &call(
+            &daemon,
+            "secret_request",
+            json!({ "name": "op://Dev/app-db/url", "ticket": 1 }),
+        )
+        .await,
+    );
+    assert_eq!(row["kind"], "secret.requested");
+    assert_eq!(row["actor"], "mcp");
+    assert_eq!(row["ticket_id"], 1);
+    assert_eq!(row["data"], json!({ "name": "op://Dev/app-db/url" }));
+
+    // Without a ticket the row is not about one.
+    let row = parsed(&call(&daemon, "secret_request", json!({ "name": "vault://kv/x#y" })).await);
+    assert_eq!(row["kind"], "secret.requested");
+    assert_eq!(row["ticket_id"], Value::Null);
+
+    // It shows in the activity log, newest first.
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "secret.requested");
+    assert_eq!(rows[0]["data"]["name"], "vault://kv/x#y");
+
+    // A bad name is refused, and a missing ticket is a tool error; neither logs a row.
+    let bad = call(&daemon, "secret_request", json!({ "name": "two words" })).await;
+    assert_eq!(bad["isError"], true);
+    assert_refused(
+        &call(&daemon, "secret_request", json!({ "name": "op://x", "ticket": 42 })).await,
+        "ticket 42 was not found",
+    );
+    assert_eq!(
+        activity_rows(&daemon).await.len(),
+        3,
+        "only the two good requests and the creation"
     );
 }

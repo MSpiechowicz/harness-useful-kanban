@@ -30,7 +30,10 @@ Milestones follow [design.md](design.md) section 15.
       progress/ask events to a running job's log (refused when the job is not running); `task_done` finishes a running
       job as done, logged as actor `mcp`, with `head` given or read from the project repository's branch
       (`forge::branch_head`). Scoping the calls to the caller's own job waits for per-job tokens.
-- [ ] MCP tools for secrets: `secret_list`, `secret_request` (MCP, design 13)
+- [x] MCP tools for secrets: `secret_list`, `secret_request` (MCP, design 13). Delivered 2026-12-07, names only
+      (design 9: values never cross MCP): `[project] secrets` declares the reference names, `secret_list` returns
+      them, and `secret_request` logs a `secret.requested` activity row (actor `mcp`, ticket optional) for the user
+      to provide out of band. Providers and per-job resolution are the v1 "Secrets" item.
 - [ ] `ticket_list` with filters over MCP (MCP)
 - [ ] Validate PM-driven moves against the section-5 flow; manual moves to any station bypass it today (WS risks)
 

@@ -35,13 +35,13 @@ impl Actor {
 
 const ACTIVITY_COLUMNS: &str = "id, at, ticket_id, kind, actor, station, round, summary, data";
 
-/// A row to append.
+/// A row to append. `ticket_id`, `station` and `round` are none for rows about no ticket (a secret request, say).
 pub(super) struct NewActivity {
     pub actor: Actor,
-    pub ticket_id: i64,
+    pub ticket_id: Option<i64>,
     pub kind: &'static str,
-    pub station: Station,
-    pub round: i64,
+    pub station: Option<Station>,
+    pub round: Option<i64>,
     pub summary: String,
     pub data: Value,
 }
@@ -56,7 +56,7 @@ pub(super) fn insert(conn: &Connection, at: i64, row: &NewActivity) -> Result<Ac
             row.ticket_id,
             row.kind,
             row.actor.as_str(),
-            row.station.as_str(),
+            row.station.map(|station| station.as_str()),
             row.round,
             row.summary,
             row.data.to_string()
@@ -66,11 +66,11 @@ pub(super) fn insert(conn: &Connection, at: i64, row: &NewActivity) -> Result<Ac
     Ok(Activity {
         id: conn.last_insert_rowid(),
         at: rfc3339(at),
-        ticket_id: Some(row.ticket_id),
+        ticket_id: row.ticket_id,
         kind: row.kind.to_owned(),
         actor: row.actor.as_str().to_owned(),
-        station: Some(row.station.as_str().to_owned()),
-        round: Some(row.round),
+        station: row.station.map(|station| station.as_str().to_owned()),
+        round: row.round,
         summary: row.summary.clone(),
         data: row.data.clone(),
     })

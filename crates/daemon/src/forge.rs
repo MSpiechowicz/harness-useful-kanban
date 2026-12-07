@@ -346,6 +346,7 @@ mod tests {
             base_ref: "main".to_owned(),
             remote: "origin".to_owned(),
             base_branch: "main".to_owned(),
+            ..Project::default()
         }
     }
 

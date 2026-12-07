@@ -349,12 +349,23 @@ fn the_project_names_the_repository_the_base_ref_and_where_approved_tickets_are_
     assert_eq!(defaults.project.remote, "origin");
     assert_eq!(defaults.project.base_branch, "main");
 
+    let secrets =
+        resolve_file("[project]\nsecrets = [\"op://Dev/app-db/url\", \"vault://kv/test/stripe#key\"]\n").unwrap();
+    assert_eq!(
+        secrets.project.secrets,
+        vec![
+            "op://Dev/app-db/url".to_owned(),
+            "vault://kv/test/stripe#key".to_owned()
+        ]
+    );
+
     let none = resolve_file("").unwrap();
     assert_eq!(none.project, Project::default());
     assert_eq!(none.project.repo, None);
     assert_eq!(none.project.base_ref, "HEAD");
     assert_eq!(none.project.remote, "origin");
     assert_eq!(none.project.base_branch, "main");
+    assert!(none.project.secrets.is_empty());
 }
 
 #[test]
@@ -389,6 +400,9 @@ fn a_bad_project_is_an_error_that_names_the_field() {
             "[project]\nbase_branch = \"--force\"\n".to_owned(),
             "project.base_branch",
         ),
+        ("[project]\nsecrets = [\"\"]\n".to_owned(), "project.secrets"),
+        ("[project]\nsecrets = [\"a b\"]\n".to_owned(), "project.secrets"),
+        ("[project]\nsecrets = [\"--force\"]\n".to_owned(), "project.secrets"),
     ] {
         let error = resolve_file(&text).unwrap_err();
 

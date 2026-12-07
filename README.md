@@ -114,9 +114,12 @@ token as the API, as a bearer header; a session cookie is refused. The tools are
 acceptance criteria, stored on the ticket), `ticket_route` (move the ticket to its next station) and `task_answer`
 (answer a worker's question into the ticket's decisions log), and the worker's `task_get` (a job and its ticket —
 the handoff packet), `task_update` (progress into the job's log), `task_ask` (ask, then end the turn) and `task_done`
-(finish the job; the head commit is read from the project repository when not given). A ticket made or moved this
-way, or a job queued or finished this way, shows on the board at once and is logged with the actor `mcp`. Per-job
-scoped tokens come later: today one token gives every MCP caller full board rights.
+(finish the job; the head commit is read from the project repository when not given), plus `secret_list` and
+`secret_request` for secrets — names only, never values: the project declares its references as
+`[project] secrets = ["op://Dev/app-db/url", …]` and `secret_request` records a missing one in the activity log as
+`secret.requested` for you to provide out of band. A ticket made or moved this way, or a job queued or finished this
+way, shows on the board at once and is logged with the actor `mcp`. Per-job scoped tokens come later: today one token
+gives every MCP caller full board rights.
 
 With Claude Code:
 

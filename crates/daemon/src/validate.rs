@@ -45,6 +45,24 @@ pub fn ticket_text(field: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A secret reference name: 1 to [`crate::project::MAX_REF_CHARS`] characters, no whitespace or control characters,
+/// not starting with `-`. A name only, never a value.
+pub fn secret_name(name: &str) -> Result<(), String> {
+    let bad = name.is_empty()
+        || name.chars().count() > crate::project::MAX_REF_CHARS
+        || name.starts_with('-')
+        || name.chars().any(|c| c.is_whitespace() || c.is_control());
+
+    if bad {
+        return Err(format!(
+            "the secret name must be 1 to {} characters without whitespace, not starting with `-`",
+            crate::project::MAX_REF_CHARS
+        ));
+    }
+
+    Ok(())
+}
+
 /// The page size asked for: [`DEFAULT_PAGE`] by default, at most [`MAX_PAGE`], at least 1.
 pub fn page_size(limit: Option<i64>) -> Result<usize, String> {
     match limit {

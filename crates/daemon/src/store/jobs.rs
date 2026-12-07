@@ -519,10 +519,10 @@ fn record(
         now,
         &NewActivity {
             actor,
-            ticket_id: job.ticket_id,
+            ticket_id: Some(job.ticket_id),
             kind,
-            station: job.station,
-            round: job.round,
+            station: Some(job.station),
+            round: Some(job.round),
             summary,
             data: json!({ "job": job }),
         },
