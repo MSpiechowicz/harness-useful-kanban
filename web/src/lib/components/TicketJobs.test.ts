@@ -50,7 +50,7 @@ afterEach(() => {
 describe('the log of a job', () => {
   it('is open while the job runs and shows its history', async () => {
     stubDaemon(
-      [job(1, { state: 'running', seat: 'developer-1' })],
+      [job(1, { state: 'running', seat: 'backend-1' })],
       [
         jobEvent(1, { type: 'progress', text: 'Session started' }),
         jobEvent(2, { type: 'tool', name: 'Bash', detail: 'git status' }),

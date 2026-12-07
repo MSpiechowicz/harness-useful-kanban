@@ -121,7 +121,7 @@ fn serve_refuses_a_squad_with_two_seats_and_names_the_field() {
     let dir = TempDir::new().unwrap();
     let data = dir.path().join("data");
     std::fs::create_dir(&data).unwrap();
-    std::fs::write(data.join("config.toml"), "[squad.developer]\nseats = 2\n").unwrap();
+    std::fs::write(data.join("config.toml"), "[squad.backend]\nseats = 2\n").unwrap();
 
     let output = run(
         &["serve", "--listen", "127.0.0.1:0", "--data-dir", data.to_str().unwrap()],
@@ -130,7 +130,7 @@ fn serve_refuses_a_squad_with_two_seats_and_names_the_field() {
     let stderr = String::from_utf8(output.stderr).unwrap();
 
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr.contains("squad.developer.seats"), "{stderr}");
+    assert!(stderr.contains("squad.backend.seats"), "{stderr}");
     assert!(
         !data.join("kanban.sqlite3").exists(),
         "it refused before opening the database"
@@ -266,7 +266,7 @@ fn serve_fails_the_jobs_that_were_running_when_the_daemon_last_stopped() {
     seeded
         .execute(
             "INSERT INTO jobs (ticket_id, station, role, round, attempt, seat, harness, state, created_at, started_at, updated_at)
-             VALUES (1, 'dev', 'developer', 0, 1, 'developer-1', 'claude', 'running', 1, 1, 1)",
+             VALUES (1, 'dev', 'backend', 0, 1, 'backend-1', 'claude', 'running', 1, 1, 1)",
             [],
         )
         .unwrap();

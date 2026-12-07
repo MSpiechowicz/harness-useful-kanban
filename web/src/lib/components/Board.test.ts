@@ -10,7 +10,7 @@ import { nextTicketId } from './boardNavigation';
 const tickets = [
   ticket(1, 'backlog'),
   ticket(2, 'backlog'),
-  ticket(3, 'dev', { job: badge(job(1, { state: 'running', seat: 'developer-1' })) }),
+  ticket(3, 'dev', { job: badge(job(1, { state: 'running', seat: 'backend-1' })) }),
   ticket(4, 'done', { round: 2 }),
 ];
 
@@ -29,10 +29,58 @@ function card(id: number): HTMLElement {
 }
 
 describe('Board', () => {
-  it('renders the eleven station columns', () => {
+  it('renders the nine columns of the board, with the stations that share a team grouped', () => {
     render(Board);
 
-    expect(screen.getAllByRole('region')).toHaveLength(11);
+    expect(screen.getAllByRole('region')).toHaveLength(9);
+    expect(screen.getByRole('heading', { name: 'Backlog' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Spec' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Development' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Test' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Review' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Awaiting approval' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Merge' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Done' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Cancelled' })).toBeInTheDocument();
+  });
+
+  it('names the agents that work a column in its header', () => {
+    render(Board);
+
+    const spec = screen.getByRole('heading', { name: 'Spec' }).closest('section')!;
+    expect(spec).toHaveTextContent('Scout');
+    expect(spec).toHaveTextContent('Planner');
+    expect(spec).toHaveTextContent('Designer');
+
+    const dev = screen.getByRole('heading', { name: 'Development' }).closest('section')!;
+    expect(dev).toHaveTextContent('Backend');
+    expect(dev).toHaveTextContent('Frontend');
+
+    const review = screen.getByRole('heading', { name: 'Review' }).closest('section')!;
+    expect(review).toHaveTextContent('Reviewer');
+    expect(review).toHaveTextContent('Security reviewer');
+  });
+
+  it('puts the spec and design tickets in the one Spec column, tagged by station', () => {
+    board.stations = snapshot([ticket(1, 'backlog'), ticket(5, 'spec'), ticket(6, 'design'), ticket(7, 'security_review'), ticket(8, 'review')]).stations;
+    render(Board);
+
+    const spec = screen.getByRole('heading', { name: 'Spec' }).closest('section')!;
+    expect(spec.querySelector('[data-ticket-id="5"]')).not.toBeNull();
+    expect(spec.querySelector('[data-ticket-id="6"]')).not.toBeNull();
+    expect(card(5)).toHaveTextContent('Spec');
+    expect(card(6)).toHaveTextContent('Design');
+
+    const review = screen.getByRole('heading', { name: 'Review' }).closest('section')!;
+    expect(review.querySelector('[data-ticket-id="7"]')).not.toBeNull();
+    expect(review.querySelector('[data-ticket-id="8"]')).not.toBeNull();
+    expect(card(7)).toHaveTextContent('Security review');
+    expect(card(8)).toHaveTextContent('Review');
+
+    // A single-station column does not tag its cards.
+    const backlog = screen.getByRole('heading', { name: 'Backlog' }).closest('section')!;
+    expect(card(1).closest('section')).toBe(backlog);
+    expect(card(1)).not.toHaveTextContent('Backlog');
   });
 
   it('shows a round only when it is above zero', () => {
@@ -46,7 +94,7 @@ describe('Board', () => {
   it('shows the job role and state on a card that has a job, and nothing on one that has none', () => {
     render(Board);
 
-    expect(card(3)).toHaveTextContent('Developer');
+    expect(card(3)).toHaveTextContent('Backend');
     expect(card(3)).toHaveTextContent(/job running/i);
     expect(card(1)).not.toHaveTextContent(/job/i);
   });

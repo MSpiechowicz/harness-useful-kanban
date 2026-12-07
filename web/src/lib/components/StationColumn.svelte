@@ -1,26 +1,33 @@
 <script lang="ts">
-  import type { BoardStation } from '$lib/api/types';
+  import { ROLE_LABELS } from '$lib/jobs';
+  import type { ColumnView } from '$lib/columns';
 
   import TicketCard from './TicketCard.svelte';
 
-  let { station, tabbableId }: { station: BoardStation; tabbableId: number | null } = $props();
+  let { view, tabbableId }: { view: ColumnView; tabbableId: number | null } = $props();
+
+  // In a column that groups several stations, the card carries its station as a tag.
+  const multiStation = $derived(view.column.stations.length > 1);
 </script>
 
 <section
-  aria-labelledby="station-{station.id}"
+  aria-labelledby="column-{view.column.id}"
   class="flex min-h-0 max-w-(--column-max) min-w-(--column-min) flex-1 basis-0 flex-col rounded-md border border-line bg-surface-1"
 >
-  <header class="flex items-baseline justify-between px-3 pt-3 pb-2">
-    <h2 id="station-{station.id}" class="text-sm text-fg-2">{station.label}</h2>
-    {#if station.tickets.length > 0}
-      <span class="text-xs text-fg-3">{station.tickets.length}</span>
+  <header class="flex flex-wrap items-baseline gap-x-2 px-3 pt-3 pb-2">
+    <h2 id="column-{view.column.id}" class="text-sm text-fg-2">{view.column.label}</h2>
+    {#each view.column.roles as role (role)}
+      <span class="rounded-sm border border-line px-1 text-[10px] text-fg-3">{ROLE_LABELS[role]}</span>
+    {/each}
+    {#if view.tickets.length > 0}
+      <span class="ml-auto text-xs text-fg-3">{view.tickets.length}</span>
     {/if}
   </header>
 
   <ul class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
-    {#each station.tickets as ticket (ticket.id)}
+    {#each view.tickets as ticket (ticket.id)}
       <li>
-        <TicketCard {ticket} tabbable={ticket.id === tabbableId} />
+        <TicketCard {ticket} tabbable={ticket.id === tabbableId} stationLabel={multiStation ? view.stationLabels[ticket.station] : undefined} />
       </li>
     {/each}
   </ul>

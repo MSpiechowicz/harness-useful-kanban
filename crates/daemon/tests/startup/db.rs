@@ -139,8 +139,8 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
 
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
-    assert_eq!(user_version(&conn), 7);
-    assert_eq!(db::supported_version(), 7);
+    assert_eq!(user_version(&conn), 9);
+    assert_eq!(db::supported_version(), 9);
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_data
         )
         .unwrap();
 
-    assert_eq!(user_version(&conn), 7);
+    assert_eq!(user_version(&conn), 9);
     assert_eq!(
         (runtime.as_str(), branch, head, effort, image),
         ("process", None, None, None, None)
@@ -256,7 +256,7 @@ fn migration_five_adds_the_agent_column_with_an_empty_default_and_keeps_the_jobs
         .query_row("SELECT agent FROM jobs WHERE id = 1", [], |row| row.get(0))
         .unwrap();
 
-    assert_eq!(user_version(&conn), 7);
+    assert_eq!(user_version(&conn), 9);
     assert_eq!(agent, "{}");
     // The JSON check is enforced.
     assert!(
@@ -278,7 +278,7 @@ fn the_database_rejects_a_second_open_job_for_a_ticket_but_not_a_second_finished
     let insert = |attempt: i64, state: &str| {
         conn.execute(
             "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
-             VALUES (1, 'dev', 'developer', 0, ?1, 'claude', ?2, 1, 1)",
+             VALUES (1, 'dev', 'backend', 0, ?1, 'claude', ?2, 1, 1)",
             rusqlite::params![attempt, state],
         )
     };
@@ -298,7 +298,7 @@ fn the_database_rejects_a_second_open_job_for_a_ticket_but_not_a_second_finished
     assert!(insert(7, "sleeping").is_err());
     let backlog = conn.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
-         VALUES (1, 'backlog', 'developer', 0, 1, 'claude', 'done', 1, 1)",
+         VALUES (1, 'backlog', 'backend', 0, 1, 'claude', 'done', 1, 1)",
         [],
     );
     assert!(backlog.is_err());
@@ -334,7 +334,7 @@ fn migration_six_adds_the_spec_and_acceptance_columns_with_empty_defaults_and_ke
         })
         .unwrap();
 
-    assert_eq!(user_version(&conn), 7);
+    assert_eq!(user_version(&conn), 9);
     assert_eq!(spec, "");
     assert_eq!(acceptance, "");
 }
@@ -365,7 +365,7 @@ fn migration_seven_adds_security_review_and_cancelled_to_the_station_check_and_k
     drop(old);
 
     let conn = db::open(&path).unwrap();
-    assert_eq!(user_version(&conn), 7);
+    assert_eq!(user_version(&conn), 9);
 
     // The kept row survived the rebuild.
     let (title, station): (String, String) = conn
@@ -383,6 +383,102 @@ fn migration_seven_adds_security_review_and_cancelled_to_the_station_check_and_k
         .unwrap();
     assert!(
         conn.execute("UPDATE tickets SET station = 'limbo' WHERE id = 1", [])
+            .is_err()
+    );
+}
+
+#[test]
+fn migration_eight_adds_the_route_column_with_an_empty_default_and_keeps_the_tickets() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+        include_str!("../../src/db/migrations/006_spec.sql"),
+        include_str!("../../src/db/migrations/007_stations.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 7).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    let (title, route): (String, String) = conn
+        .query_row("SELECT title, route FROM tickets WHERE id = 1", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+
+    assert_eq!(user_version(&conn), 9);
+    assert_eq!(title, "Kept");
+    assert_eq!(route, "[]");
+}
+
+#[test]
+fn migration_nine_rebuilds_the_jobs_checks_for_the_new_stations_and_roles_and_keeps_the_jobs() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+        include_str!("../../src/db/migrations/006_spec.sql"),
+        include_str!("../../src/db/migrations/007_stations.sql"),
+        include_str!("../../src/db/migrations/008_route.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.execute(
+        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
+         VALUES (1, 'dev', 'developer', 0, 1, 'claude', 'done', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 8).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), 9);
+
+    // The old row survived; its role is still readable.
+    let (station, role): (String, String) = conn
+        .query_row("SELECT station, role FROM jobs WHERE id = 1", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(station, "dev");
+    assert_eq!(role, "backend", "the legacy developer role is translated");
+
+    // The new values are accepted, unknown ones refused.
+    conn.execute(
+        "UPDATE jobs SET station = 'security_review', role = 'security_reviewer' WHERE id = 1",
+        [],
+    )
+    .unwrap();
+    conn.execute("UPDATE jobs SET role = 'frontend' WHERE id = 1", [])
+        .unwrap();
+    assert!(conn.execute("UPDATE jobs SET role = 'chef' WHERE id = 1", []).is_err());
+    assert!(
+        conn.execute("UPDATE jobs SET station = 'limbo' WHERE id = 1", [])
             .is_err()
     );
 }

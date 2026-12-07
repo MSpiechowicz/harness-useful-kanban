@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn mcp_servers_are_validated() {
-        assert_eq!(config().validate(Role::Developer), Ok(()));
+        assert_eq!(config().validate(Role::Backend), Ok(()));
 
         let servers_only = AgentConfig {
             mcp_servers: config().mcp_servers.clone(),
@@ -510,7 +510,7 @@ mod tests {
         for name in ["", "a b", "a/b", &"n".repeat(MAX_SERVER_NAME_CHARS + 1)] {
             assert!(
                 matches!(
-                    with(name, stdio("srv")).validate(Role::Developer),
+                    with(name, stdio("srv")).validate(Role::Backend),
                     Err(AgentError::ServerName(_))
                 ),
                 "{name:?}"
@@ -520,7 +520,7 @@ mod tests {
         for command in ["", "--evil", &"c".repeat(MAX_COMMAND_CHARS + 1), "bad\ncmd"] {
             assert!(
                 matches!(
-                    with("srv", stdio(command)).validate(Role::Developer),
+                    with("srv", stdio(command)).validate(Role::Backend),
                     Err(AgentError::Command { .. })
                 ),
                 "{command:?}"
@@ -539,7 +539,7 @@ mod tests {
             ..AgentConfig::default()
         };
         assert!(matches!(
-            too_many_args.validate(Role::Developer),
+            too_many_args.validate(Role::Backend),
             Err(AgentError::TooManyArgs { .. })
         ));
 
@@ -551,7 +551,7 @@ mod tests {
                 env: BTreeMap::new(),
             },
         );
-        assert!(matches!(bad_arg.validate(Role::Developer), Err(AgentError::Arg { .. })));
+        assert!(matches!(bad_arg.validate(Role::Backend), Err(AgentError::Arg { .. })));
 
         for key in ["", "A=B", "1A", "a b"] {
             let server = McpServer::Stdio {
@@ -561,7 +561,7 @@ mod tests {
             };
             assert!(
                 matches!(
-                    with("srv", server).validate(Role::Developer),
+                    with("srv", server).validate(Role::Backend),
                     Err(AgentError::EnvName { .. })
                 ),
                 "{key:?}"
@@ -574,7 +574,7 @@ mod tests {
             env: BTreeMap::from([("A".to_owned(), "v".repeat(MAX_ENV_VALUE_CHARS + 1))]),
         };
         assert!(matches!(
-            with("srv", long_value).validate(Role::Developer),
+            with("srv", long_value).validate(Role::Backend),
             Err(AgentError::EnvValue { .. })
         ));
 
@@ -586,10 +586,7 @@ mod tests {
         ] {
             let server = McpServer::Http { url: url.to_owned() };
             assert!(
-                matches!(
-                    with("srv", server).validate(Role::Developer),
-                    Err(AgentError::Url { .. })
-                ),
+                matches!(with("srv", server).validate(Role::Backend), Err(AgentError::Url { .. })),
                 "{url:?}"
             );
         }
@@ -599,7 +596,7 @@ mod tests {
             ..AgentConfig::default()
         };
         assert!(matches!(
-            too_many.validate(Role::Developer),
+            too_many.validate(Role::Backend),
             Err(AgentError::TooManyServers { .. })
         ));
     }
@@ -626,14 +623,21 @@ mod tests {
 
     #[test]
     fn a_writing_role_accepts_a_full_config() {
-        for role in [Role::Developer, Role::Tester] {
+        for role in [Role::Backend, Role::Frontend, Role::Tester] {
             assert_eq!(config().validate(role), Ok(()));
         }
     }
 
     #[test]
     fn a_read_only_role_takes_no_mode_and_no_allowlist() {
-        for role in [Role::Pm, Role::Designer, Role::Reviewer] {
+        for role in [
+            Role::Pm,
+            Role::Scout,
+            Role::Planner,
+            Role::Designer,
+            Role::Reviewer,
+            Role::SecurityReviewer,
+        ] {
             let with_mode = AgentConfig {
                 permission_mode: Some("acceptEdits".to_owned()),
                 ..AgentConfig::default()
@@ -671,7 +675,7 @@ mod tests {
                 ..AgentConfig::default()
             };
             assert!(
-                matches!(config.validate(Role::Developer), Err(AgentError::Mode(_))),
+                matches!(config.validate(Role::Backend), Err(AgentError::Mode(_))),
                 "{mode:?}"
             );
         }
@@ -682,7 +686,7 @@ mod tests {
                 ..AgentConfig::default()
             };
             assert!(
-                matches!(config.validate(Role::Developer), Err(AgentError::Tool { .. })),
+                matches!(config.validate(Role::Backend), Err(AgentError::Tool { .. })),
                 "{tool:?}"
             );
         }
@@ -692,7 +696,7 @@ mod tests {
             ..AgentConfig::default()
         };
         assert!(matches!(
-            too_many.validate(Role::Developer),
+            too_many.validate(Role::Backend),
             Err(AgentError::TooManyTools { .. })
         ));
 

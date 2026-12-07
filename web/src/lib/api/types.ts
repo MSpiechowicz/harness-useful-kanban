@@ -18,7 +18,16 @@ export type StationId = (typeof STATION_IDS)[number];
 
 export type ThemePref = 'system' | 'light' | 'dark';
 
-export type Role = 'pm' | 'designer' | 'developer' | 'tester' | 'reviewer';
+export type Role =
+  | 'pm'
+  | 'scout'
+  | 'planner'
+  | 'designer'
+  | 'backend'
+  | 'frontend'
+  | 'tester'
+  | 'reviewer'
+  | 'security_reviewer';
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -108,6 +117,8 @@ export interface TicketSummary {
 
 export interface Ticket extends TicketSummary {
   description: string;
+  /** The PM's route: the stations the ticket will pass through; empty means the full train. */
+  route: StationId[];
   /** The PM's spec of the ticket; empty until written with `ticket_spec`. */
   spec: string;
   /** The acceptance criteria; empty until the PM writes them. */

@@ -61,7 +61,7 @@ describe('applyEvent', () => {
   it('shows a job transition on the card and clears the badge after a move', () => {
     const start = applyEvent(empty, { activity: activity(1), ticket: ticket(1, 'dev') });
     const queued = job(1);
-    const running = job(1, { state: 'running', seat: 'developer-1' });
+    const running = job(1, { state: 'running', seat: 'backend-1' });
 
     const afterQueued = applyEvent(start, {
       activity: activity(2, { kind: 'job.queued', data: { job: queued } }),
@@ -73,7 +73,7 @@ describe('applyEvent', () => {
       activity: activity(3, { kind: 'job.started', data: { job: running } }),
       ticket: ticket(1, 'dev', { updated_at: '2026-12-07T10:02:00Z', job: badge(running) }),
     });
-    expect(stationOf(afterStarted, 'dev').tickets[0].job).toMatchObject({ state: 'running', seat: 'developer-1' });
+    expect(stationOf(afterStarted, 'dev').tickets[0].job).toMatchObject({ state: 'running', seat: 'backend-1' });
 
     const afterMove = applyEvent(afterStarted, {
       activity: activity(4, { kind: 'ticket.moved' }),

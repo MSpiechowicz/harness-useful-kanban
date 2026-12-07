@@ -14,7 +14,7 @@ mod tickets;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use harness_useful_kanban_protocol::{Harness, JobEvent, RuntimeKind, Station};
+use harness_useful_kanban_protocol::{Harness, JobEvent, Role, RuntimeKind, Station};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -167,6 +167,18 @@ impl Store {
         .await
     }
 
+    /// Sets the PM's route for the ticket — the stations it will pass through, starting at the current one; empty
+    /// means the full train — logged as `actor`'s doing (`ticket.routed`).
+    pub async fn set_route(&self, actor: Actor, id: i64, stations: Vec<Station>) -> Result<Ticket, StoreError> {
+        self.run(move |conn, hub| {
+            let routed = tickets::set_route(conn, actor, id, stations, now_millis())?;
+            hub.publish(routed.event);
+
+            Ok(routed.ticket)
+        })
+        .await
+    }
+
     /// Writes the spec and/or the acceptance criteria of a ticket, logged as `actor`'s doing (`ticket.spec` with the
     /// fields that changed). Nothing new changes nothing and writes no row.
     pub async fn set_spec(
@@ -290,14 +302,15 @@ impl Store {
         self.run(|conn, _| tickets::board(conn)).await
     }
 
-    /// Queues a job for the ticket at its current station, logged as `actor`'s doing. A missing ticket is
-    /// [`StoreError::NotFound`]; a station without a role, or a ticket that has an open job, is
-    /// [`StoreError::Conflict`].
-    pub async fn dispatch_job(&self, actor: Actor, ticket: i64) -> Result<Job, StoreError> {
+    /// Queues a job for the ticket at its current station, logged as `actor`'s doing. `role` is the station's
+    /// default unless another role that serves the station is named (the frontend for dev, the scout for spec). A
+    /// missing ticket is [`StoreError::NotFound`]; a station without a role, a role that does not serve it, or a
+    /// ticket that has an open job, is [`StoreError::Conflict`].
+    pub async fn dispatch_job(&self, actor: Actor, ticket: i64, role: Option<Role>) -> Result<Job, StoreError> {
         let squad = Arc::clone(&self.squad);
 
         self.run(move |conn, hub| {
-            let queued = jobs::dispatch(conn, &squad, actor, ticket, now_millis())?;
+            let queued = jobs::dispatch(conn, &squad, actor, ticket, role, now_millis())?;
 
             publish(hub, queued.event);
 

@@ -5,6 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::http::header::LOCATION;
 use axum::response::{IntoResponse, Response};
+use harness_useful_kanban_protocol::Role;
 use serde::Deserialize;
 
 use super::extract::{ApiJson, ApiQuery};
@@ -17,6 +18,8 @@ use crate::validate;
 #[derive(Deserialize)]
 pub struct Dispatch {
     ticket: i64,
+    /// The role to run the job as; the station's default when left out (backend for dev, planner for spec).
+    role: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -27,10 +30,18 @@ pub struct ListParams {
     limit: Option<i64>,
 }
 
-/// `POST /api/jobs {"ticket": n}`: 201 with the queued job. 404 for a missing ticket, 409 for a station without a role
-/// or a ticket that has an open job.
+/// `POST /api/jobs {"ticket": n, "role"?: "frontend"}`: 201 with the queued job. 404 for a missing ticket, 409 for a
+/// station without a role, a role that does not serve it, or a ticket that has an open job.
 pub async fn dispatch(State(state): State<AppState>, ApiJson(body): ApiJson<Dispatch>) -> Result<Response, ApiError> {
-    let job = state.store.dispatch_job(Actor::User, body.ticket).await?;
+    let role = body
+        .role
+        .map(|name| {
+            name.parse::<Role>()
+                .map_err(|error| ApiError::invalid(error.to_string()))
+        })
+        .transpose()?;
+
+    let job = state.store.dispatch_job(Actor::User, body.ticket, role).await?;
     let location = format!("/api/jobs/{}", job.id);
 
     Ok((StatusCode::CREATED, [(LOCATION, location)], Json(job)).into_response())

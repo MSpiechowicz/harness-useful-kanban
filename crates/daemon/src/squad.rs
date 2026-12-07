@@ -81,20 +81,28 @@ pub enum SquadError {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Squad {
     pub pm: RoleConfig,
+    pub scout: RoleConfig,
+    pub planner: RoleConfig,
     pub designer: RoleConfig,
-    pub developer: RoleConfig,
+    pub backend: RoleConfig,
+    pub frontend: RoleConfig,
     pub tester: RoleConfig,
     pub reviewer: RoleConfig,
+    pub security_reviewer: RoleConfig,
 }
 
 impl Squad {
     pub fn role(&self, role: Role) -> &RoleConfig {
         match role {
             Role::Pm => &self.pm,
+            Role::Scout => &self.scout,
+            Role::Planner => &self.planner,
             Role::Designer => &self.designer,
-            Role::Developer => &self.developer,
+            Role::Backend => &self.backend,
+            Role::Frontend => &self.frontend,
             Role::Tester => &self.tester,
             Role::Reviewer => &self.reviewer,
+            Role::SecurityReviewer => &self.security_reviewer,
         }
     }
 }
@@ -109,10 +117,14 @@ pub fn seat_ids(role: Role, seats: u32) -> impl Iterator<Item = String> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SquadFile {
     pm: Option<RoleFile>,
+    scout: Option<RoleFile>,
+    planner: Option<RoleFile>,
     designer: Option<RoleFile>,
-    developer: Option<RoleFile>,
+    backend: Option<RoleFile>,
+    frontend: Option<RoleFile>,
     tester: Option<RoleFile>,
     reviewer: Option<RoleFile>,
+    security_reviewer: Option<RoleFile>,
 }
 
 /// A `[squad.<role>]` table as the file writes it.
@@ -165,10 +177,14 @@ impl SquadFile {
     pub(crate) fn resolve(self) -> Result<Squad, SquadError> {
         Ok(Squad {
             pm: resolve_role(Role::Pm, self.pm)?,
+            scout: resolve_role(Role::Scout, self.scout)?,
+            planner: resolve_role(Role::Planner, self.planner)?,
             designer: resolve_role(Role::Designer, self.designer)?,
-            developer: resolve_role(Role::Developer, self.developer)?,
+            backend: resolve_role(Role::Backend, self.backend)?,
+            frontend: resolve_role(Role::Frontend, self.frontend)?,
             tester: resolve_role(Role::Tester, self.tester)?,
             reviewer: resolve_role(Role::Reviewer, self.reviewer)?,
+            security_reviewer: resolve_role(Role::SecurityReviewer, self.security_reviewer)?,
         })
     }
 }

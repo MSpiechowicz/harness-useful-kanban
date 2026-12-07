@@ -55,11 +55,12 @@ function open() {
 
 describe('TicketDetail jobs', () => {
   it.each([
-    ['spec', 'PM'],
+    ['spec', 'Planner'],
     ['design', 'Designer'],
-    ['dev', 'Developer'],
+    ['dev', 'Backend'],
     ['test', 'Tester'],
     ['review', 'Reviewer'],
+    ['security_review', 'Security reviewer'],
   ] as const)('offers Dispatch at %s for the %s role', async (station, role) => {
     stubDaemon(station, { jobs: [] });
     open();
@@ -87,18 +88,18 @@ describe('TicketDetail jobs', () => {
     stubDaemon('dev', { jobs: [job(1, { state: 'failed', result: 'tests red' })] });
     open();
 
-    expect(await screen.findByRole('button', { name: 'Dispatch to Developer' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Dispatch to Backend' })).toBeInTheDocument();
     expect(screen.getByText('tests red')).toBeInTheDocument();
   });
 
   it('lists a job with its role, seat, harness, model and state', async () => {
-    stubDaemon('dev', { jobs: [job(1, { state: 'running', seat: 'developer-1', model: 'gpt-5', harness: 'codex' })] });
+    stubDaemon('dev', { jobs: [job(1, { state: 'running', seat: 'backend-1', model: 'gpt-5', harness: 'codex' })] });
     open();
 
     const item = (await screen.findByText('#1/dev/r1')).closest('li')!;
 
     expect(item).toHaveTextContent('Running');
-    expect(item).toHaveTextContent('developer-1');
+    expect(item).toHaveTextContent('backend-1');
     expect(item).toHaveTextContent('codex');
     expect(item).toHaveTextContent('gpt-5');
   });
@@ -108,7 +109,7 @@ describe('TicketDetail jobs', () => {
     const fetchMock = stubDaemon('dev', daemon);
     open();
 
-    const button = await screen.findByRole('button', { name: 'Dispatch to Developer' });
+    const button = await screen.findByRole('button', { name: 'Dispatch to Backend' });
     daemon.jobs = [job(9)];
     await fireEvent.click(button);
 
@@ -121,14 +122,14 @@ describe('TicketDetail jobs', () => {
     stubDaemon('dev', { jobs: [], dispatch: () => jsonResponse({ error: 'conflict', message: 'ticket already has an open job' }, 409) });
     open();
 
-    await fireEvent.click(await screen.findByRole('button', { name: 'Dispatch to Developer' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Dispatch to Backend' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('ticket already has an open job');
   });
 
   it('cancels an open job and shows a conflict inline when the daemon refuses', async () => {
     const daemon: Daemon = {
-      jobs: [job(1, { state: 'running', seat: 'developer-1' })],
+      jobs: [job(1, { state: 'running', seat: 'backend-1' })],
       cancel: () => jsonResponse({ error: 'conflict', message: 'job is already done' }, 409),
     };
     const fetchMock = stubDaemon('dev', daemon);
@@ -156,7 +157,7 @@ describe('TicketDetail jobs', () => {
     const item = (await screen.findByText('#1/dev/r1')).closest('li')!;
     expect(item).toHaveTextContent('Queued');
 
-    daemon.jobs = [job(1, { state: 'running', seat: 'developer-1' })];
+    daemon.jobs = [job(1, { state: 'running', seat: 'backend-1' })];
     board.apply({
       activity: { ...snapshotActivity(), kind: 'job.started' },
       ticket: ticket(1, 'dev', { updated_at: '2026-12-07T10:05:00Z', job: badge(daemon.jobs[0]) }),

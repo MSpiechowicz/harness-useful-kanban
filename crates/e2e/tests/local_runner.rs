@@ -68,7 +68,7 @@ impl World {
         git(&repo, &["commit", "--quiet", "-m", "first"]);
 
         let squad = Squad {
-            developer: RoleConfig {
+            backend: RoleConfig {
                 model: Some("opus".to_owned()),
                 effort: Some(Effort::High),
                 ..RoleConfig::default()
@@ -132,7 +132,10 @@ impl World {
             .await
             .unwrap();
 
-        self.store.dispatch_job(Actor::User, ticket.summary.id).await.unwrap()
+        self.store
+            .dispatch_job(Actor::User, ticket.summary.id, None)
+            .await
+            .unwrap()
     }
 
     /// The next live event of `job` that matches `wanted`, with the job's state at that moment.

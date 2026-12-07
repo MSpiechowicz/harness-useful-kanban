@@ -157,13 +157,16 @@ pub(super) fn page(conn: &Connection, query: JobQuery) -> Result<JobPage, StoreE
     Ok(JobPage { items, next_before })
 }
 
-/// Queues a job for the ticket at its current station, on what the station's role runs on: its harness, model, effort,
-/// runtime and agent config, all copied into the job so a later config change does not move what is already queued.
+/// Queues a job for the ticket at its current station, on what the role runs on: its harness, model, effort, runtime
+/// and agent config, all copied into the job so a later config change does not move what is already queued. `role` is
+/// the station's default role (backend for dev) unless the caller picks another role that serves the station (the
+/// frontend for dev).
 pub(super) fn dispatch(
     conn: &mut Connection,
     squad: &Squad,
     actor: Actor,
     ticket_id: i64,
+    role: Option<Role>,
     now: i64,
 ) -> Result<Changed, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -171,18 +174,34 @@ pub(super) fn dispatch(
     let ticket = tickets::get(&tx, ticket_id)?.summary;
     let station = ticket.station;
 
-    let Some(role) = Role::for_station(station) else {
-        let worked: Vec<&str> = Station::ALL
-            .iter()
-            .filter(|station| Role::for_station(**station).is_some())
-            .map(|station| station.as_str())
-            .collect();
+    let role = match role {
+        Some(role) => {
+            if !role.serves(station) {
+                return Err(StoreError::Conflict(format!(
+                    "the {role} role does not work the {} station",
+                    station.label()
+                )));
+            }
 
-        return Err(StoreError::Conflict(format!(
-            "the {} station has no role to run a job; jobs run at {}",
-            station.label(),
-            worked.join(", ")
-        )));
+            role
+        }
+        None => {
+            let Some(role) = Role::for_station(station) else {
+                let worked: Vec<&str> = Station::ALL
+                    .iter()
+                    .filter(|station| Role::for_station(**station).is_some())
+                    .map(|station| station.as_str())
+                    .collect();
+
+                return Err(StoreError::Conflict(format!(
+                    "the {} station has no role to run a job; jobs run at {}",
+                    station.label(),
+                    worked.join(", ")
+                )));
+            };
+
+            role
+        }
     };
 
     if let Some(open) = open_job(&tx, ticket_id)? {
@@ -494,7 +513,7 @@ pub(super) fn squad_status(conn: &Connection, squad: &Squad) -> Result<SquadStat
 
             RoleStatus {
                 role,
-                stations: vec![role.station()],
+                stations: role.station().into_iter().collect(),
                 harness: config.harness.as_str().to_owned(),
                 model: config.model.clone(),
                 effort: config.effort,

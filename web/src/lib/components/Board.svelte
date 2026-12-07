@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { groupStations } from '$lib/columns';
   import { board } from '$lib/stores/board.svelte';
 
   import { nextTicketId } from './boardNavigation';
@@ -7,7 +8,8 @@
   let root: HTMLElement | undefined = $state();
   let focusedId: number | null = $state(null);
 
-  const columns = $derived(board.stations.map((station) => station.tickets.map((ticket) => ticket.id)));
+  const views = $derived(groupStations(board.stations));
+  const columns = $derived(views.map((view) => view.tickets.map((ticket) => ticket.id)));
 
   // Roving tabindex: one card is in the tab order, the one last focused or else the first on the board.
   const tabbableId = $derived.by(() => {
@@ -53,8 +55,8 @@
     onfocusin={onFocusIn}
     onkeydown={onKeydown}
   >
-    {#each board.stations as station (station.id)}
-      <StationColumn {station} {tabbableId} />
+    {#each views as view (view.column.id)}
+      <StationColumn {view} {tabbableId} />
     {/each}
   </div>
 {/if}

@@ -33,7 +33,7 @@ type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 fn daemon() -> Daemon {
     Daemon::configured(
         Squad {
-            developer: RoleConfig {
+            backend: RoleConfig {
                 model: Some("opus".to_owned()),
                 effort: Some(Effort::High),
                 ..RoleConfig::default()
@@ -128,7 +128,7 @@ async fn dispatch(daemon: &Daemon, ticket: i64) -> Job {
     daemon
         .state
         .store
-        .dispatch_job(harness_useful_kanban::store::Actor::User, ticket)
+        .dispatch_job(harness_useful_kanban::store::Actor::User, ticket, None)
         .await
         .unwrap()
 }
@@ -318,7 +318,7 @@ async fn a_runner_is_given_a_dispatched_job_with_everything_it_needs() {
             "job_id": 1,
             "key": "#1/dev/r1",
             "ticket": { "id": 1, "title": "A ticket", "description": "" },
-            "role": "developer",
+            "role": "backend",
             "harness": "claude",
             "model": "opus",
             "effort": "high",
@@ -335,7 +335,7 @@ async fn a_runner_is_given_a_dispatched_job_with_everything_it_needs() {
     assert!(matches!(
         parsed,
         DaemonMessage::Start(boxed) if matches!(&*boxed, JobStart {
-            role: Role::Developer,
+            role: Role::Backend,
             runtime: Runtime::Process,
             ..
         })
@@ -350,7 +350,7 @@ async fn a_runner_is_given_a_dispatched_job_with_everything_it_needs() {
 
     let started = activity(&daemon, ticket).await.pop().unwrap();
     assert_eq!(started["actor"], "runner");
-    assert_eq!(started["data"]["job"]["seat"], "developer-1");
+    assert_eq!(started["data"]["job"]["seat"], "backend-1");
     assert_eq!(started["data"]["job"]["branch"], "kanban/1");
     assert_eq!(started["data"]["job"]["effort"], "high");
     assert_eq!(started["data"]["job"]["runtime"], "process");
@@ -387,7 +387,7 @@ async fn the_roles_agent_config_travels_in_job_start_and_stays_with_the_queued_j
     };
     let daemon = Daemon::configured(
         Squad {
-            developer: RoleConfig {
+            backend: RoleConfig {
                 agent: agent.clone(),
                 ..RoleConfig::default()
             },
@@ -448,7 +448,7 @@ async fn the_roles_agent_config_travels_in_job_start_and_stays_with_the_queued_j
 async fn a_runner_is_not_given_a_job_whose_harness_or_runtime_it_does_not_offer() {
     let daemon = Daemon::configured(
         Squad {
-            developer: RoleConfig {
+            backend: RoleConfig {
                 harness: Harness::Codex,
                 ..RoleConfig::default()
             },
@@ -487,7 +487,7 @@ async fn a_runner_is_not_given_a_job_whose_harness_or_runtime_it_does_not_offer(
 async fn a_runner_that_offers_docker_is_given_a_docker_job_with_its_image() {
     let daemon = Daemon::configured(
         Squad {
-            developer: RoleConfig {
+            backend: RoleConfig {
                 runtime: Runtime::Docker {
                     image: "rust:1".to_owned(),
                 },

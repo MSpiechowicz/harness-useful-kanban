@@ -357,7 +357,7 @@ mod tests {
                 title: "t".to_owned(),
                 description: String::new(),
             },
-            role: Role::Developer,
+            role: Role::Backend,
             harness: Harness::Claude,
             model: None,
             effort: None,

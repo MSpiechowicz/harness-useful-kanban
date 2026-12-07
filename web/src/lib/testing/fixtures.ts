@@ -60,7 +60,7 @@ export function job(id: number, overrides: Partial<Job> = {}): Job {
     key: `#1/dev/r1`,
     ticket_id: 1,
     station: 'dev',
-    role: 'developer',
+    role: 'backend',
     round: 0,
     attempt: 1,
     seat: null,

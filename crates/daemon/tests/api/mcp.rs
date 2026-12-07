@@ -364,15 +364,20 @@ async fn the_server_offers_exactly_the_sixteen_board_tools() {
     assert_eq!(by_name("ticket_route")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_spec")["annotations"]["idempotentHint"], true);
 
-    for tool in ["ticket_move", "ticket_route"] {
-        let stations = by_name(tool)["inputSchema"]["properties"]["station"]["enum"]
-            .as_array()
-            .unwrap();
-        assert_eq!(stations.len(), 11, "{tool}");
-        assert_eq!(stations[0], "backlog");
-        assert_eq!(stations[9], "done");
-        assert_eq!(stations[10], "cancelled");
-    }
+    let stations = by_name("ticket_move")["inputSchema"]["properties"]["station"]["enum"]
+        .as_array()
+        .unwrap();
+    assert_eq!(stations.len(), 11);
+    assert_eq!(stations[0], "backlog");
+    assert_eq!(stations[9], "done");
+    assert_eq!(stations[10], "cancelled");
+
+    let route_items = by_name("ticket_route")["inputSchema"]["properties"]["stations"]["items"]["enum"]
+        .as_array()
+        .unwrap();
+    assert_eq!(route_items.len(), 11);
+    assert_eq!(route_items[0], "backlog");
+    assert_eq!(route_items[10], "cancelled");
 }
 
 #[tokio::test]
@@ -384,7 +389,7 @@ async fn a_job_is_dispatched_over_mcp_as_mcp() {
     let job = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
     assert_eq!(job["id"], 1);
     assert_eq!(job["key"], "#1/dev/r1");
-    assert_eq!(job["role"], "developer");
+    assert_eq!(job["role"], "backend");
     assert_eq!(job["state"], "queued");
 
     let rows = activity_rows(&daemon).await;
@@ -431,6 +436,48 @@ async fn a_job_the_board_refuses_is_a_tool_error() {
     let missing = call(&daemon, "job_dispatch", json!({})).await;
     assert_eq!(missing["isError"], true);
     assert!(text(&missing).contains("missing field `ticket`"));
+}
+
+#[tokio::test]
+async fn job_dispatch_picks_the_role_that_serves_the_station() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+    walk_to(&daemon, 1, "dev").await;
+
+    // Dev defaults to the backend; the frontend can be picked explicitly — both work the dev station.
+    let frontend = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1, "role": "frontend" })).await);
+    assert_eq!(frontend["role"], "frontend");
+    assert_eq!(frontend["key"], "#1/dev/r1");
+
+    // A role that does not serve the station is refused.
+    let daemon2 = Daemon::new();
+    daemon2.create("Ticket").await;
+    walk_to(&daemon2, 1, "dev").await;
+    let refused = call(&daemon2, "job_dispatch", json!({ "ticket": 1, "role": "reviewer" })).await;
+    assert_refused(&refused, "the reviewer role does not work the Dev station");
+    let unknown = call(&daemon2, "job_dispatch", json!({ "ticket": 1, "role": "chef" })).await;
+    assert!(text(&unknown).starts_with("unknown role `chef`"), "{}", text(&unknown));
+
+    // Spec defaults to the planner; the scout can be picked for research-only work.
+    let daemon3 = Daemon::new();
+    daemon3.create("Ticket").await;
+    walk_to(&daemon3, 1, "spec").await;
+    let scout = parsed(&call(&daemon3, "job_dispatch", json!({ "ticket": 1, "role": "scout" })).await);
+    assert_eq!(scout["role"], "scout");
+    assert_eq!(scout["station"], "spec");
+
+    let daemon4 = Daemon::new();
+    daemon4.create("Ticket").await;
+    walk_to(&daemon4, 1, "spec").await;
+    let planner = parsed(&call(&daemon4, "job_dispatch", json!({ "ticket": 1 })).await);
+    assert_eq!(planner["role"], "planner");
+
+    // Security review has its own role.
+    let daemon5 = Daemon::new();
+    daemon5.create("Ticket").await;
+    walk_to(&daemon5, 1, "security_review").await;
+    let security = parsed(&call(&daemon5, "job_dispatch", json!({ "ticket": 1 })).await);
+    assert_eq!(security["role"], "security_reviewer");
 }
 
 #[tokio::test]
@@ -761,11 +808,11 @@ async fn ticket_spec_without_a_field_is_refused_and_a_missing_ticket_is_a_tool_e
 }
 
 #[tokio::test]
-async fn ticket_route_moves_the_ticket_as_mcp() {
+async fn ticket_move_moves_the_ticket_as_mcp() {
     let daemon = Daemon::new();
     daemon.create("Ticket").await;
 
-    let ticket = parsed(&call(&daemon, "ticket_route", json!({ "id": 1, "station": "spec" })).await);
+    let ticket = parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "spec" })).await);
     assert_eq!(ticket["station"], "spec");
 
     let rows = activity_rows(&daemon).await;
@@ -773,9 +820,96 @@ async fn ticket_route_moves_the_ticket_as_mcp() {
     assert_eq!(rows[0]["actor"], "mcp");
     assert_eq!(rows[0]["data"], json!({ "from": "backlog", "to": "spec" }));
 
-    let bad = call(&daemon, "ticket_route", json!({ "id": 1, "station": "limbo" })).await;
+    let bad = call(&daemon, "ticket_move", json!({ "id": 1, "station": "limbo" })).await;
     assert_eq!(bad["isError"], true);
     assert!(text(&bad).starts_with("unknown station `limbo`"));
+}
+
+#[tokio::test]
+async fn ticket_route_sets_the_route_the_later_moves_follow_as_mcp() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+    walk_to(&daemon, 1, "dev").await;
+
+    // The PM bypasses test and review for a small fix: the route starts at the current station and follows the train.
+    let ticket = parsed(
+        &call(
+            &daemon,
+            "ticket_route",
+            json!({ "id": 1, "stations": ["dev", "awaiting_approval", "merge", "done"] }),
+        )
+        .await,
+    );
+    assert_eq!(ticket["route"], json!(["dev", "awaiting_approval", "merge", "done"]));
+
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "ticket.routed");
+    assert_eq!(rows[0]["actor"], "mcp");
+    assert_eq!(
+        rows[0]["data"],
+        json!({ "route": ["dev", "awaiting_approval", "merge", "done"] })
+    );
+
+    // A route out of train order, or not starting at the ticket's station, is refused.
+    let bad = call(&daemon, "ticket_route", json!({ "id": 1, "stations": ["dev", "spec"] })).await;
+    assert_refused(&bad, "the route of #1 must start at Dev and follow the train order");
+    let other = call(&daemon, "ticket_route", json!({ "id": 1, "stations": ["spec", "dev"] })).await;
+    assert_refused(&other, "the route of #1 must start at Dev and follow the train order");
+    let unknown = call(
+        &daemon,
+        "ticket_route",
+        json!({ "id": 1, "stations": ["dev", "limbo"] }),
+    )
+    .await;
+    assert!(
+        text(&unknown).starts_with("unknown station `limbo`"),
+        "{}",
+        text(&unknown)
+    );
+
+    // Forward moves off the route are refused; on-route moves go through and consume the route.
+    let off = call(&daemon, "ticket_move", json!({ "id": 1, "station": "test" })).await;
+    assert_eq!(off["isError"], true);
+    assert!(
+        text(&off).contains("the flow does not allow #1 from Dev to Test"),
+        "{}",
+        text(&off)
+    );
+
+    let on = parsed(
+        &call(
+            &daemon,
+            "ticket_move",
+            json!({ "id": 1, "station": "awaiting_approval" }),
+        )
+        .await,
+    );
+    assert_eq!(on["station"], "awaiting_approval");
+    assert_eq!(on["route"], json!(["awaiting_approval", "merge", "done"]));
+
+    // Back to dev with findings is always allowed and leaves the route: it is consumed, the full train applies again.
+    let rework = parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await);
+    assert_eq!(rework["station"], "dev");
+    assert_eq!(rework["route"], json!([]));
+    let free = parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "test" })).await);
+    assert_eq!(free["station"], "test");
+
+    // Cancelled stays allowed on a route, and an empty route clears it.
+    walk_to(&daemon, 1, "dev").await;
+    call(&daemon, "ticket_route", json!({ "id": 1, "stations": ["dev", "done"] })).await;
+    let cancelled = parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "cancelled" })).await);
+    assert_eq!(cancelled["station"], "cancelled");
+
+    let daemon2 = Daemon::new();
+    daemon2.create("Ticket").await;
+    call(
+        &daemon2,
+        "ticket_route",
+        json!({ "id": 1, "stations": ["backlog", "dev"] }),
+    )
+    .await;
+    let cleared = parsed(&call(&daemon2, "ticket_route", json!({ "id": 1, "stations": [] })).await);
+    assert_eq!(cleared["route"], json!([]));
 }
 
 #[tokio::test]
@@ -788,7 +922,7 @@ async fn task_answer_logs_the_answer_with_the_newest_asked_question() {
     daemon
         .state
         .store
-        .dispatch_job(harness_useful_kanban::store::Actor::User, 1)
+        .dispatch_job(harness_useful_kanban::store::Actor::User, 1, None)
         .await
         .unwrap();
     let claimed = daemon
@@ -1167,7 +1301,7 @@ async fn pm_moves_follow_the_flow_forward_picks_back_to_dev_and_cancel() {
     assert_eq!(rework["station"], "dev");
 
     // To cancelled from anywhere: an agent found the ticket already implemented or no longer relevant.
-    let cancelled = parsed(&call(&daemon, "ticket_route", json!({ "id": 1, "station": "cancelled" })).await);
+    let cancelled = parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "cancelled" })).await);
     assert_eq!(cancelled["station"], "cancelled");
 
     // Cancelled is terminal: nothing leaves it over MCP.
@@ -1179,7 +1313,7 @@ async fn pm_moves_follow_the_flow_forward_picks_back_to_dev_and_cancel() {
     let daemon2 = Daemon::new();
     daemon2.create("Ticket").await;
     walk_to(&daemon2, 1, "done").await;
-    let out = call(&daemon2, "ticket_route", json!({ "id": 1, "station": "dev" })).await;
+    let out = call(&daemon2, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
     assert_eq!(out["isError"], true);
 
     // Manual moves on the board (REST) are not checked at all: cancelled can be moved out of by hand.

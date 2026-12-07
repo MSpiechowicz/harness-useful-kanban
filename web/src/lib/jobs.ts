@@ -1,20 +1,25 @@
 import type { JobEventData, JobEventRow, JobState, Role, StationId } from '$lib/api/types';
 
-/** The role that works a station; the other four stations (backlog, awaiting approval, merge, done) have none. */
+/** The role that works a station by default; the other stations (backlog, awaiting approval, merge, done, cancelled) have none. */
 const STATION_ROLES: Partial<Record<StationId, Role>> = {
-  spec: 'pm',
+  spec: 'planner',
   design: 'designer',
-  dev: 'developer',
+  dev: 'backend',
   test: 'tester',
   review: 'reviewer',
+  security_review: 'security_reviewer',
 };
 
 export const ROLE_LABELS: Record<Role, string> = {
   pm: 'PM',
+  scout: 'Scout',
+  planner: 'Planner',
   designer: 'Designer',
-  developer: 'Developer',
+  backend: 'Backend',
+  frontend: 'Frontend',
   tester: 'Tester',
   reviewer: 'Reviewer',
+  security_reviewer: 'Security reviewer',
 };
 
 export const STATE_LABELS: Record<JobState, string> = {

@@ -66,12 +66,22 @@ Resources are limited, so the user defines a fixed squad. A seat is capacity: it
 
 ```yaml
 squad:
-  pm:        { seats: 1, harness: claude,  model: claude-opus-5-5 }
-  designer:  { seats: 1, harness: gemini,  model: gemini-4-neon }
-  developer: { seats: 1, harness: codex }
-  tester:    { seats: 1, harness: claude,  model: claude-sonnet-5-5 }
-  reviewer:  { seats: 1, harness: claude,  model: claude-opus-5-5 }
+  pm:                 { seats: 1, harness: claude,  model: claude-opus-5-5 }
+  scout:              { seats: 1, harness: claude }                  # research only, reads the spec station
+  planner:            { seats: 1, harness: claude,  model: claude-opus-5-5 }
+  designer:           { seats: 1, harness: gemini,  model: gemini-4-neon }
+  backend:            { seats: 1, harness: codex }
+  frontend:           { seats: 1, harness: codex }
+  tester:             { seats: 1, harness: claude,  model: claude-sonnet-5-5 }
+  reviewer:           { seats: 1, harness: claude,  model: claude-opus-5-5 }
+  security_reviewer:  { seats: 1, harness: claude,  model: claude-opus-5-5 }
 ```
+
+The roles map onto the train: `scout` and `planner` serve Spec, `designer` serves Design, `backend` and `frontend`
+serve Dev (one ticket has one open job, but either role may take it — the orchestrator can run backend and frontend
+work on the same ticket in turn, or on different tickets), `tester` serves Test, `reviewer` serves Review and
+`security_reviewer` serves Security review. The PM serves no station. On the board the stations that share a team
+share a column: **Spec** (spec + design), **Development** (dev) and **Review** (review + security review).
 
 A role can also require runner labels (`requires: [gemini-login]`, `requires: [gpu]`). The daemon matches each job to a
 runner that has the CLI, the login and the labels.
@@ -87,13 +97,14 @@ Backlog → Spec (PM) → Design → Dev → Test → Review → Security review
 any station ──► Cancelled (terminal)
 ```
 
-- The PM pulls the next ticket from Backlog, writes the spec and acceptance criteria, and picks the stations per
-  ticket: a backend-only fix can skip Design, and the Security review runs only when the task needs it (the reviewer's
-  second pass on the same seat).
+- The PM pulls the next ticket from Backlog, writes the spec and acceptance criteria, and picks the route per ticket
+  (`ticket_route`): the stations the ticket will pass through, starting at the one it is in — a backend-only fix can
+  skip Design, and the Security review runs only when the task needs it. Stations left out are bypassed; later MCP
+  moves follow the route, and moving back to Dev with findings consumes it.
 - Test, Review or Security review failing sends the ticket back to Dev with the findings attached. At most 3 rounds
   per ticket, then the PM re-plans or escalates.
 - An agent that finds a ticket already implemented or no longer relevant moves it to Cancelled, which is terminal.
-- Tester and reviewer are separate seats from the developer. Nobody grades their own work.
+- Tester, reviewer and security reviewer are separate seats from the backend and frontend. Nobody grades their own work.
 - Awaiting approval is the only human step (section 10): the user reads the agents' reports (job results and the
   activity log on the ticket) and gives the green light, which moves it to Merge.
 
@@ -282,7 +293,7 @@ vendor's logs. MCP carries names and requests only.
 
 ```yaml
 env:
-  developer:
+  backend:
     DATABASE_URL:  op://Dev/app-db/url                  # 1Password
   tester:
     STRIPE_KEY:    vault://kv/test/stripe#key           # Vault / OpenBao
@@ -318,7 +329,7 @@ the daemon.
 |---|---|
 | PM | the board only |
 | Designer, Reviewer | read-only repo access |
-| Developer | commits on its own branch (the runner pushes it) + dev env set |
+| Backend / Frontend | commit on their own branch (the runner pushes it) + dev env set |
 | Tester | test env set, test credentials, the services it needs |
 | Daemon (not an agent) | merge rights |
 
@@ -371,7 +382,8 @@ Agents never hold merge rights. The board mirrors PR state and links straight to
 - All colours, spacing and motion come from design tokens, never values hard-coded in components, so both themes
   stay consistent and match the Harness family look.
 - Modern and clear: quiet surfaces, one accent colour, plenty of space, nothing shown before its value is known.
-- **Board:** columns are stations. A card shows the title, the seat working on it, the round, a live state dot, the
+- **Board:** columns group the stations that share a team (Spec = spec + design, Development = dev, Review = review +
+  security review) and name the roles that work the column in its header. A card shows the title, the seat working on it, the round, a live state dot, the
   budget used and a link to the PR once there is one.
 - **Ticket detail:** timeline of events, spec and acceptance criteria, decisions log, questions and answers, handoff
   packets, files and commits, test results, cost.
@@ -440,7 +452,7 @@ retention.
 | Tool | Who | Does |
 |---|---|---|
 | `board_list`, `ticket_get` | PM | read the board and one ticket |
-| `ticket_spec`, `ticket_route` | PM | write spec and acceptance, choose stations |
+| `ticket_spec`, `ticket_route` | PM | write spec and acceptance, set the route (the stations the ticket passes through) |
 | `job_dispatch` | PM | queue a job on a seat; returns at once |
 | `task_get` | worker | its own ticket's handoff packet |
 | `task_update`, `task_done` | worker | progress, result |

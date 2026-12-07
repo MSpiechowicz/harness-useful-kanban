@@ -295,7 +295,7 @@ async fn job_rows_stream_with_the_ticket_badge_live_and_in_replay() {
         ))
         .await;
 
-    let badge = json!({ "id": 1, "key": "#1/dev/r1", "role": "developer", "seat": null, "state": "queued" });
+    let badge = json!({ "id": 1, "key": "#1/dev/r1", "role": "backend", "seat": null, "state": "queued" });
 
     let queued = live.next().await.unwrap();
     assert_eq!(queued.event, "job.queued");
@@ -361,7 +361,7 @@ async fn running_job(daemon: &Daemon) {
             &json!({ "station": "dev" }),
         ))
         .await;
-    daemon.state.store.dispatch_job(Actor::User, 1).await.unwrap();
+    daemon.state.store.dispatch_job(Actor::User, 1, None).await.unwrap();
     daemon
         .state
         .store

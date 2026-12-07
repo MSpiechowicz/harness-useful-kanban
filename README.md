@@ -21,14 +21,19 @@ harness-useful-kanban token
 
 ## Configure the squad
 
-Each role (`pm`, `designer`, `developer`, `tester`, `reviewer`) works one station: `spec`, `design`, `dev`, `test` and
-`review`. A job queued for a ticket runs on its station's role, with what that role is set to run on: the harness,
-model, effort and runtime. Set them in the config file (`<data dir>/config.toml`, or `--config`); a role left out uses
-`claude` with no model, no effort and the `process` runtime. A change needs a restart, and a job already queued keeps
-what it was queued with.
+The squad has nine roles: `pm`, `scout`, `planner`, `designer`, `backend`, `frontend`, `tester`, `reviewer` and
+`security_reviewer`. Each works a station: `scout` and `planner` work `spec`, `designer` works `design`, `backend` and
+`frontend` work `dev` (one ticket has one open job, but either role can take it), `tester` works `test`, `reviewer`
+works `review` and `security_reviewer` works `security_review`; the `pm` serves no station. On the board the stations
+that share a team share a column: Spec (spec + design), Development (dev) and Review (review + security review). A job
+queued for a ticket runs on its station's default role (the planner for spec, the backend for dev), or on another role
+that serves the station when the dispatcher picks one (`role` on `job_dispatch`). A job runs with what its role is set
+to: the harness, model, effort and runtime. Set them in the config file (`<data dir>/config.toml`, or `--config`); a
+role left out uses `claude` with no model, no effort and the `process` runtime. A change needs a restart, and a job
+already queued keeps what it was queued with.
 
 ```toml
-[squad.developer]
+[squad.backend]
 seats = 1            # v0 runs exactly one seat per role
 harness = "codex"    # claude, codex, gemini, vibe or opencode
 model = "gpt-5"      # optional, 1 to 100 characters
@@ -49,20 +54,20 @@ Each role's agent can be configured on top of the safe defaults (`[squad.<role>.
 the default, and the whole config travels with the job in `job.start`, so a runner needs no per-role setup:
 
 ```toml
-[squad.developer.agent]
-permission_mode = "dontAsk"                  # optional; only the roles that write code (developer, tester) take one
+[squad.backend.agent]
+permission_mode = "dontAsk"                  # optional; only the roles that write code (backend, frontend, tester) take one
 allowed_tools = ["Bash(cargo test:*)"]      # optional; extra tools a writing role may use unasked
 disallowed_tools = ["Bash(git push:*)"]      # optional; tools no role may use at all
 claude_md = true                             # optional; append the repo's CLAUDE.md to the prompt (as prompt text, never as settings)
 prompt = "Always run the tests first."      # optional; an extra role instruction appended to the role prompt
 
-[squad.developer.agent.mcp_servers.memory]   # optional; the MCP servers the job loads, by name
+[squad.backend.agent.mcp_servers.memory]   # optional; the MCP servers the job loads, by name
 type = "stdio"                               # stdio (a command) or http (a url)
 command = "harness-memory"
 args = ["mcp"]                               # optional
 env = { DB = "team" }                        # optional; plain values in v0, secret references come with secrets
 
-[squad.developer.agent.mcp_servers.docs]
+[squad.backend.agent.mcp_servers.docs]
 type = "http"
 url = "https://mcp.example.com/mcp"
 ```
@@ -70,7 +75,7 @@ url = "https://mcp.example.com/mcp"
 The safe defaults every job gets, which this config only narrows or extends: no settings files, no customizations
 (`--safe-mode`), no MCP servers beyond the role's own (`--strict-mcp-config`, so the user's own servers — which may
 hold the board's token — stay unloaded), the git-only Bash allowlist for writing roles, and no Edit/Write tools for
-the read-only roles (pm, designer, reviewer). A read-only role cannot take a permission mode or an allowlist.
+the read-only roles (pm, scout, planner, designer, reviewer, security_reviewer). A read-only role cannot take a permission mode or an allowlist.
 
 The runner keeps a hard safety floor of its own, set by the machine owner at start: `bypassPermissions` is refused
 unless the runner runs with `--allow-bypass`, and a job asking for more than the floor (or for an unsafe value) is

@@ -18,7 +18,7 @@ async fn running_job() -> Daemon {
             &json!({ "station": "dev" }),
         ))
         .await;
-    daemon.state.store.dispatch_job(Actor::User, 1).await.unwrap();
+    daemon.state.store.dispatch_job(Actor::User, 1, None).await.unwrap();
     daemon
         .state
         .store

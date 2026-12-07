@@ -12,9 +12,9 @@ use tokio::time::{Duration, sleep, timeout};
 use crate::support::{Daemon, authed, json_body, with_json, without_body};
 
 /// A daemon whose developer runs `codex` with the model `gpt-5`.
-fn daemon_with_codex_developer() -> Daemon {
+fn daemon_with_codex_backend() -> Daemon {
     Daemon::with_squad(Squad {
-        developer: RoleConfig {
+        backend: RoleConfig {
             harness: Harness::Codex,
             model: Some("gpt-5".to_owned()),
             seats: 1,
@@ -82,7 +82,7 @@ async fn kinds(daemon: &Daemon, ticket: i64) -> Vec<String> {
 
 #[tokio::test]
 async fn dispatch_queues_a_job_with_the_harness_and_model_of_its_role() {
-    let daemon = daemon_with_codex_developer();
+    let daemon = daemon_with_codex_backend();
     let ticket = ticket_at(&daemon, "dev").await;
     let mut live = daemon.state.store.subscribe();
 
@@ -97,7 +97,7 @@ async fn dispatch_queues_a_job_with_the_harness_and_model_of_its_role() {
     assert_eq!(job["key"], "#1/dev/r1");
     assert_eq!(job["ticket_id"], 1);
     assert_eq!(job["station"], "dev");
-    assert_eq!(job["role"], "developer");
+    assert_eq!(job["role"], "backend");
     assert_eq!(job["round"], 0);
     assert_eq!(job["attempt"], 1);
     assert_eq!(job["seat"], Value::Null);
@@ -122,7 +122,7 @@ async fn dispatch_queues_a_job_with_the_harness_and_model_of_its_role() {
     );
     assert_eq!(
         serde_json::to_value(&event.ticket).unwrap()["job"],
-        json!({ "id": 1, "key": "#1/dev/r1", "role": "developer", "seat": null, "state": "queued" })
+        json!({ "id": 1, "key": "#1/dev/r1", "role": "backend", "seat": null, "state": "queued" })
     );
     assert!(live.try_recv().is_err(), "dispatch logs exactly one row");
 
@@ -352,14 +352,14 @@ async fn cancelling_a_running_job_frees_its_seat() {
     claim(&daemon.state.store).await.unwrap();
 
     let (_, squad) = get(&daemon, "/api/squad").await;
-    assert_eq!(squad["roles"][2]["seats"][0]["job"]["id"], 1);
+    assert_eq!(squad["roles"][4]["seats"][0]["job"]["id"], 1);
 
     let (status, cancelled) = post(&daemon, "/api/jobs/1/cancel", &json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cancelled["state"], "cancelled");
 
     let (_, squad) = get(&daemon, "/api/squad").await;
-    assert_eq!(squad["roles"][2]["seats"][0]["job"], Value::Null);
+    assert_eq!(squad["roles"][4]["seats"][0]["job"], Value::Null);
 }
 
 #[tokio::test]
@@ -448,7 +448,7 @@ async fn the_cards_carry_the_badge_of_the_newest_job_at_their_station() {
     let ticket = ticket_at(&daemon, "dev").await;
     let plain = daemon.create("No job").await["id"].as_i64().unwrap();
     dispatch(&daemon, ticket).await;
-    let badge = json!({ "id": 1, "key": "#1/dev/r1", "role": "developer", "seat": null, "state": "queued" });
+    let badge = json!({ "id": 1, "key": "#1/dev/r1", "role": "backend", "seat": null, "state": "queued" });
 
     let (_, board) = get(&daemon, "/api/board").await;
     let dev = &board["stations"][3]["tickets"];
@@ -464,7 +464,7 @@ async fn the_cards_carry_the_badge_of_the_newest_job_at_their_station() {
     claim(&daemon.state.store).await.unwrap();
     assert_eq!(
         get(&daemon, "/api/tickets/1").await.1["job"],
-        json!({ "id": 1, "key": "#1/dev/r1", "role": "developer", "seat": "developer-1", "state": "running" })
+        json!({ "id": 1, "key": "#1/dev/r1", "role": "backend", "seat": "backend-1", "state": "running" })
     );
 
     post(&daemon, "/api/jobs/1/cancel", &json!({})).await;
@@ -473,7 +473,7 @@ async fn the_cards_carry_the_badge_of_the_newest_job_at_their_station() {
     dispatch(&daemon, ticket).await;
     assert_eq!(
         get(&daemon, "/api/tickets/1").await.1["job"],
-        json!({ "id": 3, "key": "#1/dev/r1.3", "role": "developer", "seat": null, "state": "queued" })
+        json!({ "id": 3, "key": "#1/dev/r1.3", "role": "backend", "seat": null, "state": "queued" })
     );
 
     // After a move the card has no badge, and a job at another station does not show.
@@ -500,8 +500,8 @@ async fn a_job_transition_bumps_the_cards_updated_at() {
 }
 
 #[tokio::test]
-async fn the_squad_lists_the_five_roles_with_their_seats_and_queues() {
-    let daemon = daemon_with_codex_developer();
+async fn the_squad_lists_the_nine_roles_with_their_seats_and_queues() {
+    let daemon = daemon_with_codex_backend();
     let first = ticket_at(&daemon, "dev").await;
     let second = ticket_at(&daemon, "dev").await;
     let designer = ticket_at(&daemon, "design").await;
@@ -515,22 +515,61 @@ async fn the_squad_lists_the_five_roles_with_their_seats_and_queues() {
 
     let roles = squad["roles"].as_array().unwrap();
     let names: Vec<&str> = roles.iter().map(|role| role["role"].as_str().unwrap()).collect();
-    assert_eq!(names, ["pm", "designer", "developer", "tester", "reviewer"]);
+    assert_eq!(
+        names,
+        [
+            "pm",
+            "scout",
+            "planner",
+            "designer",
+            "backend",
+            "frontend",
+            "tester",
+            "reviewer",
+            "security_reviewer"
+        ]
+    );
 
-    let stations: Vec<&str> = roles.iter().map(|role| role["stations"][0].as_str().unwrap()).collect();
-    assert_eq!(stations, ["spec", "design", "dev", "test", "review"]);
+    // The pm serves no station; scout and planner share spec, backend and frontend share dev, reviewer and
+    // security_reviewer share review's neighbourhood.
+    let stations: Vec<String> = roles
+        .iter()
+        .map(|role| {
+            role["stations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|station| station.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
+    assert_eq!(
+        stations,
+        [
+            "",
+            "spec",
+            "spec",
+            "design",
+            "dev",
+            "dev",
+            "test",
+            "review",
+            "security_review"
+        ]
+    );
 
-    let developer = &roles[2];
+    let developer = &roles[4];
     assert_eq!(developer["harness"], "codex");
     assert_eq!(developer["model"], "gpt-5");
     assert_eq!(developer["queued"], 1);
     assert_eq!(developer["seats"].as_array().unwrap().len(), 1);
-    assert_eq!(developer["seats"][0]["id"], "developer-1");
+    assert_eq!(developer["seats"][0]["id"], "backend-1");
     assert_eq!(developer["seats"][0]["job"]["id"], 1);
     assert_eq!(developer["seats"][0]["job"]["state"], "running");
-    assert_eq!(developer["seats"][0]["job"]["seat"], "developer-1");
+    assert_eq!(developer["seats"][0]["job"]["seat"], "backend-1");
 
-    let designer = &roles[1];
+    let designer = &roles[3];
     assert_eq!(designer["harness"], "claude");
     assert_eq!(designer["model"], Value::Null);
     assert_eq!(designer["queued"], 1);
@@ -560,14 +599,14 @@ async fn a_seat_runs_one_job_at_a_time_in_fifo_order() {
 
     let started = claim(store).await.unwrap();
     assert_eq!(started.id, 1);
-    assert_eq!(started.seat.as_deref(), Some("developer-1"));
+    assert_eq!(started.seat.as_deref(), Some("backend-1"));
     assert!(started.started_at.is_some());
     assert_eq!(serde_json::to_value(started.state).unwrap(), "running");
 
     let event = live.recv().await.unwrap();
     assert_eq!(event.activity.kind, "job.started");
     assert_eq!(event.activity.actor, "runner");
-    assert_eq!(event.activity.data["job"]["seat"], "developer-1");
+    assert_eq!(event.activity.data["job"]["seat"], "backend-1");
 
     // The seat is busy: the second job waits.
     assert!(claim(store).await.is_none());
@@ -590,7 +629,7 @@ async fn a_seat_runs_one_job_at_a_time_in_fifo_order() {
 
     let next = claim(store).await.unwrap();
     assert_eq!(next.id, 2);
-    assert_eq!(next.seat.as_deref(), Some("developer-1"));
+    assert_eq!(next.seat.as_deref(), Some("backend-1"));
 
     let failed = store
         .finish_job(
@@ -665,7 +704,7 @@ async fn the_runner_and_the_user_are_told_apart_in_the_log() {
 /// A daemon whose developer runs on `opus` at `max` effort and whose tester runs in a docker image.
 fn daemon_with_effort_and_docker() -> Daemon {
     Daemon::with_squad(Squad {
-        developer: RoleConfig {
+        backend: RoleConfig {
             model: Some("opus".to_owned()),
             effort: Some(Effort::Max),
             ..RoleConfig::default()
@@ -704,12 +743,12 @@ async fn a_job_copies_the_effort_and_runtime_of_its_role_and_the_squad_shows_the
 
     let (_, squad) = get(&daemon, "/api/squad").await;
     let roles = squad["roles"].as_array().unwrap();
-    assert_eq!(roles[2]["effort"], "max");
-    assert_eq!(roles[2]["runtime"], "process");
-    assert_eq!(roles[2]["image"], Value::Null);
-    assert_eq!(roles[3]["effort"], Value::Null);
-    assert_eq!(roles[3]["runtime"], "docker");
-    assert_eq!(roles[3]["image"], "rust:1");
+    assert_eq!(roles[4]["effort"], "max");
+    assert_eq!(roles[4]["runtime"], "process");
+    assert_eq!(roles[4]["image"], Value::Null);
+    assert_eq!(roles[6]["effort"], Value::Null);
+    assert_eq!(roles[6]["runtime"], "docker");
+    assert_eq!(roles[6]["image"], "rust:1");
 }
 
 #[tokio::test]
@@ -732,7 +771,7 @@ async fn claim_next_takes_the_oldest_job_the_runner_can_run_on_a_free_seat() {
         .unwrap();
     assert_eq!(taken.id, first_job);
     assert_eq!(taken.branch.as_deref(), Some(format!("kanban/{first}").as_str()));
-    assert_eq!(taken.seat.as_deref(), Some("developer-1"));
+    assert_eq!(taken.seat.as_deref(), Some("backend-1"));
 
     // The developer seat is busy, so the next developer job waits and nothing else fits.
     assert!(

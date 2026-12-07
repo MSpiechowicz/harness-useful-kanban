@@ -209,6 +209,9 @@ pub struct Ticket {
     pub spec: String,
     /// The acceptance criteria of the ticket; empty until the PM writes them.
     pub acceptance: String,
+    /// The PM's route for the ticket: the stations it will pass through, starting at the current one; empty means
+    /// the full train.
+    pub route: Vec<Station>,
     pub created_at: String,
 }
 

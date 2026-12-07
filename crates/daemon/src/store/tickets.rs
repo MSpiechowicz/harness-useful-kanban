@@ -106,9 +106,14 @@ pub(super) fn move_to(
         events.extend(jobs::cancel(&tx, actor, &open, now)?.event);
     }
 
+    // A move consumes the PM's route: it continues at the station moved to when that is on the route, and is
+    // cleared when it is not (a rework move back to dev, a manual move on the board).
+    let route = consume_route(&before.route, to);
+    let route_text = serde_json::to_string(&route).map_err(|error| StoreError::Conflict(error.to_string()))?;
+
     tx.execute(
-        "UPDATE tickets SET station = ?1, updated_at = ?2 WHERE id = ?3",
-        params![to.as_str(), now, id],
+        "UPDATE tickets SET station = ?1, route = ?2, updated_at = ?3 WHERE id = ?4",
+        params![to.as_str(), route_text, now, id],
     )?;
 
     let activity = activity::insert(
@@ -174,16 +179,19 @@ pub(super) fn record(
 pub(super) fn get(conn: &Connection, id: i64) -> Result<Ticket, StoreError> {
     conn.query_row(
         &format!(
-            "SELECT {SUMMARY_COLUMNS}, t.description, t.spec, t.acceptance, t.created_at FROM tickets t {SUMMARY_JOIN} WHERE t.id = ?1"
+            "SELECT {SUMMARY_COLUMNS}, t.description, t.spec, t.acceptance, t.route, t.created_at FROM tickets t {SUMMARY_JOIN} WHERE t.id = ?1"
         ),
         [id],
         |row| {
+            let route: String = row.get(SUMMARY_WIDTH + 3)?;
+
             Ok(Ticket {
                 summary: summary_from_row(row, 0)?,
                 description: row.get(SUMMARY_WIDTH)?,
                 spec: row.get(SUMMARY_WIDTH + 1)?,
                 acceptance: row.get(SUMMARY_WIDTH + 2)?,
-                created_at: rfc3339(row.get(SUMMARY_WIDTH + 3)?),
+                route: serde_json::from_str::<Vec<Station>>(&route).unwrap_or_default(),
+                created_at: rfc3339(row.get(SUMMARY_WIDTH + 4)?),
             })
         },
     )
@@ -320,6 +328,77 @@ pub(super) fn answer(
         activity,
         ticket: Some(summary),
     })
+}
+
+/// What [`set_route`] changed: the ticket afterwards and the `ticket.routed` row.
+pub(super) struct Routed {
+    pub ticket: Ticket,
+    pub event: ActivityEvent,
+}
+
+/// Sets the PM's route for the ticket — the stations it will pass through, starting at the current one; empty means
+/// the full train — and logs `ticket.routed` with the route.
+pub(super) fn set_route(
+    conn: &mut Connection,
+    actor: Actor,
+    id: i64,
+    stations: Vec<Station>,
+    now: i64,
+) -> Result<Routed, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let before = get(&tx, id)?;
+
+    let route_text = serde_json::to_string(&stations).map_err(|error| StoreError::Conflict(error.to_string()))?;
+
+    tx.execute(
+        "UPDATE tickets SET route = ?1, updated_at = ?2 WHERE id = ?3",
+        params![route_text, now, id],
+    )?;
+
+    let activity = activity::insert(
+        &tx,
+        now,
+        &NewActivity {
+            actor,
+            ticket_id: Some(id),
+            kind: "ticket.routed",
+            station: Some(before.summary.station),
+            round: Some(before.summary.round),
+            summary: if stations.is_empty() {
+                format!("Cleared the route of #{id}: the full train applies")
+            } else {
+                format!(
+                    "Routed #{id} through {}",
+                    stations
+                        .iter()
+                        .map(|station| station.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" → ")
+                )
+            },
+            data: json!({ "route": stations }),
+        },
+    )?;
+    let ticket = get(&tx, id)?;
+    let summary = ticket.summary.clone();
+
+    tx.commit()?;
+
+    Ok(Routed {
+        ticket,
+        event: ActivityEvent {
+            activity,
+            ticket: Some(summary),
+        },
+    })
+}
+
+/// The route after a move to `to`: it continues at `to` when `to` is on it, and is cleared when it is not.
+fn consume_route(route: &[Station], to: Station) -> Vec<Station> {
+    match route.iter().position(|station| *station == to) {
+        Some(at) => route[at..].to_vec(),
+        None => Vec::new(),
+    }
 }
 
 /// The newest `ask` event of the ticket's jobs, as its question text; none when no job asked.

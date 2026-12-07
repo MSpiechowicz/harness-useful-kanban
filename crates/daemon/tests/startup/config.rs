@@ -188,12 +188,12 @@ fn resolve_file(text: &str) -> Result<Config, ConfigError> {
 #[test]
 fn the_squad_is_read_from_the_file_and_a_missing_role_gets_the_defaults() {
     let config = resolve_file(
-        "[squad.developer]\nseats = 1\nharness = \"codex\"\nmodel = \"gpt-5\"\n\n[squad.tester]\nharness = \"gemini\"\n",
+        "[squad.backend]\nseats = 1\nharness = \"codex\"\nmodel = \"gpt-5\"\n\n[squad.tester]\nharness = \"gemini\"\n",
     )
     .unwrap();
 
     assert_eq!(
-        config.squad.developer,
+        config.squad.backend,
         RoleConfig {
             harness: Harness::Codex,
             model: Some("gpt-5".to_owned()),
@@ -213,19 +213,19 @@ fn the_squad_is_read_from_the_file_and_a_missing_role_gets_the_defaults() {
 
 #[test]
 fn a_bad_squad_is_an_error_that_names_the_field() {
-    let seats = resolve_file("[squad.developer]\nseats = 2\n").unwrap_err();
+    let seats = resolve_file("[squad.backend]\nseats = 2\n").unwrap_err();
     assert!(matches!(seats, ConfigError::Squad(_)));
-    assert!(seats.to_string().contains("squad.developer.seats"), "{seats}");
+    assert!(seats.to_string().contains("squad.backend.seats"), "{seats}");
     assert!(seats.to_string().contains("v0"), "{seats}");
 
     let zero = resolve_file("[squad.pm]\nseats = 0\n").unwrap_err();
     assert!(zero.to_string().contains("squad.pm.seats"), "{zero}");
 
     for (text, field) in [
-        ("[squad.developer]\nharness = \"emacs\"\n", "harness"),
+        ("[squad.backend]\nharness = \"emacs\"\n", "harness"),
         ("[squad.manager]\nharness = \"claude\"\n", "manager"),
-        ("[squad.developer]\nspeed = 3\n", "speed"),
-        ("[squad.developer]\nseats = \"one\"\n", "seats"),
+        ("[squad.backend]\nspeed = 3\n", "speed"),
+        ("[squad.backend]\nseats = \"one\"\n", "seats"),
     ] {
         let error = resolve_file(text).unwrap_err();
 
@@ -260,12 +260,12 @@ fn a_bad_squad_is_an_error_that_names_the_field() {
 #[test]
 fn effort_and_runtime_are_read_for_a_role_and_default_to_none_and_process() {
     let config = resolve_file(
-        "[squad.developer]\neffort = \"xhigh\"\n\n[squad.tester]\nruntime = \"docker\"\nimage = \"rust:1.98\"\n\n[squad.reviewer]\nruntime = \"process\"\n",
+        "[squad.backend]\neffort = \"xhigh\"\n\n[squad.tester]\nruntime = \"docker\"\nimage = \"rust:1.98\"\n\n[squad.reviewer]\nruntime = \"process\"\n",
     )
     .unwrap();
 
-    assert_eq!(config.squad.developer.effort, Some(Effort::Xhigh));
-    assert_eq!(config.squad.developer.runtime, Runtime::Process);
+    assert_eq!(config.squad.backend.effort, Some(Effort::Xhigh));
+    assert_eq!(config.squad.backend.runtime, Runtime::Process);
     assert_eq!(config.squad.tester.effort, None);
     assert_eq!(
         config.squad.tester.runtime,
@@ -284,9 +284,9 @@ fn effort_and_runtime_are_read_for_a_role_and_default_to_none_and_process() {
 #[test]
 fn a_bad_effort_runtime_or_image_is_an_error_that_names_the_field() {
     for (text, field) in [
-        ("[squad.developer]\neffort = \"extreme\"\n", "squad.developer.effort"),
-        ("[squad.developer]\neffort = \"\"\n", "squad.developer.effort"),
-        ("[squad.developer]\nruntime = \"podman\"\n", "squad.developer.runtime"),
+        ("[squad.backend]\neffort = \"extreme\"\n", "squad.backend.effort"),
+        ("[squad.backend]\neffort = \"\"\n", "squad.backend.effort"),
+        ("[squad.backend]\nruntime = \"podman\"\n", "squad.backend.runtime"),
         ("[squad.tester]\nruntime = \"docker\"\n", "squad.tester.image"),
         (
             "[squad.tester]\nruntime = \"process\"\nimage = \"rust:1\"\n",
@@ -417,7 +417,7 @@ fn a_bad_project_is_an_error_that_names_the_field() {
 #[test]
 fn the_agent_config_is_read_per_role_and_a_missing_table_gets_the_defaults() {
     let config = resolve_file(
-        "[squad.developer.agent]\n\
+        "[squad.backend.agent]\n\
          permission_mode = \"dontAsk\"\n\
          allowed_tools = [\"Bash(cargo test:*)\"]\n\
          disallowed_tools = [\"Bash(git push:*)\"]\n\
@@ -430,7 +430,7 @@ fn the_agent_config_is_read_per_role_and_a_missing_table_gets_the_defaults() {
     .unwrap();
 
     assert_eq!(
-        config.squad.developer.agent,
+        config.squad.backend.agent,
         AgentConfig {
             permission_mode: Some("dontAsk".to_owned()),
             allowed_tools: vec!["Bash(cargo test:*)".to_owned()],
@@ -467,12 +467,12 @@ fn a_bad_agent_config_is_an_error_that_names_the_role() {
         ("allowed_tools", "[\"--dangerously-skip-permissions\"]"),
         ("disallowed_tools", "[\"bad\\ntool\"]"),
     ] {
-        let error = resolve_file(&format!("[squad.developer.agent]\n{field} = {value}\n")).unwrap_err();
-        assert!(error.to_string().contains("squad.developer.agent"), "{field}: {error}");
+        let error = resolve_file(&format!("[squad.backend.agent]\n{field} = {value}\n")).unwrap_err();
+        assert!(error.to_string().contains("squad.backend.agent"), "{field}: {error}");
     }
 
     // Unknown keys are refused.
-    let error = resolve_file("[squad.developer.agent]\nspeed = 3\n").unwrap_err();
+    let error = resolve_file("[squad.backend.agent]\nspeed = 3\n").unwrap_err();
     assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
     assert!(error.to_string().contains("speed"), "{error}");
 }
@@ -480,20 +480,20 @@ fn a_bad_agent_config_is_an_error_that_names_the_role() {
 #[test]
 fn mcp_servers_are_read_per_role_from_the_agent_table() {
     let config = resolve_file(
-        "[squad.developer.agent.mcp_servers.memory]\n\
+        "[squad.backend.agent.mcp_servers.memory]\n\
          type = \"stdio\"\n\
          command = \"harness-memory\"\n\
          args = [\"mcp\"]\n\
          env = { DB = \"team\" }\n\
          \n\
-         [squad.developer.agent.mcp_servers.docs]\n\
+         [squad.backend.agent.mcp_servers.docs]\n\
          type = \"http\"\n\
          url = \"https://mcp.example.com/mcp\"\n",
     )
     .unwrap();
 
     assert_eq!(
-        config.squad.developer.agent.mcp_servers,
+        config.squad.backend.agent.mcp_servers,
         BTreeMap::from([
             (
                 "memory".to_owned(),
@@ -515,12 +515,12 @@ fn mcp_servers_are_read_per_role_from_the_agent_table() {
 
     // Unsafe servers are refused with the role named.
     for text in [
-        "[squad.developer.agent.mcp_servers.x]\ntype = \"stdio\"\ncommand = \"--evil\"\n",
-        "[squad.developer.agent.mcp_servers.x]\ntype = \"http\"\nurl = \"ftp://x\"\n",
-        "[squad.developer.agent.mcp_servers.\"a b\"]\ntype = \"http\"\nurl = \"https://x\"\n",
-        "[squad.developer.agent.mcp_servers.x]\ntype = \"stdio\"\ncommand = \"srv\"\nenv = { \"A=B\" = \"v\" }\n",
+        "[squad.backend.agent.mcp_servers.x]\ntype = \"stdio\"\ncommand = \"--evil\"\n",
+        "[squad.backend.agent.mcp_servers.x]\ntype = \"http\"\nurl = \"ftp://x\"\n",
+        "[squad.backend.agent.mcp_servers.\"a b\"]\ntype = \"http\"\nurl = \"https://x\"\n",
+        "[squad.backend.agent.mcp_servers.x]\ntype = \"stdio\"\ncommand = \"srv\"\nenv = { \"A=B\" = \"v\" }\n",
     ] {
         let error = resolve_file(text).unwrap_err();
-        assert!(error.to_string().contains("squad.developer.agent"), "{text}: {error}");
+        assert!(error.to_string().contains("squad.backend.agent"), "{text}: {error}");
     }
 }

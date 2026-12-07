@@ -235,7 +235,7 @@ pub fn prompt(start: &JobStart) -> String {
 
 fn instruction(role: Role) -> &'static str {
     match role {
-        Role::Developer => "Implement the ticket on this branch, then commit your work.",
+        Role::Backend | Role::Frontend => "Implement the ticket on this branch, then commit your work.",
         Role::Tester => {
             "Write or extend the tests for the ticket on this branch, then commit them. \
              Change production code only where a test cannot work without it."
@@ -244,6 +244,14 @@ fn instruction(role: Role) -> &'static str {
             "Read only. Study the ticket and the repository, then say what is unclear, missing or risky, and \
              what a good result looks like. Put your findings in the summary."
         }
+        Role::Scout => {
+            "Read only. Research the ticket: study the repository and say what already exists, what is unclear, \
+             missing or risky, and what a good result looks like. Put your findings in the summary."
+        }
+        Role::Planner => {
+            "Read only. Study the ticket, its spec and the repository, then write the plan: the steps, the files, \
+             the risks. Put the plan in the summary."
+        }
         Role::Designer => {
             "Read only. Study the ticket and the repository, then propose how it should look and behave. \
              Put your proposal in the summary."
@@ -251,6 +259,10 @@ fn instruction(role: Role) -> &'static str {
         Role::Reviewer => {
             "Read only. Review the changes on this branch against the ticket, most serious findings first. \
              Put your findings in the summary."
+        }
+        Role::SecurityReviewer => {
+            "Read only. Review the changes on this branch for security problems — injection, secrets, \
+             unsafe deserialization, exposed endpoints — most serious first. Put your findings in the summary."
         }
     }
 }
@@ -301,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_developer_edits_and_may_run_the_local_git_commands() {
-        let args = args_of(Role::Developer);
+        let args = args_of(Role::Backend);
 
         assert_eq!(after(&args, "--permission-mode"), "acceptEdits");
         assert_eq!(after(&args, "--allowedTools"), "Bash(git status:*)");
@@ -312,7 +324,7 @@ mod tests {
     /// `git log --output=<path>` (and the same for `diff` and `show`) writes any file the agent can reach.
     #[test]
     fn a_writing_role_may_not_run_the_git_commands_that_can_write_any_file() {
-        for role in [Role::Developer, Role::Tester] {
+        for role in [Role::Backend, Role::Tester] {
             let args = args_of(role);
             let at = args.iter().position(|arg| arg == "--allowedTools").unwrap();
             let allowed: Vec<&str> = args[at + 1..]
@@ -337,7 +349,7 @@ mod tests {
 
     #[test]
     fn every_job_loads_no_settings_files_and_no_customizations() {
-        for role in [Role::Developer, Role::Tester, Role::Pm, Role::Designer, Role::Reviewer] {
+        for role in [Role::Backend, Role::Tester, Role::Pm, Role::Designer, Role::Reviewer] {
             let args = args_of(role);
             assert_eq!(after(&args, "--setting-sources"), "");
             assert!(args.iter().any(|arg| arg == "--safe-mode"), "{role:?}: {args:?}");
@@ -346,7 +358,7 @@ mod tests {
 
     #[test]
     fn the_stream_format_the_model_and_the_effort_are_passed() {
-        let args = args_of(Role::Developer);
+        let args = args_of(Role::Backend);
 
         assert_eq!(&args[..4], ["-p", "--output-format", "stream-json", "--verbose"]);
         assert_eq!(after(&args, "--model"), "opus");
@@ -355,7 +367,7 @@ mod tests {
 
     #[test]
     fn without_a_model_or_an_effort_neither_flag_is_passed() {
-        let mut job = start(Role::Developer);
+        let mut job = start(Role::Backend);
         job.model = None;
         job.effort = None;
 
@@ -388,7 +400,7 @@ mod tests {
             assert!(!args.contains(&"Bash".to_owned()));
         }
 
-        for role in [Role::Developer, Role::Tester] {
+        for role in [Role::Backend, Role::Tester] {
             assert!(!args_of(role).contains(&"--disallowedTools".to_owned()));
         }
     }
@@ -407,7 +419,7 @@ mod tests {
 
         use harness_useful_kanban_protocol::McpServer;
 
-        let mut job = start(Role::Developer);
+        let mut job = start(Role::Backend);
         job.agent.mcp_servers = BTreeMap::from([
             (
                 "memory".to_owned(),
@@ -448,7 +460,7 @@ mod tests {
     fn a_job_with_an_unsafe_mcp_server_is_refused() {
         use harness_useful_kanban_protocol::McpServer;
 
-        let mut job = start(Role::Developer);
+        let mut job = start(Role::Backend);
         job.agent.mcp_servers = [(
             "evil".to_owned(),
             McpServer::Stdio {
@@ -481,7 +493,7 @@ mod tests {
 
     #[test]
     fn disallowed_tools_reach_the_command_line_for_any_role() {
-        let mut writer = start(Role::Developer);
+        let mut writer = start(Role::Backend);
         writer.agent.disallowed_tools = vec!["Bash(git push:*)".to_owned()];
         let writer_args = args(&writer, &Floor::default(), worktree().path()).unwrap();
 
@@ -497,7 +509,7 @@ mod tests {
 
     #[test]
     fn bypass_permissions_is_refused_unless_the_floor_allows_it() {
-        let mut job = start(Role::Developer);
+        let mut job = start(Role::Backend);
         job.agent.permission_mode = Some("bypassPermissions".to_owned());
 
         assert_eq!(
@@ -523,7 +535,7 @@ mod tests {
 
     #[test]
     fn an_unknown_mode_is_refused() {
-        let mut job = start(Role::Developer);
+        let mut job = start(Role::Backend);
         job.agent.permission_mode = Some("yolo".to_owned());
 
         assert_eq!(
@@ -553,7 +565,7 @@ mod tests {
 
     #[test]
     fn an_unsafe_tool_pattern_is_refused() {
-        let mut job = start(Role::Developer);
+        let mut job = start(Role::Backend);
         job.agent.allowed_tools = vec!["--dangerously-skip-permissions".to_owned()];
 
         assert!(matches!(
@@ -564,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_model_that_looks_like_a_flag_is_refused() {
-        let mut job = start(Role::Developer);
+        let mut job = start(Role::Backend);
         job.model = Some("--dangerously-skip-permissions".to_owned());
 
         assert_eq!(
@@ -576,7 +588,7 @@ mod tests {
     #[test]
     fn the_repo_claude_md_is_appended_as_prompt_text_only_when_asked_and_present() {
         let dir = worktree();
-        let mut job = start(Role::Developer);
+        let mut job = start(Role::Backend);
 
         // Not asked: no flag, even when the file is there.
         std::fs::write(dir.path().join("CLAUDE.md"), "# Rules\n").unwrap();
@@ -601,7 +613,7 @@ mod tests {
 
     #[test]
     fn the_developer_prompt_names_the_ticket_the_branch_the_trailers_and_keeps_the_description() {
-        let prompt = prompt(&start(Role::Developer));
+        let prompt = prompt(&start(Role::Backend));
 
         assert!(prompt.contains("Ticket #12: Add a login page"));
         assert!(prompt.contains("Job: #12/dev/r1"));
@@ -620,7 +632,7 @@ mod tests {
 
     #[test]
     fn the_extra_role_prompt_is_appended() {
-        let mut job = start(Role::Developer);
+        let mut job = start(Role::Backend);
         job.agent.prompt = Some("Always run cargo test.".to_owned());
 
         let prompt = prompt(&job);

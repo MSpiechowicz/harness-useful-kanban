@@ -53,6 +53,19 @@ Milestones follow [design.md](design.md) section 15.
       2026-12-07: `claim_next` orders queued jobs by "ticket already has another job" (in flight, i.e. rework)
       first, then oldest first within each group. Parked jobs are still not in the queue — they resume through
       their own session once parking lands.
+
+- [x] Nine roles mapped onto the train, and a per-ticket route (JOBS, design 4/5). Delivered 2026-12-07: the squad
+      roles are `pm`, `scout`, `planner`, `designer`, `backend`, `frontend`, `tester`, `reviewer`,
+      `security_reviewer` — scout and planner serve `spec`, designer serves `design`, backend and frontend serve
+      `dev`, tester serves `test`, reviewer serves `review`, security_reviewer serves `security_review`; migration
+      009 rebuilds the jobs table for the new role/station lists (legacy `developer` jobs become `backend`).
+      `job_dispatch` takes an optional `role` and refuses a role that does not serve the station. The PM sets the
+      ticket's route with `ticket_route { stations }` (migration 008): it must start at the current station and
+      follow the train order, is logged as `ticket.routed`, and later MCP moves must stay on it (back to dev with
+      findings, or to cancelled, still allowed; a rework move consumes it; empty clears it). On the board the
+      stations that share a team share a column — Spec (spec + design, scout/planner/designer), Development (dev,
+      backend + frontend), Review (review + security_review, reviewer + security_reviewer) — with the roles named
+      in the column header and a station tag on cards in multi-station columns.
 - [ ] Rework loop: increment `ticket.round`, round caps, PM re-plan (JOBS, design 5)
 - [ ] Parking and resume (`parked` is in the schema, unused) (JOBS)
 - [ ] MCP `job_cancel` and `job_list` tools (JOBS)

@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use harness_useful_kanban_protocol::{JobEvent, Station};
+use harness_useful_kanban_protocol::{JobEvent, Role, Station};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ErrorData, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
@@ -88,6 +88,8 @@ struct NewTicket {
 struct DispatchJob {
     /// The id of the ticket to run a job for.
     ticket: i64,
+    /// The role to run the job as. The station's default when left out; the frontend for dev, the scout for spec.
+    role: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -97,6 +99,16 @@ struct MoveTicket {
     /// The station to move the ticket to.
     #[schemars(schema_with = "station_schema")]
     station: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RouteTicket {
+    /// The ticket's id.
+    id: i64,
+    /// The stations the ticket will pass through, starting at the station it is in now — the parts of the train the
+    /// task needs; stations left out are bypassed. Empty clears the route: the full train applies.
+    #[schemars(schema_with = "station_list_schema")]
+    stations: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -184,11 +196,33 @@ fn is_commit_id(head: &str) -> bool {
     (1..=128).contains(&length) && !head.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// True when a move from `from` to `to` stays on the PM's `route`: any later station on the route, back to dev with
+/// findings, or cancelled. An empty route (or one the ticket left, after a rework) means the full train applies.
+fn on_route(route: &[Station], from: Station, to: Station) -> bool {
+    if route.is_empty() {
+        return true;
+    }
+
+    let Some(from_at) = route.iter().position(|station| *station == from) else {
+        return true;
+    };
+
+    route[from_at + 1..].contains(&to) || to == Station::Cancelled || to == Station::Dev
+}
+
 /// The ids a ticket can move to, as the schema of `station`.
 fn station_schema(_: &mut SchemaGenerator) -> Schema {
     schemars::json_schema!({
         "type": "string",
         "enum": Station::ALL.map(Station::as_str),
+    })
+}
+
+/// A list of station ids, as the schema of `stations`.
+fn station_list_schema(_: &mut SchemaGenerator) -> Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "items": { "type": "string", "enum": Station::ALL.map(Station::as_str) },
     })
 }
 
@@ -306,11 +340,11 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Route a ticket to its next station (the PM), following the train: one step forward, or back to dev with findings.",
+        description = "Set the route of a ticket (the PM): the stations it will pass through, starting at the station it is in now. Stations left out are bypassed — e.g. a small fix skips scout, design or security_review. Empty clears the route: the full train applies. Logged as `ticket.routed`; later moves follow the route.",
         annotations(idempotent_hint = true)
     )]
-    async fn ticket_route(&self, Parameters(args): Parameters<MoveTicket>) -> Result<CallToolResult, ErrorData> {
-        reply(self.move_to(args).await)
+    async fn ticket_route(&self, Parameters(args): Parameters<RouteTicket>) -> Result<CallToolResult, ErrorData> {
+        reply(self.route(args).await)
     }
 
     #[tool(
@@ -373,15 +407,10 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Queue a job for a ticket at its current station: the role that works the station runs it (spec, design, dev, test, review and security_review). A ticket can have one open job at a time. A job waits in the queue until a runner takes it."
+        description = "Queue a job for a ticket at its current station: the role that works the station runs it (spec, design, dev, test, review and security_review). `role` picks another role that serves the station (the frontend for dev, the scout for spec). A ticket can have one open job at a time. A job waits in the queue until a runner takes it."
     )]
     async fn job_dispatch(&self, Parameters(args): Parameters<DispatchJob>) -> Result<CallToolResult, ErrorData> {
-        reply(
-            self.store
-                .dispatch_job(Actor::Mcp, args.ticket)
-                .await
-                .map_err(|error| ticket_failure(error, args.ticket)),
-        )
+        reply(self.dispatch(args).await)
     }
 
     #[tool(
@@ -414,11 +443,15 @@ impl Kanban {
             .await
             .map_err(|error| ticket_failure(error, args.id))?;
 
-        // PM-driven moves follow the train (design 5): one step forward, or back to dev with findings. Moving to
-        // the station the ticket is in stays a no-op; manual moves on the board are not checked.
-        if ticket.summary.station != station && !ticket.summary.station.allows_flow_to(station) {
+        // PM-driven moves follow the train (design 5): forward, or back to dev with findings. When the PM set a
+        // route, forward moves must stay on it. Moving to the station the ticket is in stays a no-op; manual moves
+        // on the board are not checked.
+        if ticket.summary.station != station
+            && (!ticket.summary.station.allows_flow_to(station)
+                || !on_route(&ticket.route, ticket.summary.station, station))
+        {
             return Err(Failure::Rejected(format!(
-                "the flow does not allow #{} from {} to {}: one step forward along the train, or back to dev from test, review, awaiting_approval or merge",
+                "the flow does not allow #{} from {} to {}: forward along the train (on the route, when one is set), or back to dev from test, review, security_review, awaiting_approval or merge",
                 args.id,
                 ticket.summary.station.label(),
                 station.label()
@@ -427,6 +460,41 @@ impl Kanban {
 
         self.store
             .move_ticket(Actor::Mcp, args.id, station)
+            .await
+            .map_err(|error| ticket_failure(error, args.id))
+    }
+
+    /// Sets the ticket's route after validating it: the stations must be in train order, starting at the station
+    /// the ticket is in.
+    async fn route(&self, args: RouteTicket) -> Result<crate::model::Ticket, Failure> {
+        let ticket = self
+            .store
+            .ticket(args.id)
+            .await
+            .map_err(|error| ticket_failure(error, args.id))?;
+
+        let stations = args
+            .stations
+            .iter()
+            .map(|name| parse_station(name))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if !stations.is_empty() {
+            let position = |station: Station| Station::ALL.iter().position(|known| *known == station).unwrap();
+
+            if stations[0] != ticket.summary.station
+                || stations.windows(2).any(|pair| position(pair[0]) >= position(pair[1]))
+            {
+                return Err(Failure::Rejected(format!(
+                    "the route of #{} must start at {} and follow the train order",
+                    args.id,
+                    ticket.summary.station.label()
+                )));
+            }
+        }
+
+        self.store
+            .set_route(Actor::Mcp, args.id, stations)
             .await
             .map_err(|error| ticket_failure(error, args.id))
     }
@@ -563,6 +631,25 @@ impl Kanban {
             )
             .await
             .map_err(|error| job_failure(error, args.job))
+    }
+
+    /// Queues a job, with the role picked when the station has more than one.
+    async fn dispatch(&self, args: DispatchJob) -> Result<Job, Failure> {
+        let role = args
+            .role
+            .map(|name| {
+                name.parse::<Role>().map_err(|error| {
+                    let known = Role::ALL.map(Role::as_str).join(", ");
+
+                    Failure::Rejected(format!("{error}; the roles are {known}"))
+                })
+            })
+            .transpose()?;
+
+        self.store
+            .dispatch_job(Actor::Mcp, args.ticket, role)
+            .await
+            .map_err(|error| ticket_failure(error, args.ticket))
     }
 
     /// Logs the secret request; a missing ticket is the caller's to fix.
