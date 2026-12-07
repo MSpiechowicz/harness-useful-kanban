@@ -288,7 +288,7 @@ async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has(
 }
 
 #[tokio::test]
-async fn the_server_offers_exactly_the_fifteen_board_tools() {
+async fn the_server_offers_exactly_the_sixteen_board_tools() {
     let daemon = Daemon::new();
 
     let reply = send(&daemon, "tools/list", json!({})).await;
@@ -311,6 +311,7 @@ async fn the_server_offers_exactly_the_fifteen_board_tools() {
             "task_update",
             "ticket_create",
             "ticket_get",
+            "ticket_list",
             "ticket_move",
             "ticket_route",
             "ticket_spec"
@@ -327,6 +328,7 @@ async fn the_server_offers_exactly_the_fifteen_board_tools() {
     assert_eq!(by_name("activity_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("task_get")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("secret_list")["annotations"]["readOnlyHint"], true);
+    assert_eq!(by_name("ticket_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("ticket_move")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_route")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_spec")["annotations"]["idempotentHint"], true);
@@ -1069,4 +1071,40 @@ async fn secret_request_logs_the_name_only_as_secret_requested() {
         3,
         "only the two good requests and the creation"
     );
+}
+
+#[tokio::test]
+async fn ticket_list_lists_tickets_oldest_first_and_filters_by_station() {
+    let daemon = Daemon::new();
+    daemon.create("First").await;
+    daemon.create("Second").await;
+    daemon.create("Third").await;
+    call(&daemon, "ticket_move", json!({ "id": 2, "station": "dev" })).await;
+    call(&daemon, "ticket_move", json!({ "id": 3, "station": "dev" })).await;
+
+    let all = parsed(&call(&daemon, "ticket_list", json!({})).await);
+    let items = all["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["title"], "First");
+    assert_eq!(items[0]["station"], "backlog");
+    assert_eq!(items[1]["station"], "dev");
+
+    let dev = parsed(&call(&daemon, "ticket_list", json!({ "station": "dev" })).await);
+    let items = dev["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["title"], "Second");
+    assert_eq!(items[1]["title"], "Third");
+
+    // The same list the REST route returns.
+    let rest = json_body(
+        daemon
+            .send(without_body(authed("GET", "/api/tickets?station=dev")))
+            .await,
+    )
+    .await;
+    assert_eq!(rest, dev);
+
+    let bad = call(&daemon, "ticket_list", json!({ "station": "limbo" })).await;
+    assert_eq!(bad["isError"], true);
+    assert!(text(&bad).starts_with("unknown station `limbo`"), "{}", text(&bad));
 }

@@ -160,6 +160,13 @@ struct SecretRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct TicketFilter {
+    /// Only the tickets in this station. Every station when left out.
+    #[schemars(schema_with = "station_schema")]
+    station: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ActivityFilter {
     /// Only the activity of this ticket.
     ticket: Option<i64>,
@@ -182,6 +189,15 @@ fn station_schema(_: &mut SchemaGenerator) -> Schema {
     schemars::json_schema!({
         "type": "string",
         "enum": Station::ALL.map(Station::as_str),
+    })
+}
+
+/// A station name from a tool argument, with every station listed when it is unknown.
+fn parse_station(text: &str) -> Result<Station, Failure> {
+    text.parse::<Station>().map_err(|error| {
+        let known = Station::ALL.map(Station::as_str).join(", ");
+
+        Failure::Rejected(format!("{error}; the stations are {known}"))
     })
 }
 
@@ -258,6 +274,14 @@ impl Kanban {
                 .await
                 .map_err(|error| ticket_failure(error, args.id)),
         )
+    }
+
+    #[tool(
+        description = "List tickets, oldest first, optionally only one station. Each item is the card: id, title, station, round, updated_at and the badge of its newest job at that station (or null).",
+        annotations(read_only_hint = true)
+    )]
+    async fn ticket_list(&self, Parameters(args): Parameters<TicketFilter>) -> Result<CallToolResult, ErrorData> {
+        reply(self.list_tickets(args).await)
     }
 
     #[tool(description = "Create a ticket in the backlog.")]
@@ -383,16 +407,20 @@ impl Kanban {
     }
 
     async fn move_to(&self, args: MoveTicket) -> Result<crate::model::Ticket, Failure> {
-        let station = args.station.parse::<Station>().map_err(|error| {
-            let known = Station::ALL.map(Station::as_str).join(", ");
-
-            Failure::Rejected(format!("{error}; the stations are {known}"))
-        })?;
+        let station = parse_station(&args.station)?;
 
         self.store
             .move_ticket(Actor::Mcp, args.id, station)
             .await
             .map_err(|error| ticket_failure(error, args.id))
+    }
+
+    /// The tickets, oldest first, of one station or of all — the same list the REST `GET /api/tickets` returns.
+    async fn list_tickets(&self, args: TicketFilter) -> Result<Value, Failure> {
+        let station = args.station.as_deref().map(parse_station).transpose()?;
+        let items = self.store.tickets(station).await.map_err(Failure::from)?;
+
+        Ok(json!({ "items": items }))
     }
 
     async fn spec(&self, args: TicketSpec) -> Result<crate::model::Ticket, Failure> {

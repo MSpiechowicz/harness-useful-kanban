@@ -34,7 +34,9 @@ Milestones follow [design.md](design.md) section 15.
       (design 9: values never cross MCP): `[project] secrets` declares the reference names, `secret_list` returns
       them, and `secret_request` logs a `secret.requested` activity row (actor `mcp`, ticket optional) for the user
       to provide out of band. Providers and per-job resolution are the v1 "Secrets" item.
-- [ ] `ticket_list` with filters over MCP (MCP)
+- [x] `ticket_list` with filters over MCP (MCP). Delivered 2026-12-07: `ticket_list` returns the same
+      `{"items": […]}` as REST `GET /api/tickets`, oldest first, with an optional `station` filter (enum in the
+      schema, unknown stations refused listing the nine).
 - [ ] Validate PM-driven moves against the section-5 flow; manual moves to any station bypass it today (WS risks)
 
 - [ ] Queue priority from design 5 (parked, then rework, then new); the queue is FIFO today (JOBS)
