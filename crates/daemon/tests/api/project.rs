@@ -66,13 +66,13 @@ async fn the_project_and_data_endpoints_need_the_token() {
 #[tokio::test]
 async fn the_data_endpoint_names_the_files_in_the_data_dir() {
     let daemon = Daemon::new();
-    let expected_dir = daemon.dir.path().display().to_string();
+    let data_dir = daemon.dir.path();
 
     let (status, body) = get(&daemon, "/api/data").await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["data_dir"], expected_dir);
-    assert_eq!(body["database"], format!("{expected_dir}/kanban.sqlite3"));
-    assert_eq!(body["token_file"], format!("{expected_dir}/token"));
+    assert_eq!(body["data_dir"], data_dir.display().to_string());
+    assert_eq!(body["database"], data_dir.join("kanban.sqlite3").display().to_string());
+    assert_eq!(body["token_file"], data_dir.join("token").display().to_string());
     assert_eq!(body["config_file"], Value::Null);
 }
