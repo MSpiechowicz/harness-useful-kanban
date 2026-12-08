@@ -201,7 +201,11 @@ Milestones follow [design.md](design.md) section 15.
       `/mcp` the token unlocks only that job's `task_get`/`task_update`/`task_ask`/`task_done` (with `job` = its own
       id) and those calls are logged as `job#<id>`; every other tool is refused, the REST API and `/runner` reject
       the token outright, and the token dies with the job (the lookup joins on the open states) — no cleanup
-- [ ] Container runner, isolation, per-job home folders (WS, design 6, 8)
+- [x] Container runner, isolation, per-job home folders (WS, design 6, 8). Delivered-by-docker 2026-12-08:
+      `runtime = "docker"` jobs run in a per-job container (worktree mounted at `/work`, empty per-job home at
+      `/home/agent`, `--user uid:gid`, allowlisted env via `-e`), named `harness-kanban-job-<job>-…` and removed
+      with `docker rm -f` when the job ends; `docker::sweep` at runner start clears leftovers. A `process` job still
+      runs as the runner's user, as documented
 - [ ] Secrets (WS, design 9)
 - [ ] Forge adapters: GitHub, Gitea/Forgejo, GitLab (WS, design 10)
 - [ ] Team databases, multi-user sign-in (WS, design 12)
