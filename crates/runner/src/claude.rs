@@ -8,6 +8,8 @@ use std::path::Path;
 
 use harness_useful_kanban_protocol::{AgentError, JobStart, Role};
 
+use crate::env::JOB_TOKEN_ENV;
+
 /// The values `claude --permission-mode` accepts.
 pub const PERMISSION_MODES: [&str; 6] = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
 
@@ -216,6 +218,22 @@ fn mcp_config(start: &JobStart) -> String {
         .expect("a map of servers serializes")
 }
 
+/// The note about the board's MCP server appended to the prompt when the job has a scoped token (design 6):
+/// where the server is, and that the token in `HARNESS_KANBAN_JOB_TOKEN` unlocks only this job's task tools.
+/// Empty when the daemon sent no token.
+pub fn board_note(start: &JobStart, board_url: &str) -> String {
+    if start.mcp_token.is_empty() {
+        return String::new();
+    }
+
+    format!(
+        "\nThe board's MCP server is at {board_url}/mcp. This job's scoped token is in the ${JOB_TOKEN_ENV} \
+         environment variable — send it as `Authorization: Bearer ${JOB_TOKEN_ENV}` with every call. \
+         The token may only call this job's task_get, task_update, task_ask and task_done (pass job = {}).\n",
+        start.job_id
+    )
+}
+
 /// What the agent is asked to do, written for stdin.
 pub fn prompt(start: &JobStart) -> String {
     let id = start.ticket.id;
@@ -321,6 +339,7 @@ mod tests {
             branch: "kanban/12".to_owned(),
             env_refs: Vec::new(),
             limits: Limits::default(),
+            mcp_token: String::new(),
         }
     }
 
@@ -337,6 +356,21 @@ mod tests {
         let at = args.iter().position(|arg| arg == flag).unwrap();
 
         &args[at + 1]
+    }
+
+    #[test]
+    fn the_board_note_names_the_mcp_server_and_the_job_token_only_when_there_is_one() {
+        let mut job = start(Role::Backend);
+
+        assert_eq!(board_note(&job, "http://127.0.0.1:4327"), "");
+
+        job.mcp_token = "tok".to_owned();
+        let note = board_note(&job, "http://127.0.0.1:4327");
+
+        assert!(note.contains("http://127.0.0.1:4327/mcp"), "{note}");
+        assert!(note.contains(&format!("${JOB_TOKEN_ENV}")), "{note}");
+        assert!(note.contains("Authorization: Bearer"), "{note}");
+        assert!(note.contains("pass job = 1"), "{note}");
     }
 
     #[test]

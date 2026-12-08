@@ -341,6 +341,8 @@ async fn a_docker_job_runs_in_a_container_with_the_worktree_mounted_and_is_clean
     assert!(env.contains("PATH"), "{env}");
     assert!(env.contains("ANTHROPIC_API_KEY"), "{env}");
     assert!(env.contains("HOME"), "{env}");
+    // The job's scoped MCP token reaches the agent (design 6); the runner's own token never does.
+    assert!(env.contains("HARNESS_KANBAN_JOB_TOKEN"), "{env}");
     assert!(!env.contains("HARNESS_KANBAN_TOKEN"), "{env}");
     assert!(!env.contains("UNLISTED_SECRET"), "{env}");
 
@@ -381,6 +383,8 @@ async fn the_agent_runs_with_the_roles_model_and_effort_and_without_the_runners_
 
     assert!(env.contains("PATH"), "{env}");
     assert!(env.contains("ANTHROPIC_API_KEY"), "{env}");
+    // The job's scoped MCP token reaches the agent (design 6); the runner's own token never does.
+    assert!(env.contains("HARNESS_KANBAN_JOB_TOKEN"), "{env}");
     assert!(!env.contains("HARNESS_KANBAN_TOKEN"), "{env}");
     assert!(!env.contains("UNLISTED_SECRET"), "{env}");
 }

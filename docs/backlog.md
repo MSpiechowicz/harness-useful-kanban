@@ -194,8 +194,13 @@ Milestones follow [design.md](design.md) section 15.
       budget. Validated: timeout 1..=86400 s, cost 0 < x <= 1e6 USD; settable via `PUT /api/squad`, shown in
       `GET /api/squad` and on the job
 
-- [ ] Per-job, scoped tokens and job-scoped MCP access; today one token gives every MCP caller full board rights, and
-      `actor: "mcp"` does not tell callers apart (MCP, design 6)
+- [x] Per-job, scoped tokens and job-scoped MCP access; today one token gives every MCP caller full board rights, and
+      `actor: "mcp"` does not tell callers apart (MCP, design 6). Delivered 2026-12-08: each claim mints a random
+      job token (migration 013 stores only its SHA-256 hash) and sends it in `job.start`; the runner passes it to the
+      agent as `HARNESS_KANBAN_JOB_TOKEN` (also inside docker jobs) and names the board's `/mcp` in the prompt. On
+      `/mcp` the token unlocks only that job's `task_get`/`task_update`/`task_ask`/`task_done` (with `job` = its own
+      id) and those calls are logged as `job#<id>`; every other tool is refused, the REST API and `/runner` reject
+      the token outright, and the token dies with the job (the lookup joins on the open states) — no cleanup
 - [ ] Container runner, isolation, per-job home folders (WS, design 6, 8)
 - [ ] Secrets (WS, design 9)
 - [ ] Forge adapters: GitHub, Gitea/Forgejo, GitLab (WS, design 10)

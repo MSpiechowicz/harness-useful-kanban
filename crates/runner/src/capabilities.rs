@@ -165,6 +165,7 @@ mod tests {
             branch: "kanban/1".to_owned(),
             env_refs: Vec::new(),
             limits: Limits::default(),
+            mcp_token: String::new(),
         }
     }
 

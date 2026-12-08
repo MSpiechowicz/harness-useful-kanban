@@ -25,6 +25,8 @@ const JOB_COLUMNS: &str = "id, ticket_id, station, role, round, attempt, seat, h
 pub(super) struct Changed {
     pub job: Job,
     pub event: Option<ActivityEvent>,
+    /// The scoped MCP token minted with the job; only a claim sets it.
+    pub mcp_token: Option<String>,
 }
 
 /// Reads a text column and parses it; a value the database should never hold is a conversion error.
@@ -173,6 +175,7 @@ pub(super) fn park(conn: &Connection, actor: Actor, job: &Job, now: i64) -> Resu
     Ok(Changed {
         job: parked,
         event: Some(event),
+        mcp_token: None,
     })
 }
 
@@ -226,6 +229,7 @@ pub(super) fn resume(
     Ok(Changed {
         job: resumed,
         event: Some(event),
+        mcp_token: None,
     })
 }
 
@@ -383,6 +387,7 @@ pub(super) fn dispatch(
     Ok(Changed {
         job,
         event: Some(event),
+        mcp_token: None,
     })
 }
 
@@ -394,7 +399,11 @@ pub(super) fn cancel_job(conn: &mut Connection, actor: Actor, id: i64, now: i64)
     let job = get(&tx, id)?;
 
     match job.state {
-        JobState::Cancelled => Ok(Changed { job, event: None }),
+        JobState::Cancelled => Ok(Changed {
+            job,
+            event: None,
+            mcp_token: None,
+        }),
         JobState::Done | JobState::Failed => Err(StoreError::Conflict(format!(
             "{} is {} and cannot be cancelled",
             job.key,
@@ -430,6 +439,7 @@ pub(super) fn cancel(conn: &Connection, actor: Actor, job: &Job, now: i64) -> Re
     Ok(Changed {
         job: cancelled,
         event: Some(event),
+        mcp_token: None,
     })
 }
 
@@ -498,12 +508,15 @@ pub(super) fn claim_next(
         format!("Started {} on {seat}", job.key),
         now,
     )?;
+    // The job's scoped MCP token, minted in the same transaction (design 6).
+    let mcp_token = super::job_tokens::mint(&tx, id, now)?;
 
     tx.commit()?;
 
     Ok(Some(Changed {
         job,
         event: Some(event),
+        mcp_token: Some(mcp_token),
     }))
 }
 
@@ -603,6 +616,7 @@ fn settle(
     Ok(Changed {
         job,
         event: Some(event),
+        mcp_token: None,
     })
 }
 

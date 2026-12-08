@@ -153,7 +153,14 @@ way, shows on the board at once and is logged with the actor `mcp`. MCP moves fo
 to any later station (the PM picks the stations per ticket, so `design` or `security_review` may be skipped), back
 to dev from test, review, security_review, awaiting_approval or merge with findings, or to `cancelled` from any
 station; backwards moves and anything out of `done`/`cancelled` are refused. Moves made by hand on the board are
-not checked. Per-job scoped tokens come later: today one token gives every MCP caller full board rights.
+not checked.
+
+Jobs get their own scoped token (design 6): when a runner claims a job, the daemon mints a random token for it and
+sends it in the `start` frame; the runner hands it to the agent as `HARNESS_KANBAN_JOB_TOKEN` (also inside docker
+containers) and the prompt names the board's `/mcp` endpoint. With that token an agent may call only its own job's
+`task_get`, `task_update`, `task_ask` and `task_done` (passing its job id) — every other tool is refused, the REST API
+and the runner socket reject the token, and the token stops working when the job ends. Those calls are logged with
+the actor `job#<id>`, so the activity log tells agents apart.
 
 With Claude Code:
 

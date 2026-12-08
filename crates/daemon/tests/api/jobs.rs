@@ -30,6 +30,7 @@ async fn claim(store: &Store) -> Option<Job> {
         .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
         .await
         .unwrap()
+        .map(|claimed| claimed.job)
 }
 
 async fn get(daemon: &Daemon, uri: &str) -> (StatusCode, Value) {
@@ -1096,4 +1097,52 @@ async fn the_queue_runs_rework_on_tickets_in_flight_before_new_tickets_and_stays
         .unwrap();
     let b = claim(store).await.unwrap();
     assert!(a.id < b.id, "FIFO among new tickets: {} then {}", a.id, b.id);
+}
+
+#[tokio::test]
+async fn claiming_a_job_mints_a_scoped_token_that_dies_with_the_job() {
+    let daemon = Daemon::new();
+    let store = &daemon.state.store;
+    let ticket = ticket_at(&daemon, "dev").await;
+    dispatch(&daemon, ticket).await;
+
+    // The claim mints a token; only its hash is stored, and the lookup knows the open job.
+    let claimed = store
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(claimed.mcp_token.len(), 64, "32 random bytes as hex");
+    assert_eq!(store.job_token_job(&claimed.mcp_token).await.unwrap(), Some(claimed.id));
+
+    // Another claim mints a different token.
+    let other_ticket = ticket_at(&daemon, "test").await;
+    dispatch(&daemon, other_ticket).await;
+    let second = store
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_ne!(claimed.mcp_token, second.mcp_token);
+    assert_eq!(store.job_token_job(&second.mcp_token).await.unwrap(), Some(second.id));
+
+    // A token nobody minted is unknown.
+    assert_eq!(store.job_token_job(&"0".repeat(64)).await.unwrap(), None);
+
+    // Ending the job ends its token (the lookup joins on the job's state); the other job's token lives on.
+    store
+        .finish_job(
+            claimed.id,
+            JobOutcome::Done {
+                summary: "done".to_owned(),
+                head: "abc123".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(store.job_token_job(&claimed.mcp_token).await.unwrap(), None);
+    assert_eq!(store.job_token_job(&second.mcp_token).await.unwrap(), Some(second.id));
 }

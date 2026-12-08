@@ -6,6 +6,7 @@
 
 mod activity;
 mod job_events;
+mod job_tokens;
 mod jobs;
 mod preferences;
 mod sessions;
@@ -72,6 +73,24 @@ fn fail_running(
     }
 
     Ok(ended)
+}
+
+/// A job a runner just claimed, together with the scoped MCP token minted for it in the same transaction
+/// (design 6). The raw token is handed to the runner once; the store keeps only its hash.
+#[derive(Debug)]
+pub struct Claimed {
+    pub job: Job,
+    pub mcp_token: String,
+}
+
+/// Field access to the claimed job reads through to `job`, so callers that only need the job can use a `Claimed`
+/// directly.
+impl std::ops::Deref for Claimed {
+    type Target = Job;
+
+    fn deref(&self) -> &Job {
+        &self.job
+    }
 }
 
 /// What a replay found after a cursor.
@@ -440,13 +459,14 @@ impl Store {
     /// Starts the queued job a runner can run, in queue order (design 5): a ticket already in flight (rework) before
     /// a new ticket, oldest first within each group. `harnesses` and `runtimes` are what the runner offers; a job is
     /// taken when it needs only those and its role has a free seat. It runs on that seat and on the branch
-    /// `kanban/<ticket>`, logged as the runner's doing. None when no such job waits.
+    /// `kanban/<ticket>`, logged as the runner's doing. The claim also mints the job's scoped MCP token (design 6),
+    /// returned with the job; only its hash is stored. None when no such job waits.
     pub async fn claim_next(
         &self,
         harnesses: &[Harness],
         runtimes: &[RuntimeKind],
         labels: &[String],
-    ) -> Result<Option<Job>, StoreError> {
+    ) -> Result<Option<Claimed>, StoreError> {
         let harnesses = harnesses.to_vec();
         let runtimes = runtimes.to_vec();
         let labels = labels.to_vec();
@@ -459,9 +479,19 @@ impl Store {
 
             publish(hub, started.event);
 
-            Ok(Some(started.job))
+            Ok(Some(Claimed {
+                job: started.job,
+                mcp_token: started.mcp_token.expect("a claim always mints a token"),
+            }))
         })
         .await
+    }
+
+    /// The open job a scoped MCP `token` belongs to, or none when the token is unknown or its job has ended.
+    pub async fn job_token_job(&self, token: &str) -> Result<Option<i64>, StoreError> {
+        let token = token.to_owned();
+
+        self.run(move |conn, _| job_tokens::job_of(conn, &token)).await
     }
 
     /// Ends a running job, logged as the runner's doing, and frees its seat. Any other job is a

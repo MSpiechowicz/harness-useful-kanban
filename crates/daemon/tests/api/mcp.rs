@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use axum::http::header::{ACCEPT, ALLOW, COOKIE, HOST, WWW_AUTHENTICATE};
+use axum::http::header::{ACCEPT, ALLOW, AUTHORIZATION, COOKIE, HOST, WWW_AUTHENTICATE};
 use axum::http::request::Builder;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -1573,4 +1573,213 @@ async fn a_pm_move_back_to_dev_starts_a_new_round_and_the_cap_is_a_tool_error() 
     assert_eq!(ticket["station"], "test");
     assert_eq!(ticket["round"], 2);
     assert_eq!(activity_rows(&daemon).await, rows_before);
+}
+
+// ---- Job-scoped tokens (design 6): one token per job, only that job's task_* tools ----
+
+/// A request to `/mcp` with a specific bearer token (the board token in the tests above, a job's token here).
+fn mcp_as(token: &str, body: &Value) -> Request<axum::body::Body> {
+    with_json(
+        request("POST", "/mcp")
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(ACCEPT, ACCEPT_BOTH),
+        body,
+    )
+}
+
+/// Calls a tool with `token` and returns its `result`.
+async fn call_as(daemon: &Daemon, token: &str, tool: &str, arguments: Value) -> Value {
+    let response = daemon
+        .send(mcp_as(
+            token,
+            &rpc("tools/call", json!({ "name": tool, "arguments": arguments })),
+        ))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    json_body(response).await["result"].clone()
+}
+
+/// A daemon with one running job, and that job's scoped token: `(daemon, job id, token)`.
+async fn daemon_with_scoped_token() -> (Daemon, i64, String) {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+    walk_to(&daemon, 1, "dev").await;
+    let job = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
+    let id = job["id"].as_i64().unwrap();
+
+    let claimed = daemon
+        .state
+        .store
+        .claim_next(
+            &harness_useful_kanban::squad::Harness::ALL,
+            &[harness_useful_kanban_protocol::RuntimeKind::Process],
+            &[],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(claimed.id, id);
+    assert_eq!(claimed.mcp_token.len(), 64, "32 random bytes as hex");
+
+    (daemon, id, claimed.mcp_token)
+}
+
+#[tokio::test]
+async fn a_job_token_calls_only_its_own_jobs_task_tools() {
+    let (daemon, id, token) = daemon_with_scoped_token().await;
+
+    // Its own task tools work.
+    let packet = parsed(&call_as(&daemon, &token, "task_get", json!({ "job": id })).await);
+    assert_eq!(packet["job"]["id"], id);
+    assert_eq!(packet["ticket"]["id"], 1);
+
+    parsed(&call_as(&daemon, &token, "task_update", json!({ "job": id, "text": "halfway" })).await);
+
+    // A second running job exists (on another role's seat); the token cannot touch it.
+    daemon.create("Second ticket").await;
+    walk_to(&daemon, 2, "test").await;
+    let other = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 2 })).await)["id"]
+        .as_i64()
+        .unwrap();
+    daemon
+        .state
+        .store
+        .claim_next(
+            &harness_useful_kanban::squad::Harness::ALL,
+            &[harness_useful_kanban_protocol::RuntimeKind::Process],
+            &[],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_refused(
+        &call_as(&daemon, &token, "task_get", json!({ "job": other })).await,
+        &format!("this token is scoped to job #{id} and cannot call `task_get` on job #{other}"),
+    );
+    assert_refused(
+        &call_as(
+            &daemon,
+            &token,
+            "task_done",
+            json!({ "job": other, "summary": "sneaky" }),
+        )
+        .await,
+        &format!("this token is scoped to job #{id} and cannot call `task_done` on job #{other}"),
+    );
+
+    // Every board-wide tool is refused, whatever its arguments.
+    let board_wide = [
+        ("board_list", json!({})),
+        ("ticket_list", json!({})),
+        ("ticket_get", json!({ "id": 1 })),
+        ("ticket_create", json!({ "title": "no" })),
+        ("ticket_move", json!({ "id": 1, "station": "test" })),
+        ("ticket_spec", json!({ "id": 1, "spec": "no" })),
+        ("ticket_route", json!({ "id": 1, "stations": ["dev"] })),
+        ("task_answer", json!({ "ticket": 1, "answer": "no" })),
+        ("secret_list", json!({})),
+        ("secret_request", json!({ "name": "op://x/y/z" })),
+        ("job_dispatch", json!({ "ticket": 1 })),
+        ("job_list", json!({})),
+        ("job_cancel", json!({ "job": other })),
+        ("activity_list", json!({})),
+    ];
+
+    for (tool, arguments) in board_wide {
+        let result = call_as(&daemon, &token, tool, arguments).await;
+
+        assert_eq!(result["isError"], true, "{tool}");
+        assert!(
+            text(&result).contains(&format!("scoped to job #{id}")),
+            "{tool}: {}",
+            text(&result)
+        );
+    }
+
+    // The board token still reaches all of them.
+    parsed(&call(&daemon, "board_list", json!({})).await);
+}
+
+#[tokio::test]
+async fn a_job_scoped_call_is_logged_as_the_job_not_as_mcp() {
+    let (daemon, id, token) = daemon_with_scoped_token().await;
+
+    call_as(
+        &daemon,
+        &token,
+        "task_ask",
+        json!({ "job": id, "question": "Which DB?" }),
+    )
+    .await;
+
+    let rows = activity_rows(&daemon).await;
+    let parked = rows.iter().find(|row| row["kind"] == "job.parked").unwrap();
+
+    assert_eq!(parked["actor"], format!("job#{id}"));
+}
+
+#[tokio::test]
+async fn a_job_token_dies_with_its_job_and_never_opens_the_rest_api_or_the_runner_socket() {
+    let (daemon, id, token) = daemon_with_scoped_token().await;
+    let store = &daemon.state.store;
+
+    // While the job runs, the token works on /mcp and the store knows it.
+    let response = daemon
+        .send(mcp_as(
+            &token,
+            &rpc("tools/call", json!({ "name": "task_get", "arguments": { "job": id } })),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(store.job_token_job(&token).await.unwrap(), Some(id));
+
+    // It never opens the REST API or the runner socket, which take the board token only.
+    let response = daemon
+        .send(without_body(
+            request("GET", "/api/tickets").header(AUTHORIZATION, format!("Bearer {token}")),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let response = daemon
+        .send(without_body(
+            request("GET", "/runner").header(AUTHORIZATION, format!("Bearer {token}")),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // An unknown token opens nothing.
+    let response = daemon
+        .send(mcp_as(
+            &"0".repeat(64),
+            &rpc("tools/call", json!({ "name": "board_list", "arguments": {} })),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(store.job_token_job(&"0".repeat(64)).await.unwrap(), None);
+
+    // When the job ends, its token stops working — no cleanup, the lookup joins on the job's state.
+    store
+        .finish_job(
+            id,
+            harness_useful_kanban::store::JobOutcome::Done {
+                summary: "done".to_owned(),
+                head: "abc123".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.job_token_job(&token).await.unwrap(), None);
+
+    let response = daemon
+        .send(mcp_as(
+            &token,
+            &rpc("tools/call", json!({ "name": "task_get", "arguments": { "job": id } })),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

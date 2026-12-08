@@ -13,7 +13,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::claude::{self, Floor};
 use crate::docker;
-use crate::env::Vars;
+use crate::env::{Vars, job_env};
 use crate::git::{Cleanup, Worktree};
 use crate::lines::{Line, LineReader};
 use crate::process::Process;
@@ -37,6 +37,8 @@ pub struct Shared {
     pub floor: Floor,
     /// The environment the agent gets, already cut down to what it may see.
     pub env: Vars,
+    /// The daemon's HTTP address, where the board's MCP server lives (named in the prompt with the job token).
+    pub board_url: String,
 }
 
 /// What a job task hands to the connection that owns it.
@@ -188,7 +190,7 @@ struct Launch {
 
 /// How the agent of `start` runs in `worktree`: the CLI as a plain process, or `docker run` around it in a container
 /// of the job's image with the worktree mounted at [`docker::WORK`] and an empty home folder per job.
-async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree) -> Result<Launch, String> {
+async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree, env: &Vars) -> Result<Launch, String> {
     match &start.runtime {
         Runtime::Process => {
             let args = claude::args(start, &shared.floor, worktree.path()).map_err(|error| error.to_string())?;
@@ -220,7 +222,7 @@ async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree) -> Resul
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| shared.claude.to_string_lossy().into_owned());
 
-            let args = docker::run_args(image, &name, worktree.path(), &home, &agent, &agent_args, &shared.env);
+            let args = docker::run_args(image, &name, worktree.path(), &home, &agent, &agent_args, env);
 
             Ok(Launch {
                 program: shared.docker.clone(),
@@ -243,27 +245,27 @@ async fn run_agent(
         return Agent::Cancelled;
     }
 
-    let plan = match launch(shared, start, worktree).await {
+    // The job's scoped MCP token joins the allowlisted environment for this one agent (design 6).
+    let env = job_env(&shared.env, &start.mcp_token);
+
+    let plan = match launch(shared, start, worktree, &env).await {
         Ok(plan) => plan,
         Err(message) => return Agent::Failed(message),
     };
 
-    let (process, pipes) = match Process::spawn(
-        &plan.program,
-        &plan.args,
-        worktree.path(),
-        &shared.env,
-        Some(&shared.work_dir),
-    ) {
-        Ok(spawned) => spawned,
-        Err(error) => {
-            remove_container(shared, &plan).await;
+    let (process, pipes) =
+        match Process::spawn(&plan.program, &plan.args, worktree.path(), &env, Some(&shared.work_dir)) {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                remove_container(shared, &plan).await;
 
-            return Agent::Failed(format!("cannot start {}: {error}", plan.program.display()));
-        }
-    };
+                return Agent::Failed(format!("cannot start {}: {error}", plan.program.display()));
+            }
+        };
 
-    let prompt = claude::prompt(start);
+    let mut prompt = claude::prompt(start);
+    prompt.push_str(&claude::board_note(start, &shared.board_url));
+
     let mut stdin = pipes.stdin;
 
     // Written on its own, so a CLI that does not read it cannot block the job.
@@ -507,6 +509,7 @@ mod tests {
             branch: "kanban/1".to_owned(),
             env_refs: Vec::new(),
             limits: Limits::default(),
+            mcp_token: String::new(),
         }
     }
 

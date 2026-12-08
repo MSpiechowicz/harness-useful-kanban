@@ -6,8 +6,10 @@
 //! header accepts only the token and the cookie only a live session. A request that sends an `Authorization` header
 //! is judged by it alone.
 //!
-//! The MCP server at `/mcp` takes the bearer token only (no cookie) and refuses a foreign `Origin`. The runner socket at
-//! `/runner` takes the bearer token only too, and refuses any `Origin`: a runner is no browser.
+//! The MCP server at `/mcp` takes the bearer token only (no cookie) and refuses a foreign `Origin`. The bearer is the
+//! board token, which unlocks every tool, or a job's scoped token (design 6), which unlocks only that job's `task_*`
+//! tools while the job is open. The runner socket at `/runner` takes the board token only too, and refuses any
+//! `Origin`: a runner is no browser.
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -28,6 +30,16 @@ use crate::token;
 
 /// The session cookie's name.
 pub const COOKIE_NAME: &str = "harness_kanban";
+
+/// What a bearer token on `/mcp` unlocked (design 6): the board token gives the caller every tool; a job's scoped
+/// token gives only that job's `task_*` tools. Decided in [`guard_mcp`], read by the MCP entry handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpScope {
+    /// The board token: every tool, logged as `mcp`.
+    Master,
+    /// A job's scoped token: only that job's task tools, logged as `job#<id>`.
+    Job(i64),
+}
 
 /// How long a session lasts, in seconds (the cookie's `Max-Age`).
 pub const SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
@@ -234,15 +246,39 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
 
 /// The `/mcp` checks: a present `Origin` must be this machine (a browser page on another site is no MCP client), and
 /// the token must come as a bearer header. A session cookie is refused: MCP clients are not browsers, and a cookie
-/// is what a cross-site request would carry.
-async fn guard_mcp(state: &AppState, request: Request, next: Next) -> Response {
+/// is what a cross-site request would carry. The bearer is the board token or one job's scoped token (design 6);
+/// which one decides the [`McpScope`] the request continues with.
+async fn guard_mcp(state: &AppState, mut request: Request, next: Next) -> Response {
     if !state.auth.origin_allowed(request.headers()) {
         return ApiError::Forbidden("this origin is not allowed").into_response();
     }
 
-    if !state.auth.has_bearer(request.headers()) {
+    let candidate = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(bearer_token);
+
+    let Some(candidate) = candidate else {
         return ApiError::Unauthorized.into_response();
-    }
+    };
+
+    let scope = if state.auth.accepts(candidate) {
+        McpScope::Master
+    } else {
+        match state.store.job_token_job(candidate).await {
+            Ok(Some(job_id)) => McpScope::Job(job_id),
+            // Fails closed, but leaves a trace: a broken store must not look like a wrong token silently.
+            Ok(None) => return ApiError::Unauthorized.into_response(),
+            Err(error) => {
+                tracing::error!("job token lookup failed: {error}");
+
+                return ApiError::Unauthorized.into_response();
+            }
+        }
+    };
+
+    request.extensions_mut().insert(scope);
 
     next.run(request).await
 }

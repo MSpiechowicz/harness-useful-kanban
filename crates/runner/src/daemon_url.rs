@@ -64,6 +64,11 @@ impl DaemonUrl {
     pub fn runner_url(&self) -> String {
         format!("ws://{}:{}/runner", self.host, self.port)
     }
+
+    /// The HTTP address of the daemon, where the board's MCP server lives.
+    pub fn http_url(&self) -> String {
+        format!("http://{}:{}", self.host, self.port)
+    }
 }
 
 /// `host` and the port text of `host[:port]` or `[v6][:port]`.
@@ -100,6 +105,14 @@ mod tests {
         assert_eq!(runner_url("http://[::1]:4327"), "ws://[::1]:4327/runner");
         assert_eq!(runner_url("http://127.0.0.1"), "ws://127.0.0.1:80/runner");
         assert_eq!(runner_url("http://LocalHost:1"), "ws://LocalHost:1/runner");
+    }
+
+    #[test]
+    fn the_http_url_keeps_the_host_and_port() {
+        let url = DaemonUrl::parse("http://127.0.0.1:4327").unwrap();
+
+        assert_eq!(url.http_url(), "http://127.0.0.1:4327");
+        assert_eq!(DaemonUrl::parse("http://[::1]:9").unwrap().http_url(), "http://[::1]:9");
     }
 
     #[test]

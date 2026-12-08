@@ -20,6 +20,8 @@ pub enum Actor {
     Runner,
     /// The daemon itself, when it fails a job its runner can no longer run.
     Daemon,
+    /// The agent of one job, through the MCP server with that job's scoped token.
+    Job(i64),
 }
 
 impl Actor {
@@ -29,6 +31,15 @@ impl Actor {
             Self::Mcp => "mcp",
             Self::Runner => "runner",
             Self::Daemon => "daemon",
+            Self::Job(_) => "job",
+        }
+    }
+
+    /// The text stored in the activity row: `job#<id>` for a job's agent, so callers can be told apart (design 6).
+    pub fn label(self) -> String {
+        match self {
+            Self::Job(id) => format!("job#{id}"),
+            other => other.as_str().to_owned(),
         }
     }
 }
@@ -55,7 +66,7 @@ pub(super) fn insert(conn: &Connection, at: i64, row: &NewActivity) -> Result<Ac
             at,
             row.ticket_id,
             row.kind,
-            row.actor.as_str(),
+            row.actor.label(),
             row.station.map(|station| station.as_str()),
             row.round,
             row.summary,

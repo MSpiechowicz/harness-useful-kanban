@@ -26,6 +26,22 @@ const WINDOWS: [&str; 8] = [
 /// How the CLI finds the user's login; passed on when set and not empty.
 const CREDENTIALS: [&str; 3] = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"];
 
+/// The environment variable that holds the job's scoped MCP token (design 6). The runner adds it per job, on top
+/// of [`child_env`], from the `start` frame — never from its own environment, so it cannot leak into another job.
+pub const JOB_TOKEN_ENV: &str = "HARNESS_KANBAN_JOB_TOKEN";
+
+/// The environment one job's agent gets: the allowlisted [`child_env`] plus the job's scoped MCP token when the
+/// daemon sent one.
+pub fn job_env(base: &Vars, mcp_token: &str) -> Vars {
+    let mut env = base.clone();
+
+    if !mcp_token.is_empty() {
+        env.push((JOB_TOKEN_ENV.into(), mcp_token.into()));
+    }
+
+    env
+}
+
 /// The part of `parent` a child may see. Everything else, `HARNESS_KANBAN_TOKEN` above all, is left out.
 pub fn child_env(parent: &[(OsString, OsString)]) -> Vars {
     parent
@@ -104,5 +120,26 @@ mod tests {
         let parent = vars(&[("ANTHROPIC_API_KEY", ""), ("LANG", "")]);
 
         assert_eq!(names(&child_env(&parent)), ["LANG"]);
+    }
+
+    #[test]
+    fn the_job_env_adds_only_the_job_token() {
+        let base = vars(&[("PATH", "/usr/bin"), ("HOME", "/home/me")]);
+
+        let env = job_env(&base, "token-123");
+        assert_eq!(
+            env,
+            vars(&[("PATH", "/usr/bin"), ("HOME", "/home/me"), (JOB_TOKEN_ENV, "token-123")])
+        );
+
+        // No token from the daemon: no variable, so an older daemon changes nothing.
+        assert_eq!(job_env(&base, ""), base);
+    }
+
+    #[test]
+    fn a_job_token_in_the_runner_environment_is_not_inherited() {
+        let parent = vars(&[("PATH", "/usr/bin"), (JOB_TOKEN_ENV, "stale")]);
+
+        assert_eq!(names(&child_env(&parent)), ["PATH"]);
     }
 }

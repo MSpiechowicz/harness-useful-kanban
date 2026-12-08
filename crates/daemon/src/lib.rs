@@ -25,9 +25,10 @@ mod validate;
 mod web;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Extension, Request, State};
 use axum::middleware::{from_fn, from_fn_with_state};
-use axum::routing::get;
+use axum::response::Response;
+use axum::routing::{any, get};
 
 pub use state::AppState;
 
@@ -46,14 +47,22 @@ const MAX_BODY: usize = 64 * 1024;
 pub fn app(state: AppState) -> Router {
     Router::new()
         .nest("/api", api::routes())
-        .route_service(
-            mcp::PATH,
-            mcp::service(state.store.clone(), state.project.clone(), MAX_BODY),
-        )
+        // The MCP service is built per request: the scope the guard found (board token or one job's scoped
+        // token, design 6) decides which tools it offers.
+        .route(mcp::PATH, any(mcp_entry))
         .route(runner::PATH, get(runner::upgrade))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(state.clone(), auth::guard))
         .layer(from_fn(headers::security_headers))
         .with_state(state)
+}
+
+/// Answers one `/mcp` request with the service for the scope the auth guard put in the request extensions.
+async fn mcp_entry(
+    State(state): State<AppState>,
+    Extension(scope): Extension<auth::McpScope>,
+    request: Request,
+) -> Response {
+    mcp::entry(state, scope, MAX_BODY, request).await
 }

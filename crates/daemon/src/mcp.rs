@@ -1,12 +1,15 @@
 //! The MCP server at `/mcp`: the board's tools for an agent, over Streamable HTTP.
 //!
 //! The server is stateless (no `Mcp-Session-Id`) and answers every `POST` with one JSON body, so `GET` and `DELETE`
-//! are 405. The auth, `Host` and `Origin` checks run before it, in [`crate::auth::guard`]. Each tool returns the JSON
-//! the REST route returns as one text block. Bad input and a missing ticket come back as a tool result with
-//! `isError`; a store failure is a JSON-RPC internal error whose cause is only logged.
+//! are 405. The auth, `Host` and `Origin` checks run before it, in [`crate::auth::guard`], which also decides the
+//! request's scope (design 6): the board token gets every tool, a job's scoped token only that job's `task_*` tools.
+//! Each tool returns the JSON the REST route returns as one text block. Bad input and a missing ticket come back as
+//! a tool result with `isError`; a store failure is a JSON-RPC internal error whose cause is only logged.
 
 use std::sync::Arc;
 
+use axum::extract::Request;
+use axum::response::{IntoResponse, Response};
 use harness_useful_kanban_protocol::{JobEvent, Role, Station};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ErrorData, Implementation, ServerCapabilities, ServerConfig};
@@ -18,8 +21,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::VERSION;
+use crate::auth::McpScope;
 use crate::model::{ActivityPage, Job, JobEventRow, JobPage, JobState};
 use crate::project::Project;
+use crate::state::AppState;
 use crate::store::{ActivityQuery, Actor, JobOutcome, JobQuery, Store, StoreError};
 use crate::validate;
 
@@ -43,6 +48,26 @@ pub fn service(
     project: Arc<Project>,
     max_body: usize,
 ) -> StreamableHttpService<Kanban, NeverSessionManager> {
+    service_with_scope(store, project, max_body, Scope::Master)
+}
+
+/// The MCP service for `store` with only `job_id`'s task tools (design 6), for a request that came in with the
+/// job's scoped token.
+pub fn scoped_service(
+    store: Store,
+    project: Arc<Project>,
+    max_body: usize,
+    job_id: i64,
+) -> StreamableHttpService<Kanban, NeverSessionManager> {
+    service_with_scope(store, project, max_body, Scope::Job(job_id))
+}
+
+fn service_with_scope(
+    store: Store,
+    project: Arc<Project>,
+    max_body: usize,
+    scope: Scope,
+) -> StreamableHttpService<Kanban, NeverSessionManager> {
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
@@ -55,6 +80,7 @@ pub fn service(
             Ok(Kanban {
                 store: store.clone(),
                 project: project.clone(),
+                scope,
             })
         },
         NeverSessionManager::default().into(),
@@ -62,12 +88,37 @@ pub fn service(
     )
 }
 
+/// The `/mcp` route's handler: builds the service for the scope [`crate::auth::guard_mcp`] put in the request and
+/// answers the request with it.
+pub async fn entry(state: AppState, scope: McpScope, max_body: usize, request: Request) -> Response {
+    use tower::ServiceExt as _;
+
+    let service = match scope {
+        McpScope::Master => service(state.store.clone(), state.project.clone(), max_body),
+        McpScope::Job(job_id) => scoped_service(state.store.clone(), state.project.clone(), max_body, job_id),
+    };
+
+    match service.oneshot(request).await {
+        Ok(response) => response.map(axum::body::Body::new),
+        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// What one MCP caller may do (design 6): `Master` is the board token with every tool; `Job(id)` is a job's scoped
+/// token with only that job's `task_*` tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Master,
+    Job(i64),
+}
+
 /// The tools, over the same store the REST API uses. `project` is where a `task_done` without a `head` reads the
-/// branch's commit from.
+/// branch's commit from. `scope` is what the caller's token unlocked.
 #[derive(Debug, Clone)]
 pub struct Kanban {
     store: Store,
     project: Arc<Project>,
+    scope: Scope,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -322,7 +373,7 @@ impl Kanban {
         annotations(read_only_hint = true)
     )]
     async fn board_list(&self) -> Result<CallToolResult, ErrorData> {
-        reply(self.store.board().await.map_err(Failure::from))
+        reply(self.board().await)
     }
 
     #[tool(
@@ -330,12 +381,7 @@ impl Kanban {
         annotations(read_only_hint = true)
     )]
     async fn ticket_get(&self, Parameters(args): Parameters<TicketRef>) -> Result<CallToolResult, ErrorData> {
-        reply(
-            self.store
-                .ticket(args.id)
-                .await
-                .map_err(|error| ticket_failure(error, args.id)),
-        )
+        reply(self.ticket(args).await)
     }
 
     #[tool(
@@ -416,7 +462,7 @@ impl Kanban {
         annotations(read_only_hint = true)
     )]
     async fn secret_list(&self) -> Result<CallToolResult, ErrorData> {
-        reply(Ok(json!({ "names": self.project.secrets })))
+        reply(self.secrets())
     }
 
     #[tool(
@@ -458,7 +504,52 @@ impl Kanban {
 }
 
 impl Kanban {
+    /// Refuses a job-scoped caller on a board-wide tool: only the board token may call `tool`.
+    fn require_master(&self, tool: &str) -> Result<(), Failure> {
+        match self.scope {
+            Scope::Master => Ok(()),
+            Scope::Job(id) => Err(Failure::Rejected(format!(
+                "this token is scoped to job #{id}: only its task_get, task_update, task_ask and task_done (with job = {id}) may be called, not `{tool}`"
+            ))),
+        }
+    }
+
+    /// Checks a `task_*` tool for job `requested` and says who to log the change as: a job-scoped caller may touch
+    /// only its own job and is logged as `job#<id>`; the board token is logged as `mcp`.
+    fn require_job(&self, tool: &str, requested: i64) -> Result<Actor, Failure> {
+        match self.scope {
+            Scope::Master => Ok(Actor::Mcp),
+            Scope::Job(id) if id == requested => Ok(Actor::Job(id)),
+            Scope::Job(id) => Err(Failure::Rejected(format!(
+                "this token is scoped to job #{id} and cannot call `{tool}` on job #{requested}"
+            ))),
+        }
+    }
+
+    async fn board(&self) -> Result<crate::model::Board, Failure> {
+        self.require_master("board_list")?;
+
+        Ok(self.store.board().await?)
+    }
+
+    async fn ticket(&self, args: TicketRef) -> Result<crate::model::Ticket, Failure> {
+        self.require_master("ticket_get")?;
+
+        self.store
+            .ticket(args.id)
+            .await
+            .map_err(|error| ticket_failure(error, args.id))
+    }
+
+    fn secrets(&self) -> Result<Value, Failure> {
+        self.require_master("secret_list")?;
+
+        Ok(json!({ "names": self.project.secrets }))
+    }
+
     async fn create(&self, args: NewTicket) -> Result<crate::model::Ticket, Failure> {
+        self.require_master("ticket_create")?;
+
         let title = validate::ticket_title(&args.title)?;
         let description = args.description.unwrap_or_default();
 
@@ -471,6 +562,8 @@ impl Kanban {
     }
 
     async fn move_to(&self, args: MoveTicket) -> Result<crate::model::Ticket, Failure> {
+        self.require_master("ticket_move")?;
+
         let station = parse_station(&args.station)?;
         let ticket = self
             .store
@@ -502,6 +595,8 @@ impl Kanban {
     /// Sets the ticket's route after validating it: the stations must be in train order, starting at the station
     /// the ticket is in.
     async fn route(&self, args: RouteTicket) -> Result<crate::model::Ticket, Failure> {
+        self.require_master("ticket_route")?;
+
         let ticket = self
             .store
             .ticket(args.id)
@@ -536,6 +631,8 @@ impl Kanban {
 
     /// The tickets, oldest first, of one station or of all — the same list the REST `GET /api/tickets` returns.
     async fn list_tickets(&self, args: TicketFilter) -> Result<Value, Failure> {
+        self.require_master("ticket_list")?;
+
         let station = args.station.as_deref().map(parse_station).transpose()?;
         let items = self.store.tickets(station).await.map_err(Failure::from)?;
 
@@ -543,6 +640,8 @@ impl Kanban {
     }
 
     async fn spec(&self, args: TicketSpec) -> Result<crate::model::Ticket, Failure> {
+        self.require_master("ticket_spec")?;
+
         if args.spec.is_none() && args.acceptance.is_none() {
             return Err(Failure::Rejected(
                 "nothing to write: give `spec` and/or `acceptance`".to_owned(),
@@ -564,6 +663,8 @@ impl Kanban {
     }
 
     async fn answer(&self, args: TaskAnswer) -> Result<crate::model::Ticket, Failure> {
+        self.require_master("task_answer")?;
+
         validate::ticket_text("answer", &args.answer)?;
 
         self.store
@@ -574,6 +675,8 @@ impl Kanban {
 
     /// A job and its ticket: the handoff packet.
     async fn task(&self, args: TaskRef) -> Result<Value, Failure> {
+        self.require_job("task_get", args.job)?;
+
         let job = self
             .store
             .job(args.job)
@@ -591,11 +694,13 @@ impl Kanban {
     /// Appends the `ask` event to a running job's log and parks the job. The worker gets "asked, end your turn"
     /// back (design 5) with the event row and the parked job.
     async fn ask(&self, args: TaskAsk) -> Result<Value, Failure> {
+        let actor = self.require_job("task_ask", args.job)?;
+
         validate::ticket_text("question", &args.question)?;
 
         let (event, job) = self
             .store
-            .ask_job(Actor::Mcp, args.job, args.question)
+            .ask_job(actor, args.job, args.question)
             .await
             .map_err(|error| job_failure(error, args.job))?;
 
@@ -608,6 +713,8 @@ impl Kanban {
 
     /// Appends `event` to a running job's log; the job must exist and be running.
     async fn update(&self, job_id: i64, event: JobEvent) -> Result<JobEventRow, Failure> {
+        self.require_job("task_update", job_id)?;
+
         let text = match &event {
             JobEvent::Progress { text } | JobEvent::Ask { question: text } => text,
             _ => unreachable!("task_update and task_ask only send progress or ask"),
@@ -638,6 +745,8 @@ impl Kanban {
 
     /// Finishes a running job as done, with the head given or read from the project repository's branch.
     async fn done(&self, args: TaskDone) -> Result<Job, Failure> {
+        let actor = self.require_job("task_done", args.job)?;
+
         validate::ticket_text("summary", &args.summary)?;
 
         let job = self
@@ -675,7 +784,7 @@ impl Kanban {
 
         self.store
             .finish_job_as(
-                Actor::Mcp,
+                actor,
                 args.job,
                 JobOutcome::Done {
                     summary: args.summary,
@@ -688,6 +797,8 @@ impl Kanban {
 
     /// The jobs, newest first, of one ticket or one state or all — the same page the REST `GET /api/jobs` returns.
     async fn list_jobs(&self, args: JobFilter) -> Result<JobPage, Failure> {
+        self.require_master("job_list")?;
+
         let state = args
             .state
             .as_deref()
@@ -709,6 +820,8 @@ impl Kanban {
 
     /// Cancels a queued, running or parked job as `mcp`; a missing job is the caller's to fix.
     async fn cancel_job(&self, args: CancelJob) -> Result<Job, Failure> {
+        self.require_master("job_cancel")?;
+
         self.store
             .cancel_job(Actor::Mcp, args.job)
             .await
@@ -717,6 +830,8 @@ impl Kanban {
 
     /// Queues a job, with the role picked when the station has more than one.
     async fn dispatch(&self, args: DispatchJob) -> Result<Job, Failure> {
+        self.require_master("job_dispatch")?;
+
         let role = args
             .role
             .map(|name| {
@@ -736,6 +851,8 @@ impl Kanban {
 
     /// Logs the secret request; a missing ticket is the caller's to fix.
     async fn request_secret(&self, args: SecretRequest) -> Result<crate::model::Activity, Failure> {
+        self.require_master("secret_request")?;
+
         validate::secret_name(&args.name)?;
 
         self.store
@@ -748,6 +865,8 @@ impl Kanban {
     }
 
     async fn activity(&self, args: ActivityFilter) -> Result<ActivityPage, Failure> {
+        self.require_master("activity_list")?;
+
         let limit = validate::page_size(args.limit)?;
 
         match args.ticket {

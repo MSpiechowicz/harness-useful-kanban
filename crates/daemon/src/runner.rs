@@ -27,7 +27,7 @@ use tokio::time::timeout;
 use crate::VERSION;
 use crate::model::{ActivityEvent, Job};
 use crate::state::AppState;
-use crate::store::{JobOutcome, StoreError};
+use crate::store::{Claimed, JobOutcome, StoreError};
 
 /// Where a runner connects.
 pub const PATH: &str = "/runner";
@@ -422,7 +422,7 @@ impl Session {
                 .claim_next(&self.harnesses, &self.runtimes, &self.labels)
                 .await
             {
-                Ok(Some(job)) => job,
+                Ok(Some(claimed)) => claimed,
                 Ok(None) => return Ok(()),
                 Err(error) => {
                     tracing::error!("cannot claim a job: {error}");
@@ -438,8 +438,9 @@ impl Session {
     }
 
     /// Sends `start` for a job just claimed, or fails the job when it cannot be started.
-    async fn start(&mut self, job: Job) -> Result<(), Stop> {
-        let start = match job_start(&self.state, &job).await {
+    async fn start(&mut self, claimed: Claimed) -> Result<(), Stop> {
+        let job = claimed.job;
+        let start = match job_start(&self.state, &job, &claimed.mcp_token).await {
             Ok(start) => start,
             Err(message) => {
                 fail(&self.state, job.id, message).await;
@@ -470,7 +471,7 @@ impl Session {
 }
 
 /// What the runner needs to run `job`; the error is why the job fails instead.
-async fn job_start(state: &AppState, job: &Job) -> Result<JobStart, String> {
+async fn job_start(state: &AppState, job: &Job, mcp_token: &str) -> Result<JobStart, String> {
     let Some(repo) = &state.project.repo else {
         return Err(NO_REPO.to_owned());
     };
@@ -512,6 +513,7 @@ async fn job_start(state: &AppState, job: &Job) -> Result<JobStart, String> {
         branch,
         env_refs: Vec::new(),
         limits: job.limits,
+        mcp_token: mcp_token.to_owned(),
     })
 }
 

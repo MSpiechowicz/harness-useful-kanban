@@ -105,6 +105,11 @@ pub struct JobStart {
     /// Names of secrets the job needs; always empty in v0.
     pub env_refs: Vec<String>,
     pub limits: Limits,
+    /// The job's scoped MCP token, minted when the job was claimed; the agent passes it as the bearer token to the
+    /// board's MCP server, which then sees only this job's task_* tools. Empty when there is none (an older daemon
+    /// sends none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mcp_token: String,
 }
 
 /// One thing a job's agent did, as the board shows it.
@@ -200,6 +205,7 @@ mod tests {
             branch: "kanban/12".to_owned(),
             env_refs: Vec::new(),
             limits: Limits::default(),
+            mcp_token: String::new(),
         }
     }
 
@@ -294,6 +300,26 @@ mod tests {
                 "prompt": "Run the tests."
             })
         );
+    }
+
+    #[test]
+    fn the_mcp_token_round_trips_and_an_older_daemon_without_it_reads_back_empty() {
+        let mut job = start();
+        job.mcp_token = "abc123".to_owned();
+
+        let json = round_trip(&job);
+
+        assert_eq!(json["mcp_token"], json!("abc123"));
+
+        // A daemon that predates the field sends no `mcp_token`; it reads back as none.
+        let mut without = json.clone();
+        without.as_object_mut().unwrap().remove("mcp_token");
+        let back: JobStart = serde_json::from_value(without).unwrap();
+
+        assert_eq!(back.mcp_token, "");
+
+        // And a start with no token omits the field entirely.
+        assert!(round_trip(&start()).get("mcp_token").is_none());
     }
 
     #[test]

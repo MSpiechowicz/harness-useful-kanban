@@ -311,8 +311,17 @@ async fn a_runner_is_given_a_dispatched_job_with_everything_it_needs() {
     dispatch(&daemon, ticket).await;
     let start = next(&mut client).await.unwrap();
 
+    // The scoped MCP token is random, so it is checked on its own; everything else must match exactly.
+    let token = start["mcp_token"]
+        .as_str()
+        .expect("a claimed job carries a token")
+        .to_owned();
+    assert_eq!(token.len(), 64, "32 random bytes as hex: {token}");
+    let mut without_token = start.clone();
+    without_token.as_object_mut().unwrap().remove("mcp_token");
+
     assert_eq!(
-        start,
+        without_token,
         json!({
             "type": "start",
             "job_id": 1,
@@ -330,15 +339,16 @@ async fn a_runner_is_given_a_dispatched_job_with_everything_it_needs() {
             "limits": { "timeout_secs": 1800 }  // the role's limits; the daemon no longer hardcodes them
         })
     );
-    // What the runner is sent is what the protocol crate reads.
+    // What the runner is sent is what the protocol crate reads, token included.
     let parsed: DaemonMessage = serde_json::from_value(start).unwrap();
     assert!(matches!(
         parsed,
         DaemonMessage::Start(boxed) if matches!(&*boxed, JobStart {
             role: Role::Backend,
             runtime: Runtime::Process,
+            mcp_token,
             ..
-        })
+        } if *mcp_token == token)
     ));
 
     let kinds: Vec<String> = activity(&daemon, ticket)
