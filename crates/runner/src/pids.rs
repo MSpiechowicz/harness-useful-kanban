@@ -16,6 +16,7 @@
 //! broken file is removed unread.
 
 use std::fmt;
+#[cfg(not(unix))]
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -100,6 +101,35 @@ impl Record {
 
 /// What the record file at `path` says, if it is a small regular file that says it. Nothing else is opened: opening a
 /// FIFO would wait for a writer.
+#[cfg(unix)]
+fn read_record(path: &Path) -> Option<Record> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Opened non-blocking and judged through the open file, not the path: a file swapped for a FIFO between the
+    // check and the open would otherwise block the open waiting for a writer. Reading a regular file is unaffected
+    // by O_NONBLOCK, and a FIFO opened so returns at once and fails the check below.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+
+    let metadata = file.metadata().ok()?;
+
+    if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
+        return None;
+    }
+
+    let mut text = String::new();
+
+    file.take(MAX_RECORD_BYTES).read_to_string(&mut text).ok()?;
+
+    Record::parse(&text)
+}
+
+/// What the record file at `path` says, if it is a small regular file that says it. Nothing else is opened: opening a
+/// FIFO would wait for a writer.
+#[cfg(not(unix))]
 fn read_record(path: &Path) -> Option<Record> {
     let metadata = path.symlink_metadata().ok()?;
 
@@ -489,6 +519,24 @@ mod tests {
 
         assert_eq!(killed, 0);
         assert_eq!(records(work.path()), 0);
+    }
+
+    #[test]
+    fn a_fifo_record_is_refused_without_waiting_for_a_writer() {
+        let work = TempDir::new().unwrap();
+        let fifo = work.path().join("fifo");
+
+        assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+
+        // No writer: a blocking open of a FIFO would wait here forever. On a thread, so a regression fails
+        // instead of hanging the suite.
+        let (done, finished) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            let _ = done.send(read_record(&fifo));
+        });
+
+        assert_eq!(finished.recv_timeout(Duration::from_secs(5)), Ok(None));
     }
 
     #[test]

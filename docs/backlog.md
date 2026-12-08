@@ -120,8 +120,11 @@ Milestones follow [design.md](design.md) section 15.
       removed when `why_kept` says it is clean, and kept otherwise (uncommitted changes, nested repo, unreadable) —
       same rule as `Worktree::finish`.
 - [ ] Repos with real submodules never get job worktrees auto-removed (kept with the nested-repo reason) (RUNNER review)
-- [ ] `pids::read_record` TOCTOU: a file swapped for a FIFO between the check and `open` blocks; needs `O_NONBLOCK`
-      (nix `fs` feature) (RUNNER review)
+- [x] `pids::read_record` TOCTOU: a file swapped for a FIFO between the check and `open` blocks; needs `O_NONBLOCK`
+      (nix `fs` feature) (RUNNER review). Delivered 2026-12-08: on Unix the record is opened `O_RDONLY|O_NONBLOCK`
+      and judged through `fstat` on the open file (regular, ≤ 256 bytes), never through the path, so a swapped FIFO
+      is refused at once instead of blocking the open; reads of regular files are unaffected. Non-Unix keeps the
+      old check-then-open.
 - [ ] The runner's git timeout kills git but not grandchildren it spawned (e.g. a filter program) (RUNNER review)
 - [ ] Read-only roles have no Bash allowlist and rely on Claude's `manual` classification for `git log --output`;
       verify in the real run (RUNNER review)
