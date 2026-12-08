@@ -31,8 +31,8 @@ pub struct JobBadge {
     pub state: JobState,
 }
 
-/// Where a job is in its life: `queued`, then `running`, then `done` or `failed`; `cancelled` from `queued` or
-/// `running`. `parked` is reserved and no job enters it yet.
+/// Where a job is in its life: `queued`, then `running`, then `done` or `failed`; `parked` while it waits for the
+/// PM's answer to its question (its seat is freed); `cancelled` from `queued`, `running` or `parked`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {

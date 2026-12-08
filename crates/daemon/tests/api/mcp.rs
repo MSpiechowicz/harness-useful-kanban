@@ -1046,7 +1046,9 @@ async fn task_update_and_task_ask_land_in_the_running_jobs_log() {
     assert_eq!(row["data"]["text"], "halfway");
 
     let asked = parsed(&call(&daemon, "task_ask", json!({ "job": job, "question": "Which DB?" })).await);
-    assert_eq!(asked["kind"], "ask");
+    assert_eq!(asked["event"]["kind"], "ask");
+    assert_eq!(asked["job"]["state"], "parked", "asking parks the job");
+    assert!(asked["note"].as_str().unwrap().contains("asked, end your turn"));
 
     let events = job_events(&daemon, job).await;
     assert_eq!(events.len(), 2);
@@ -1054,11 +1056,122 @@ async fn task_update_and_task_ask_land_in_the_running_jobs_log() {
     assert_eq!(events[1]["kind"], "ask");
     assert_eq!(events[1]["data"]["question"], "Which DB?");
 
-    // The PM can answer the newest ask without naming it.
+    // The PM can answer the newest ask without naming it; the answer resumes the parked job.
     call(&daemon, "task_answer", json!({ "ticket": 1, "answer": "Postgres." })).await;
     let rows = activity_rows(&daemon).await;
     let answered = rows.iter().find(|row| row["kind"] == "task.answered").unwrap();
     assert_eq!(answered["data"]["question"], "Which DB?");
+    let resumed = rows.iter().find(|row| row["kind"] == "job.resumed").unwrap();
+    assert_eq!(resumed["data"]["job"]["state"], "running");
+}
+
+#[tokio::test]
+async fn task_ask_parks_the_job_frees_its_seat_and_task_answer_resumes_it() {
+    let (daemon, job) = daemon_with_running_job().await;
+
+    // The worker asks and is told to end its turn; the job is parked and its seat freed.
+    let asked = parsed(&call(&daemon, "task_ask", json!({ "job": job, "question": "Which DB?" })).await);
+    assert_eq!(asked["job"]["state"], "parked");
+    assert_eq!(asked["job"]["seat"], Value::Null);
+    assert!(asked["note"].as_str().unwrap().starts_with("asked, end your turn"));
+
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "job.parked");
+    assert_eq!(rows[0]["actor"], "mcp");
+    assert_eq!(rows[0]["data"]["job"]["state"], "parked");
+    assert_eq!(rows[0]["data"]["job"]["seat"], Value::Null);
+
+    // The freed seat runs another ticket's job while this one is parked.
+    daemon.create("Second").await;
+    walk_to(&daemon, 2, "dev").await;
+    let other = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 2 })).await);
+    let other_id = other["id"].as_i64().unwrap();
+    let claimed = daemon
+        .state
+        .store
+        .claim_next(
+            &harness_useful_kanban::squad::Harness::ALL,
+            &[harness_useful_kanban_protocol::RuntimeKind::Process],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, other_id);
+    assert_eq!(claimed.seat.as_deref(), Some("backend-1"));
+
+    // The parked job still holds its ticket: no second dispatch, no update, no second ask.
+    let again = call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await;
+    assert!(
+        text(&again).contains("already has the open job #1/dev/r1"),
+        "{}",
+        text(&again)
+    );
+    let update = call(&daemon, "task_update", json!({ "job": job, "text": "x" })).await;
+    assert!(text(&update).contains("is parked, not running"), "{}", text(&update));
+
+    // While the seat is busy, the PM's answer is refused and nothing is logged.
+    let rows_before = activity_rows(&daemon).await;
+    let refused = call(&daemon, "task_answer", json!({ "ticket": 1, "answer": "Postgres." })).await;
+    assert_eq!(refused["isError"], true);
+    assert!(
+        text(&refused).contains("no backend seat is free to resume #1/dev/r1"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(activity_rows(&daemon).await, rows_before);
+
+    // Free the seat, and the answer lands and resumes the parked job on it.
+    let cancelled = daemon
+        .send(with_json(
+            authed("POST", &format!("/api/jobs/{other_id}/cancel")),
+            &json!({}),
+        ))
+        .await;
+    assert_eq!(cancelled.status(), StatusCode::OK);
+
+    parsed(&call(&daemon, "task_answer", json!({ "ticket": 1, "answer": "Postgres." })).await);
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "job.resumed");
+    assert_eq!(rows[0]["actor"], "mcp");
+    assert_eq!(rows[0]["data"]["job"]["state"], "running");
+    assert_eq!(rows[0]["data"]["job"]["seat"], "backend-1");
+    assert_eq!(rows[1]["kind"], "task.answered");
+
+    let packet = parsed(&call(&daemon, "task_get", json!({ "job": job })).await);
+    assert_eq!(packet["job"]["state"], "running");
+    assert_eq!(packet["job"]["seat"], "backend-1");
+}
+
+#[tokio::test]
+async fn a_parked_job_is_not_in_the_queue_and_can_be_cancelled() {
+    let (daemon, job) = daemon_with_running_job().await;
+    parsed(&call(&daemon, "task_ask", json!({ "job": job, "question": "q" })).await);
+
+    // Parked jobs resume through their own session, not the queue: nothing is claimed.
+    let next = daemon
+        .state
+        .store
+        .claim_next(
+            &harness_useful_kanban::squad::Harness::ALL,
+            &[harness_useful_kanban_protocol::RuntimeKind::Process],
+        )
+        .await
+        .unwrap();
+    assert!(next.is_none());
+
+    // A parked job cancels like a queued or running one.
+    let response = daemon
+        .send(with_json(
+            authed("POST", &format!("/api/jobs/{job}/cancel")),
+            &json!({}),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["state"], "cancelled");
+
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "job.cancelled");
+    assert_eq!(rows[0]["data"]["job"]["state"], "cancelled");
 }
 
 #[tokio::test]

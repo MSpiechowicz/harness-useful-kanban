@@ -126,6 +126,118 @@ pub(super) fn open_job(conn: &Connection, ticket_id: i64) -> Result<Option<Job>,
     Ok(job)
 }
 
+/// The ticket's parked job, if it has one.
+pub(super) fn parked_job(conn: &Connection, ticket_id: i64) -> Result<Option<Job>, StoreError> {
+    let job = conn
+        .query_row(
+            &format!("SELECT {JOB_COLUMNS} FROM jobs WHERE ticket_id = ?1 AND state = 'parked'"),
+            [ticket_id],
+            job_from_row,
+        )
+        .optional()?;
+
+    Ok(job)
+}
+
+/// Parks a running job and logs `job.parked`, inside the caller's transaction: the seat is freed (design 6), so
+/// another job of the role can take it while this one waits for the PM's answer. Only a running job parks.
+pub(super) fn park(conn: &Connection, actor: Actor, job: &Job, now: i64) -> Result<Changed, StoreError> {
+    if job.state != JobState::Running {
+        return Err(StoreError::Conflict(format!(
+            "{} is {}, not running",
+            job.key,
+            job.state.as_str()
+        )));
+    }
+
+    conn.execute(
+        "UPDATE jobs SET state = 'parked', seat = NULL, updated_at = ?1 WHERE id = ?2",
+        params![now, job.id],
+    )?;
+
+    let parked = get(conn, job.id)?;
+    let event = record(
+        conn,
+        actor,
+        "job.parked",
+        &parked,
+        format!("Parked {} — waiting for the PM's answer", parked.key),
+        now,
+    )?;
+
+    Ok(Changed {
+        job: parked,
+        event: Some(event),
+    })
+}
+
+/// Resumes a parked job on a free seat of its role and logs `job.resumed`, inside the caller's transaction
+/// (design 5: the parked job resumes in its own session when the answer arrives — the runner-side session
+/// save/restore is v2; here the job simply runs again on its seat). A job that is not parked, or whose role has
+/// no free seat, is a conflict.
+pub(super) fn resume(
+    conn: &Connection,
+    squad: &Squad,
+    actor: Actor,
+    job: &Job,
+    now: i64,
+) -> Result<Changed, StoreError> {
+    if job.state != JobState::Parked {
+        return Err(StoreError::Conflict(format!(
+            "{} is {}, not parked",
+            job.key,
+            job.state.as_str()
+        )));
+    }
+
+    let busy: Vec<String> = conn
+        .prepare("SELECT seat FROM jobs WHERE state = 'running' AND seat IS NOT NULL")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+
+    let Some(seat) = seat_ids(job.role, squad.role(job.role).seats).find(|seat| !busy.contains(seat)) else {
+        return Err(StoreError::Conflict(format!(
+            "no {} seat is free to resume {}; cancel the job on it first",
+            job.role.as_str(),
+            job.key
+        )));
+    };
+
+    conn.execute(
+        "UPDATE jobs SET state = 'running', seat = ?1, updated_at = ?2 WHERE id = ?3",
+        params![seat, now, job.id],
+    )?;
+
+    let resumed = get(conn, job.id)?;
+    let event = record(
+        conn,
+        actor,
+        "job.resumed",
+        &resumed,
+        format!("Resumed {} on {seat} after the answer", resumed.key),
+        now,
+    )?;
+
+    Ok(Changed {
+        job: resumed,
+        event: Some(event),
+    })
+}
+
+/// Resumes the ticket's parked job, if it has one; none when it has none.
+pub(super) fn resume_parked(
+    conn: &Connection,
+    squad: &Squad,
+    ticket_id: i64,
+    actor: Actor,
+    now: i64,
+) -> Result<Option<Changed>, StoreError> {
+    match parked_job(conn, ticket_id)? {
+        Some(job) => Ok(Some(resume(conn, squad, actor, &job, now)?)),
+        None => Ok(None),
+    }
+}
+
 /// A page of jobs newest first, from below `before`, for one ticket or all, in one state or any.
 pub(super) fn page(conn: &Connection, query: JobQuery) -> Result<JobPage, StoreError> {
     let mut statement = conn.prepare(&format!(

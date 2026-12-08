@@ -8,6 +8,7 @@ use super::StoreError;
 use super::activity::{self, Actor, NewActivity};
 use super::jobs::{self, parsed};
 use crate::model::{ActivityEvent, Board, BoardStation, JobBadge, JobState, Ticket, TicketSummary, rfc3339};
+use crate::squad::Squad;
 
 /// The columns [`summary_from_row`] reads, from `tickets t` with [`SUMMARY_JOIN`]: the ticket, then the badge of its
 /// newest job at its current station.
@@ -313,17 +314,27 @@ pub(super) fn set_spec(
     })
 }
 
+/// What [`answer`] did: the `task.answered` row, and the `job.resumed` row when the answer resumed the ticket's
+/// parked job.
+pub(super) struct Answered {
+    pub event: ActivityEvent,
+    pub resumed: Option<ActivityEvent>,
+}
+
 /// Answers a question a worker asked on a ticket, logging a `task.answered` row with the question and the answer —
-/// the ticket's decisions log entry. `question` is the caller's when given, else the newest `ask` event of the
-/// ticket's jobs; with neither, there is nothing to answer and it is a conflict.
+/// the ticket's decisions log entry — and resuming the ticket's parked job, if it has one (design 5: the answer
+/// wakes the parked job). `question` is the caller's when given, else the newest `ask` event of the ticket's jobs;
+/// with neither, there is nothing to answer and it is a conflict. All in one transaction: when no seat of the
+/// parked job's role is free, the answer is refused too and nothing is logged.
 pub(super) fn answer(
     conn: &mut Connection,
+    squad: &Squad,
     actor: Actor,
     ticket_id: i64,
     answer_text: String,
     question: Option<String>,
     now: i64,
-) -> Result<ActivityEvent, StoreError> {
+) -> Result<Answered, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let ticket = get(&tx, ticket_id)?;
 
@@ -356,13 +367,17 @@ pub(super) fn answer(
             data: serde_json::json!({ "question": question, "answer": answer_text }),
         },
     )?;
+    let resumed = jobs::resume_parked(&tx, squad, ticket_id, actor, now)?;
     let summary = get(&tx, ticket_id)?.summary;
 
     tx.commit()?;
 
-    Ok(ActivityEvent {
-        activity,
-        ticket: Some(summary),
+    Ok(Answered {
+        event: ActivityEvent {
+            activity,
+            ticket: Some(summary),
+        },
+        resumed: resumed.and_then(|changed| changed.event),
     })
 }
 

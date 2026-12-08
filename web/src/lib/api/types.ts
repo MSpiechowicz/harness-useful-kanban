@@ -203,6 +203,8 @@ export const ACTIVITY_KINDS = [
   'ticket.moved',
   'job.queued',
   'job.started',
+  'job.parked',
+  'job.resumed',
   'job.done',
   'job.failed',
   'job.cancelled',

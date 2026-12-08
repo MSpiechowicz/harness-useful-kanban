@@ -348,7 +348,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Answer a question a worker asked on a ticket (the PM). The answer goes to the ticket's decisions log as `task.answered`. Without `question`, the newest ask of the ticket's jobs is answered."
+        description = "Answer a question a worker asked on a ticket (the PM). The answer goes to the ticket's decisions log as `task.answered` and the ticket's parked job resumes (`job.resumed`) when it has one. Without `question`, the newest ask of the ticket's jobs is answered."
     )]
     async fn task_answer(&self, Parameters(args): Parameters<TaskAnswer>) -> Result<CallToolResult, ErrorData> {
         reply(self.answer(args).await)
@@ -370,18 +370,10 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Ask a question on a running job, then end the turn: the question lands in the job's log, and the PM answers it with `task_answer`."
+        description = "Ask a question on a running job, then end the turn: the question lands in the job's log, the job is parked (its seat is freed, `job.parked`), and the PM answers it with `task_answer`, which resumes the job."
     )]
     async fn task_ask(&self, Parameters(args): Parameters<TaskAsk>) -> Result<CallToolResult, ErrorData> {
-        reply(
-            self.update(
-                args.job,
-                JobEvent::Ask {
-                    question: args.question,
-                },
-            )
-            .await,
-        )
+        reply(self.ask(args).await)
     }
 
     #[tool(
@@ -551,6 +543,24 @@ impl Kanban {
             .map_err(|error| ticket_failure(error, job.ticket_id))?;
 
         Ok(json!({ "job": job, "ticket": ticket }))
+    }
+
+    /// Appends the `ask` event to a running job's log and parks the job. The worker gets "asked, end your turn"
+    /// back (design 5) with the event row and the parked job.
+    async fn ask(&self, args: TaskAsk) -> Result<Value, Failure> {
+        validate::ticket_text("question", &args.question)?;
+
+        let (event, job) = self
+            .store
+            .ask_job(Actor::Mcp, args.job, args.question)
+            .await
+            .map_err(|error| job_failure(error, args.job))?;
+
+        Ok(json!({
+            "event": event,
+            "job": job,
+            "note": "asked, end your turn — the job is parked until the PM answers with task_answer",
+        }))
     }
 
     /// Appends `event` to a running job's log; the job must exist and be running.

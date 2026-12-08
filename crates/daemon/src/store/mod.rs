@@ -198,9 +198,10 @@ impl Store {
         .await
     }
 
-    /// Answers a question on a ticket, logged as `actor`'s doing (`task.answered` with the question and the answer).
-    /// `question` is the caller's when given, else the newest `ask` event of the ticket's jobs; with neither it is a
-    /// [`StoreError::Conflict`]. Returns the ticket.
+    /// Answers a question on a ticket, logged as `actor`'s doing (`task.answered` with the question and the answer),
+    /// and resumes the ticket's parked job when it has one (`job.resumed`). `question` is the caller's when given,
+    /// else the newest `ask` event of the ticket's jobs; with neither it is a [`StoreError::Conflict`]. Returns the
+    /// ticket.
     pub async fn answer_question(
         &self,
         actor: Actor,
@@ -208,11 +209,49 @@ impl Store {
         answer: String,
         question: Option<String>,
     ) -> Result<Ticket, StoreError> {
+        let squad = Arc::clone(&self.squad);
+
         self.run(move |conn, hub| {
-            let event = tickets::answer(conn, actor, ticket_id, answer, question, now_millis())?;
-            hub.publish(event);
+            let answered = tickets::answer(conn, &squad, actor, ticket_id, answer, question, now_millis())?;
+            hub.publish(answered.event);
+
+            if let Some(resumed) = answered.resumed {
+                hub.publish(resumed);
+            }
 
             tickets::get(conn, ticket_id)
+        })
+        .await
+    }
+
+    /// Appends the `ask` event to a running job's log and parks the job — its seat is freed until the PM answers
+    /// (design 5) — in one transaction. The ask lands on the job-event stream and `job.parked` on the activity
+    /// hub. The job must exist and be running, and its log must not be full; anything else is a
+    /// [`StoreError::Conflict`] or [`StoreError::NotFound`].
+    pub async fn ask_job(&self, actor: Actor, job_id: i64, question: String) -> Result<(JobEventRow, Job), StoreError> {
+        self.run(move |conn, hub| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+            let job = jobs::get(&tx, job_id)?;
+
+            if job.state != JobState::Running {
+                return Err(StoreError::Conflict(format!(
+                    "{} is {}, not running",
+                    job.key,
+                    job.state.as_str()
+                )));
+            }
+
+            let notice = job_events::append(&tx, job_id, JobEvent::Ask { question }, now_millis())?
+                .ok_or_else(|| StoreError::Conflict(format!("{}'s log is full", job.key)))?;
+            let parked = jobs::park(&tx, actor, &job, now_millis())?;
+
+            tx.commit()?;
+
+            hub.publish_job_event(notice.clone());
+            publish(hub, parked.event);
+
+            Ok((notice.row, parked.job))
         })
         .await
     }

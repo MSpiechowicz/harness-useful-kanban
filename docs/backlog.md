@@ -73,7 +73,14 @@ Milestones follow [design.md](design.md) section 15.
       `data.round`, summary "(round rN)"); past the cap the move is a 409 / MCP `isError` ("round 3 of at most 3;
       the PM re-plans or escalates") refused before any open job is cancelled, so a dispatch in the new round gets
       `#N/dev/r<round+1>` automatically. Board moves raise the round too; the flow-order check stays MCP-only.
-- [ ] Parking and resume (`parked` is in the schema, unused) (JOBS)
+- [x] Parking and resume (`parked` is in the schema, unused) (JOBS). Delivered 2026-12-08: `task_ask` on a running
+      job appends the `ask` event and parks the job in one transaction (`running → parked`, seat freed,
+      `job.parked` row; the reply is "asked, end your turn"); `task_answer` logs `task.answered` and resumes the
+      ticket's parked job in the same transaction (`parked → running` on a free seat of its role, `job.resumed`),
+      refused with nothing logged when no seat is free. Parked jobs still hold their ticket (no second dispatch)
+      are not in the claim queue, and cancel like queued/running ones; the board listens for `job.parked` /
+      `job.resumed`. The runner-side session save/restore behind resume is v2 (design 15); in v0 a resumed job
+      simply runs again on its seat.
 - [ ] MCP `job_cancel` and `job_list` tools (JOBS)
 - [ ] Card badge = newest job at the current station in any round; after a rework bounce the card shows the previous
       round's job until a new dispatch. Decide whether to filter by round once rounds increment (JOBS review)
