@@ -32,7 +32,8 @@ pub fn routes() -> Router<AppState> {
         .route("/jobs/{id}", get(jobs::show))
         .route("/jobs/{id}/events", get(jobs::events))
         .route("/jobs/{id}/cancel", post(jobs::cancel))
-        .route("/squad", get(squad::show))
+        .route("/squad", get(squad::show).put(squad::update))
+        .route("/squad/import", post(squad::import))
         .route("/preferences", get(preferences::show).put(preferences::update))
         .route("/events", get(sse::stream))
 }

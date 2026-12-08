@@ -9,6 +9,7 @@ pub use harness_useful_kanban_protocol::Harness;
 use std::collections::BTreeMap;
 
 use harness_useful_kanban_protocol::{AgentConfig, AgentError, Effort, McpServer, Role, Runtime, RuntimeKind};
+use rusqlite::{Connection, params};
 use serde::Deserialize;
 
 /// The longest model name, in characters.
@@ -24,7 +25,8 @@ pub const DEFAULT_SEATS: u32 = 1;
 pub const MAX_SEATS: u32 = 16;
 
 /// What one role runs on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
 pub struct RoleConfig {
     pub harness: Harness,
     pub model: Option<String>,
@@ -33,6 +35,32 @@ pub struct RoleConfig {
     /// What the role's agent may do and is asked to do, beyond the harness's safe defaults; travels in `job.start`.
     pub agent: AgentConfig,
     pub seats: u32,
+}
+
+impl RoleConfig {
+    /// The checks the config file gets, for a role set through the API: the seats in range, the model a name a
+    /// CLI can take as one argument, the agent config well formed for the role. The runtime is already typed, so
+    /// `process` cannot carry an image and `docker` always has one.
+    pub fn validate(&self, role: Role) -> Result<(), SquadError> {
+        if !(1..=MAX_SEATS).contains(&self.seats) {
+            return Err(SquadError::Seats {
+                role,
+                seats: i64::from(self.seats),
+            });
+        }
+
+        if let Some(model) = &self.model
+            && !is_model_name(model)
+        {
+            return Err(SquadError::Model { role });
+        }
+
+        self.agent
+            .validate(role)
+            .map_err(|source| SquadError::Agent { role, source })?;
+
+        Ok(())
+    }
 }
 
 impl Default for RoleConfig {
@@ -81,7 +109,8 @@ pub enum SquadError {
 }
 
 /// The config of every role.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
 pub struct Squad {
     pub pm: RoleConfig,
     pub scout: RoleConfig,
@@ -107,6 +136,124 @@ impl Squad {
             Role::Reviewer => &self.reviewer,
             Role::SecurityReviewer => &self.security_reviewer,
         }
+    }
+
+    /// Every role with its config, in flow order.
+    pub fn roles(&self) -> [(Role, &RoleConfig); 9] {
+        [
+            (Role::Pm, &self.pm),
+            (Role::Scout, &self.scout),
+            (Role::Planner, &self.planner),
+            (Role::Designer, &self.designer),
+            (Role::Backend, &self.backend),
+            (Role::Frontend, &self.frontend),
+            (Role::Tester, &self.tester),
+            (Role::Reviewer, &self.reviewer),
+            (Role::SecurityReviewer, &self.security_reviewer),
+        ]
+    }
+
+    /// The checks the config file gets, for a squad set through the API.
+    pub fn validate(&self) -> Result<(), SquadError> {
+        for (role, config) in self.roles() {
+            config.validate(role)?;
+        }
+
+        Ok(())
+    }
+
+    /// Reads the squad from the database.
+    pub fn load(conn: &Connection) -> Result<Self, rusqlite::Error> {
+        let mut rows =
+            conn.prepare("SELECT role, harness, model, effort, runtime, image, agent, seats FROM squad ORDER BY role")?;
+        let mut by_role: Vec<(Role, RoleConfig)> = rows
+            .query_map([], |row| {
+                let role: String = row.get(0)?;
+                let config = RoleConfig {
+                    harness: row.get::<_, String>(1)?.parse().map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error))
+                    })?,
+                    model: row.get(2)?,
+                    effort: row
+                        .get::<_, Option<String>>(3)?
+                        .map(|value| value.parse())
+                        .transpose()
+                        .map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(error))
+                        })?,
+                    runtime: match row.get::<_, String>(4)?.as_str() {
+                        "docker" => Runtime::Docker {
+                            image: row.get::<_, String>(5)?,
+                        },
+                        _ => Runtime::Process,
+                    },
+                    agent: serde_json::from_str(&row.get::<_, String>(6)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(error))
+                    })?,
+                    seats: row.get(7)?,
+                };
+
+                Ok((
+                    role.parse().map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+                    })?,
+                    config,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+
+        by_role.sort_by_key(|(role, _)| Role::ALL.iter().position(|r| r == role).unwrap_or(0));
+
+        let mut squad = Squad::default();
+
+        for (role, config) in by_role {
+            *squad.role_mut(role) = config;
+        }
+
+        Ok(squad)
+    }
+
+    pub(crate) fn role_mut(&mut self, role: Role) -> &mut RoleConfig {
+        match role {
+            Role::Pm => &mut self.pm,
+            Role::Scout => &mut self.scout,
+            Role::Planner => &mut self.planner,
+            Role::Designer => &mut self.designer,
+            Role::Backend => &mut self.backend,
+            Role::Frontend => &mut self.frontend,
+            Role::Tester => &mut self.tester,
+            Role::Reviewer => &mut self.reviewer,
+            Role::SecurityReviewer => &mut self.security_reviewer,
+        }
+    }
+
+    /// Replaces every role's row, inside the caller's transaction.
+    pub(super) fn replace(conn: &Connection, squad: &Squad) -> Result<(), rusqlite::Error> {
+        conn.execute("DELETE FROM squad", [])?;
+
+        for (role, config) in squad.roles() {
+            let (runtime, image) = match &config.runtime {
+                Runtime::Process => ("process", None),
+                Runtime::Docker { image } => ("docker", Some(image.as_str())),
+            };
+
+            conn.execute(
+                "INSERT INTO squad (role, harness, model, effort, runtime, image, agent, seats)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    role.as_str(),
+                    config.harness.as_str(),
+                    config.model,
+                    config.effort.map(|effort| effort.as_str()),
+                    runtime,
+                    image,
+                    serde_json::to_string(&config.agent).expect("an agent config serializes"),
+                    config.seats,
+                ],
+            )?;
+        }
+
+        Ok(())
     }
 }
 

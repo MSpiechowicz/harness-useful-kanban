@@ -81,7 +81,9 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     tracing::info!("listening on http://{}", listener.local_addr()?);
 
     let shutdown = Shutdown::new();
-    let state = AppState::new(store, token, config.listen, shutdown.clone()).with_project(config.project.clone());
+    let state = AppState::new(store, token, config.listen, shutdown.clone())
+        .with_project(config.project.clone())
+        .with_config_file(config.config_file.clone());
 
     axum::serve(listener, crate::app(state))
         .with_graceful_shutdown(async move {

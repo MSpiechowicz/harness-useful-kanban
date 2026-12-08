@@ -41,12 +41,15 @@ struct FileConfig {
 pub struct Config {
     pub listen: SocketAddr,
     pub data_dir: PathBuf,
-    /// The harness, model and seats of each role; they change with a restart.
+    /// The squad the config file's `[squad]` tables resolve to; imported into the database when it has none, and
+    /// re-importable with `POST /api/squad/import`. The database is the source of truth from then on.
     pub squad: Squad,
     /// The repository jobs work in.
     pub project: Project,
     /// The token `HARNESS_KANBAN_TOKEN` sets, if any. It is a secret: see the `Debug` impl.
     pub token: Option<String>,
+    /// The config file that was read, when there is one; `POST /api/squad/import` re-reads it.
+    pub config_file: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Config {
@@ -57,6 +60,7 @@ impl std::fmt::Debug for Config {
             .field("squad", &self.squad)
             .field("project", &self.project)
             .field("token", &self.token.as_ref().map(|_| "<set>"))
+            .field("config_file", &self.config_file)
             .finish()
     }
 }
@@ -95,10 +99,17 @@ impl Config {
         let early_data_dir = chosen_data_dir.clone().or_else(default_data_dir);
 
         let explicit_file = flags.config.clone().or_else(|| var(ENV_CONFIG).map(PathBuf::from));
-        let file = match (&explicit_file, &early_data_dir) {
-            (Some(path), _) => read_file(path, true)?,
-            (None, Some(dir)) => read_file(&dir.join(CONFIG_FILE), false)?,
-            (None, None) => FileConfig::default(),
+        let file_path = explicit_file
+            .clone()
+            .or_else(|| early_data_dir.clone().map(|dir| dir.join(CONFIG_FILE)));
+        let (file, config_file) = match &file_path {
+            Some(path) => {
+                let file = read_file(path, explicit_file.is_some())?;
+                let exists = path.try_exists().unwrap_or(false);
+
+                (file, exists.then(|| path.clone()))
+            }
+            None => (FileConfig::default(), None),
         };
 
         let listen_text = flags
@@ -125,6 +136,7 @@ impl Config {
             squad,
             project,
             token: var(ENV_TOKEN),
+            config_file,
         })
     }
 
@@ -143,6 +155,17 @@ impl Config {
 /// because a SQLite database does not belong in a roaming profile.
 fn default_data_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|dir| dir.join(APP_FOLDER))
+}
+
+/// Parses the `[squad]` tables of a TOML text, as the config file holds them — the TOML import behind
+/// `POST /api/squad/import`.
+pub fn squad_from_toml(text: &str) -> Result<Squad, ConfigError> {
+    let file: FileConfig = toml::from_str(text).map_err(|source| ConfigError::Parse {
+        path: PathBuf::from("<imported TOML>"),
+        source,
+    })?;
+
+    Ok(file.squad.unwrap_or_default().resolve()?)
 }
 
 fn read_file(path: &std::path::Path, must_exist: bool) -> Result<FileConfig, ConfigError> {

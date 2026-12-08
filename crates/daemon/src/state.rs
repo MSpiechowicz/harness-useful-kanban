@@ -1,6 +1,7 @@
 //! What every request handler can reach.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +24,8 @@ pub struct AppState {
     pub forge_lock: Arc<Mutex<()>>,
     /// How long a runner connection may take to say `hello`.
     pub hello_timeout: Duration,
+    /// The config file the daemon was started with, when there is one; `POST /api/squad/import` re-reads it.
+    pub config_file: Option<PathBuf>,
 }
 
 impl AppState {
@@ -35,12 +38,20 @@ impl AppState {
             project: Arc::new(Project::default()),
             forge_lock: Arc::new(Mutex::new(())),
             hello_timeout: HELLO_TIMEOUT,
+            config_file: None,
         }
     }
 
     /// The same state with the project a runner's jobs work in.
     pub fn with_project(mut self, project: Project) -> Self {
         self.project = Arc::new(project);
+
+        self
+    }
+
+    /// The same state with the config file the daemon was started with.
+    pub fn with_config_file(mut self, config_file: Option<PathBuf>) -> Self {
+        self.config_file = config_file;
 
         self
     }

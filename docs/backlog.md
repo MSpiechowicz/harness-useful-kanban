@@ -172,7 +172,13 @@ Milestones follow [design.md](design.md) section 15.
       the runner gained `--slots <n>` (1 to 16, default 1) so one runner can work several seats at once — the daemon
       hands a runner jobs while `owned < slots`, so `seats > 1` splits a role's work over several runners or over
       one runner with several slots
-- [ ] Settings → Squad backed by the DB, with a TOML import; the squad is config-only and needs a restart (JOBS)
+- [x] Settings → Squad backed by the DB, with a TOML import (JOBS). Delivered 2026-12-08: migration 010 adds the
+      `squad` table; `Store::open` seeds it from the config file's `[squad]` tables only while the table is empty,
+      and every claim/dispatch/status call reads it per transaction, so the database is the source of truth.
+      `PUT /api/squad` replaces the squad (validated like the file; logged as `squad.updated`) and applies to jobs
+      queued from then on — no restart; `POST /api/squad/import` re-imports the `[squad]` tables from the config file
+      (`--config` / `HARNESS_KANBAN_CONFIG` / `<data dir>/config.toml`). A job already queued still keeps what it
+      was queued with
 - [ ] Runner labels and `requires` per role (JOBS, design 4)
 - [ ] Budgets and limits per job (JOBS)
 

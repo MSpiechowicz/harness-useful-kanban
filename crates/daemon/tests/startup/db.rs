@@ -139,8 +139,8 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
 
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
-    assert_eq!(user_version(&conn), 9);
-    assert_eq!(db::supported_version(), 9);
+    assert_eq!(user_version(&conn), db::supported_version());
+    assert_eq!(db::supported_version(), 10);
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_data
         )
         .unwrap();
 
-    assert_eq!(user_version(&conn), 9);
+    assert_eq!(user_version(&conn), db::supported_version());
     assert_eq!(
         (runtime.as_str(), branch, head, effort, image),
         ("process", None, None, None, None)
@@ -256,7 +256,7 @@ fn migration_five_adds_the_agent_column_with_an_empty_default_and_keeps_the_jobs
         .query_row("SELECT agent FROM jobs WHERE id = 1", [], |row| row.get(0))
         .unwrap();
 
-    assert_eq!(user_version(&conn), 9);
+    assert_eq!(user_version(&conn), db::supported_version());
     assert_eq!(agent, "{}");
     // The JSON check is enforced.
     assert!(
@@ -334,7 +334,7 @@ fn migration_six_adds_the_spec_and_acceptance_columns_with_empty_defaults_and_ke
         })
         .unwrap();
 
-    assert_eq!(user_version(&conn), 9);
+    assert_eq!(user_version(&conn), db::supported_version());
     assert_eq!(spec, "");
     assert_eq!(acceptance, "");
 }
@@ -365,7 +365,7 @@ fn migration_seven_adds_security_review_and_cancelled_to_the_station_check_and_k
     drop(old);
 
     let conn = db::open(&path).unwrap();
-    assert_eq!(user_version(&conn), 9);
+    assert_eq!(user_version(&conn), db::supported_version());
 
     // The kept row survived the rebuild.
     let (title, station): (String, String) = conn
@@ -419,7 +419,7 @@ fn migration_eight_adds_the_route_column_with_an_empty_default_and_keeps_the_tic
         })
         .unwrap();
 
-    assert_eq!(user_version(&conn), 9);
+    assert_eq!(user_version(&conn), db::supported_version());
     assert_eq!(title, "Kept");
     assert_eq!(route, "[]");
 }
@@ -457,7 +457,7 @@ fn migration_nine_rebuilds_the_jobs_checks_for_the_new_stations_and_roles_and_ke
     drop(old);
 
     let conn = db::open(&path).unwrap();
-    assert_eq!(user_version(&conn), 9);
+    assert_eq!(user_version(&conn), db::supported_version());
 
     // The old row survived; its role is still readable.
     let (station, role): (String, String) = conn
@@ -480,5 +480,61 @@ fn migration_nine_rebuilds_the_jobs_checks_for_the_new_stations_and_roles_and_ke
     assert!(
         conn.execute("UPDATE jobs SET station = 'limbo' WHERE id = 1", [])
             .is_err()
+    );
+}
+
+#[test]
+fn migration_ten_creates_the_empty_squad_table_and_keeps_the_tickets() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+        include_str!("../../src/db/migrations/006_spec.sql"),
+        include_str!("../../src/db/migrations/007_stations.sql"),
+        include_str!("../../src/db/migrations/008_route.sql"),
+        include_str!("../../src/db/migrations/009_roles.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 9).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    // The squad table exists and is empty; Store::open seeds it from the config file.
+    let squad_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM squad", [], |row| row.get(0))
+        .unwrap();
+    let tickets: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tickets", [], |row| row.get(0))
+        .unwrap();
+
+    assert_eq!(squad_rows, 0);
+    assert_eq!(tickets, 1);
+
+    // A well-formed row is accepted, a bad seats value refused.
+    conn.execute(
+        "INSERT INTO squad (role, harness, runtime, agent, seats) VALUES ('backend', 'claude', 'process', '{}', 2)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO squad (role, harness, runtime, agent, seats) VALUES ('pm', 'claude', 'process', '{}', 17)",
+            [],
+        )
+        .is_err()
     );
 }

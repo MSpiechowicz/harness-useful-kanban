@@ -8,6 +8,7 @@ mod job_events;
 mod jobs;
 mod mcp;
 mod runner;
+mod squad;
 mod support;
 mod tickets;
 mod web;

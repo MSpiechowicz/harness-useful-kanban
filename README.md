@@ -28,9 +28,11 @@ works `review` and `security_reviewer` works `security_review`; the `pm` serves 
 that share a team share a column: Spec (spec + design), Development (dev) and Review (review + security review). A job
 queued for a ticket runs on its station's default role (the planner for spec, the backend for dev), or on another role
 that serves the station when the dispatcher picks one (`role` on `job_dispatch`). A job runs with what its role is set
-to: the harness, model, effort and runtime. Set them in the config file (`<data dir>/config.toml`, or `--config`); a
-role left out uses `claude` with no model, no effort and the `process` runtime. A change needs a restart, and a job
-already queued keeps what it was queued with.
+to: the harness, model, effort and runtime. The squad lives in the daemon's database: the config file
+(`<data dir>/config.toml`, or `--config`) is imported into it when the database is fresh, and `POST /api/squad/import`
+re-imports it later. Change it without a restart with `PUT /api/squad` (the whole squad as JSON, validated like the
+file, logged as `squad.updated`); a role left out uses `claude` with no model, no effort and the `process` runtime.
+A job already queued keeps what it was queued with.
 
 ```toml
 [squad.backend]

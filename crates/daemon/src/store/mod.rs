@@ -29,6 +29,7 @@ use crate::model::{
     Preferences, SquadStatus, Theme, Ticket, TicketSummary, now_millis,
 };
 use crate::squad::Squad;
+use crate::store::activity::NewActivity;
 
 /// How many missed rows an event stream replays before it asks the board to reload instead.
 pub const REPLAY_CAP: usize = 500;
@@ -108,26 +109,39 @@ pub enum JobOutcome {
 }
 
 /// The tickets, the jobs, the activity log and the preferences. Cheap to clone; clones share the connection.
+/// The squad lives in the database (migration 010) and is read per call, so a change applies without a restart.
 #[derive(Debug, Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
     hub: EventHub,
-    squad: Arc<Squad>,
 }
 
 impl Store {
-    /// A store over `conn` that publishes changes to `hub`. `squad` says what each role runs on.
-    pub fn new(conn: Connection, hub: EventHub, squad: Squad) -> Self {
+    /// A store over `conn` that publishes changes to `hub`.
+    pub fn new(conn: Connection, hub: EventHub) -> Self {
         Self {
             conn: Arc::new(Mutex::new(conn)),
             hub,
-            squad: Arc::new(squad),
         }
     }
 
-    /// Opens the database at `path` (creating and migrating it) and publishes changes to `hub`.
-    pub fn open(path: &Path, hub: EventHub, squad: Squad) -> Result<Self, DbError> {
-        Ok(Self::new(db::open(path)?, hub, squad))
+    /// Opens the database at `path` (creating and migrating it) and publishes changes to `hub`. When the database
+    /// has no squad yet, `seed` — the config file's `[squad]` tables — is imported into it (the TOML import).
+    pub fn open(path: &Path, hub: EventHub, seed: Squad) -> Result<Self, DbError> {
+        let mut conn = db::open(path)?;
+
+        {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let empty: i64 = tx.query_row("SELECT COUNT(*) FROM squad", [], |row| row.get(0))?;
+
+            if empty == 0 {
+                Squad::replace(&tx, &seed)?;
+            }
+
+            tx.commit()?;
+        }
+
+        Ok(Self::new(conn, hub))
     }
 
     /// Receives every activity row committed from now on.
@@ -209,9 +223,8 @@ impl Store {
         answer: String,
         question: Option<String>,
     ) -> Result<Ticket, StoreError> {
-        let squad = Arc::clone(&self.squad);
-
         self.run(move |conn, hub| {
+            let squad = Squad::load(conn)?;
             let answered = tickets::answer(conn, &squad, actor, ticket_id, answer, question, now_millis())?;
             hub.publish(answered.event);
 
@@ -346,9 +359,8 @@ impl Store {
     /// missing ticket is [`StoreError::NotFound`]; a station without a role, a role that does not serve it, or a
     /// ticket that has an open job, is [`StoreError::Conflict`].
     pub async fn dispatch_job(&self, actor: Actor, ticket: i64, role: Option<Role>) -> Result<Job, StoreError> {
-        let squad = Arc::clone(&self.squad);
-
         self.run(move |conn, hub| {
+            let squad = Squad::load(conn)?;
             let queued = jobs::dispatch(conn, &squad, actor, ticket, role, now_millis())?;
 
             publish(hub, queued.event);
@@ -382,9 +394,47 @@ impl Store {
 
     /// The roles in flow order with their harness, model, seats and queue.
     pub async fn squad(&self) -> Result<SquadStatus, StoreError> {
-        let squad = Arc::clone(&self.squad);
+        self.run(|conn, _| jobs::squad_status(conn, &Squad::load(conn)?)).await
+    }
 
-        self.run(move |conn, _| jobs::squad_status(conn, &squad)).await
+    /// Replaces the whole squad, logged as `actor`'s doing (`squad.updated`), in one transaction. Every role is
+    /// validated first; an invalid one changes nothing. Applies to jobs queued from now on without a restart.
+    pub async fn replace_squad(&self, actor: Actor, squad: Squad) -> Result<SquadStatus, StoreError> {
+        squad
+            .validate()
+            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+
+        self.run(move |conn, hub| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+            Squad::replace(&tx, &squad)?;
+
+            let activity = activity::insert(
+                &tx,
+                now_millis(),
+                &NewActivity {
+                    actor,
+                    ticket_id: None,
+                    kind: "squad.updated",
+                    station: None,
+                    round: None,
+                    summary: "The squad was updated".to_owned(),
+                    data: json!({ "roles": squad.roles().into_iter().map(|(role, _)| role.as_str()).collect::<Vec<_>>() }),
+                },
+            )?;
+
+            tx.commit()?;
+
+            let event = ActivityEvent {
+                activity,
+                ticket: None,
+            };
+
+            hub.publish(event);
+
+            jobs::squad_status(conn, &Squad::load(conn)?)
+        })
+        .await
     }
 
     /// Starts the queued job a runner can run, in queue order (design 5): a ticket already in flight (rework) before
@@ -392,11 +442,11 @@ impl Store {
     /// taken when it needs only those and its role has a free seat. It runs on that seat and on the branch
     /// `kanban/<ticket>`, logged as the runner's doing. None when no such job waits.
     pub async fn claim_next(&self, harnesses: &[Harness], runtimes: &[RuntimeKind]) -> Result<Option<Job>, StoreError> {
-        let squad = Arc::clone(&self.squad);
         let harnesses = harnesses.to_vec();
         let runtimes = runtimes.to_vec();
 
         self.run(move |conn, hub| {
+            let squad = Squad::load(conn)?;
             let Some(started) = jobs::claim_next(conn, &squad, &harnesses, &runtimes, now_millis())? else {
                 return Ok(None);
             };
