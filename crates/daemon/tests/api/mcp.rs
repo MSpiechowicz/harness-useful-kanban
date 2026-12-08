@@ -1019,6 +1019,7 @@ async fn task_answer_logs_the_answer_with_the_newest_asked_question() {
         .claim_next(
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
+            &[],
         )
         .await
         .unwrap()
@@ -1090,6 +1091,7 @@ async fn daemon_with_running_job() -> (Daemon, i64) {
         .claim_next(
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
+            &[],
         )
         .await
         .unwrap()
@@ -1180,6 +1182,7 @@ async fn task_ask_parks_the_job_frees_its_seat_and_task_answer_resumes_it() {
         .claim_next(
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
+            &[],
         )
         .await
         .unwrap()
@@ -1242,6 +1245,7 @@ async fn a_parked_job_is_not_in_the_queue_and_can_be_cancelled() {
         .claim_next(
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
+            &[],
         )
         .await
         .unwrap();
@@ -1361,6 +1365,7 @@ async fn task_done_without_a_head_reads_the_branch_in_the_project_repository() {
         .claim_next(
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
+            &[],
         )
         .await
         .unwrap();

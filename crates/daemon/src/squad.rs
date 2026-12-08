@@ -8,6 +8,7 @@
 pub use harness_useful_kanban_protocol::Harness;
 use std::collections::BTreeMap;
 
+use harness_useful_kanban_protocol::handshake::is_valid_label;
 use harness_useful_kanban_protocol::{AgentConfig, AgentError, Effort, McpServer, Role, Runtime, RuntimeKind};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
@@ -35,6 +36,9 @@ pub struct RoleConfig {
     /// What the role's agent may do and is asked to do, beyond the harness's safe defaults; travels in `job.start`.
     pub agent: AgentConfig,
     pub seats: u32,
+    /// Runner labels this role's jobs need (`requires: [gpu]`); the daemon hands them only to runners that
+    /// advertise every one of them.
+    pub requires: Vec<String>,
 }
 
 impl RoleConfig {
@@ -55,6 +59,15 @@ impl RoleConfig {
             return Err(SquadError::Model { role });
         }
 
+        for label in &self.requires {
+            if !is_valid_label(label) {
+                return Err(SquadError::Requires {
+                    role,
+                    label: label.clone(),
+                });
+            }
+        }
+
         self.agent
             .validate(role)
             .map_err(|source| SquadError::Agent { role, source })?;
@@ -72,6 +85,7 @@ impl Default for RoleConfig {
             runtime: Runtime::Process,
             agent: AgentConfig::default(),
             seats: DEFAULT_SEATS,
+            requires: Vec::new(),
         }
     }
 }
@@ -103,6 +117,11 @@ pub enum SquadError {
 
     #[error("`squad.{role}.image` must be 1 to {MAX_IMAGE_CHARS} characters without whitespace, not starting with `-`")]
     Image { role: Role },
+
+    #[error(
+        "`squad.{role}.requires` holds `{label}`, but a label is 1 to 64 characters of letters, digits and `- _ .`, not starting with `-`"
+    )]
+    Requires { role: Role, label: String },
 
     #[error("`squad.{role}.agent` is invalid: {source}")]
     Agent { role: Role, source: AgentError },
@@ -164,8 +183,9 @@ impl Squad {
 
     /// Reads the squad from the database.
     pub fn load(conn: &Connection) -> Result<Self, rusqlite::Error> {
-        let mut rows =
-            conn.prepare("SELECT role, harness, model, effort, runtime, image, agent, seats FROM squad ORDER BY role")?;
+        let mut rows = conn.prepare(
+            "SELECT role, harness, model, effort, runtime, image, agent, seats, requires FROM squad ORDER BY role",
+        )?;
         let mut by_role: Vec<(Role, RoleConfig)> = rows
             .query_map([], |row| {
                 let role: String = row.get(0)?;
@@ -191,6 +211,9 @@ impl Squad {
                         rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(error))
                     })?,
                     seats: row.get(7)?,
+                    requires: serde_json::from_str(&row.get::<_, String>(8)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(error))
+                    })?,
                 };
 
                 Ok((
@@ -238,8 +261,8 @@ impl Squad {
             };
 
             conn.execute(
-                "INSERT INTO squad (role, harness, model, effort, runtime, image, agent, seats)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO squad (role, harness, model, effort, runtime, image, agent, seats, requires)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     role.as_str(),
                     config.harness.as_str(),
@@ -249,6 +272,7 @@ impl Squad {
                     image,
                     serde_json::to_string(&config.agent).expect("an agent config serializes"),
                     config.seats,
+                    serde_json::to_string(&config.requires).expect("a label list serializes"),
                 ],
             )?;
         }
@@ -287,6 +311,7 @@ struct RoleFile {
     effort: Option<String>,
     runtime: Option<String>,
     image: Option<String>,
+    requires: Option<Vec<String>>,
     agent: Option<AgentFile>,
 }
 
@@ -352,6 +377,17 @@ fn resolve_role(role: Role, file: Option<RoleFile>) -> Result<RoleConfig, SquadE
 
     let seats = u32::try_from(seats).unwrap_or(DEFAULT_SEATS);
 
+    let requires = file.requires.unwrap_or_default();
+
+    for label in &requires {
+        if !is_valid_label(label) {
+            return Err(SquadError::Requires {
+                role,
+                label: label.clone(),
+            });
+        }
+    }
+
     if let Some(model) = &file.model
         && !is_model_name(model)
     {
@@ -374,6 +410,7 @@ fn resolve_role(role: Role, file: Option<RoleFile>) -> Result<RoleConfig, SquadE
             .transpose()?
             .unwrap_or_default(),
         seats,
+        requires,
     })
 }
 

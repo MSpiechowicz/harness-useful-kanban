@@ -42,6 +42,8 @@ pub struct Settings {
     pub docker: PathBuf,
     /// How many jobs this runner takes at once; advertised as the runner's slots.
     pub slots: u32,
+    /// Labels this runner advertises; a role whose `requires` names them gets its jobs.
+    pub labels: Vec<String>,
     /// Where jobs make their worktrees.
     pub work_dir: PathBuf,
     /// The machine owner's safety floor: what a job may ask for beyond the safe defaults (e.g. `bypassPermissions`

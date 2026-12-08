@@ -207,6 +207,12 @@ fn the_squad_is_read_from_the_file_and_a_missing_role_gets_the_defaults() {
     assert_eq!(config.squad.reviewer.harness, Harness::Claude);
     assert_eq!(config.squad.reviewer.seats, 1);
 
+    let with_requires = resolve_file("[squad.backend]\nrequires = [\"gpu\", \"gemini-login\"]\n").unwrap();
+    assert_eq!(
+        with_requires.squad.backend.requires,
+        vec!["gpu".to_owned(), "gemini-login".to_owned()]
+    );
+
     let without = resolve_file("").unwrap();
     assert_eq!(without.squad, Squad::default());
 }
@@ -220,6 +226,9 @@ fn a_bad_squad_is_an_error_that_names_the_field() {
 
     let zero = resolve_file("[squad.pm]\nseats = 0\n").unwrap_err();
     assert!(zero.to_string().contains("squad.pm.seats"), "{zero}");
+
+    let bad_label = resolve_file("[squad.backend]\nrequires = [\"-gpu\"]\n").unwrap_err();
+    assert!(bad_label.to_string().contains("squad.backend.requires"), "{bad_label}");
 
     for (text, field) in [
         ("[squad.backend]\nharness = \"emacs\"\n", "harness"),

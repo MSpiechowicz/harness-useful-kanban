@@ -93,6 +93,7 @@ fn settings_with_docker(mock: &Mock, claude: &str, docker: &str, work_dir: &Temp
         claude: claude.into(),
         docker: docker.into(),
         slots: 1,
+        labels: Vec::new(),
         work_dir: work_dir.path().to_owned(),
         floor: Floor::default(),
         env: Vec::new(),
@@ -180,6 +181,23 @@ async fn the_slots_flag_is_advertised_in_the_hello() {
     let hello = read_json(&mut socket.unwrap()).await;
 
     assert_eq!(hello["capabilities"]["slots"], 3);
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_labels_are_advertised_in_the_hello() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let mut settings = settings(&mock, some_program(), &work);
+    settings.labels = vec!["gpu".to_owned(), "gemini-login".to_owned()];
+    let (runner, stop) = spawn_runner(settings);
+
+    let (socket, _) = mock.accept(None).await;
+    let hello = read_json(&mut socket.unwrap()).await;
+
+    assert_eq!(hello["capabilities"]["labels"], json!(["gpu", "gemini-login"]));
 
     stop.send(()).unwrap();
     runner.await.unwrap().unwrap();
@@ -550,6 +568,7 @@ fn a_settings_value_does_not_print_the_token() {
         claude: "claude".into(),
         docker: "docker".into(),
         slots: 1,
+        labels: Vec::new(),
         work_dir: "/w".into(),
         floor: Floor::default(),
         env: vec![(OsString::from("A"), OsString::from("b"))],

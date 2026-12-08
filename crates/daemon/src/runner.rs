@@ -15,6 +15,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::Response;
+use harness_useful_kanban_protocol::handshake::is_valid_label;
 use harness_useful_kanban_protocol::{
     DaemonMessage, DaemonWelcome, Harness, JobStart, Limits, RunnerHello, RunnerMessage, Runtime, RuntimeKind,
     TicketBrief, negotiate,
@@ -185,6 +186,7 @@ struct Session {
     state: AppState,
     harnesses: Vec<Harness>,
     runtimes: Vec<RuntimeKind>,
+    labels: Vec<String>,
     slots: usize,
     /// The ids of the running jobs this connection was given and has not seen end.
     owned: HashSet<i64>,
@@ -208,6 +210,13 @@ impl Session {
                 .filter_map(|cli| cli.name.parse::<Harness>().ok())
                 .collect(),
             runtimes: capabilities.runtimes.clone(),
+            // Unknown label names are dropped, like unknown runtime names in the hello above.
+            labels: capabilities
+                .labels
+                .iter()
+                .filter(|label| is_valid_label(label))
+                .cloned()
+                .collect(),
             slots: capabilities.slots as usize,
             owned: HashSet::new(),
         }
@@ -410,7 +419,12 @@ impl Session {
     /// Hands the runner jobs while it has free slots and something it can run waits.
     async fn schedule(&mut self) -> Result<(), Stop> {
         while self.owned.len() < self.slots {
-            let claimed = match self.state.store.claim_next(&self.harnesses, &self.runtimes).await {
+            let claimed = match self
+                .state
+                .store
+                .claim_next(&self.harnesses, &self.runtimes, &self.labels)
+                .await
+            {
                 Ok(Some(job)) => job,
                 Ok(None) => return Ok(()),
                 Err(error) => {

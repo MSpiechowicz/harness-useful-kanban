@@ -44,6 +44,8 @@ pub fn usage() -> String {
          \x20 --docker <path>            the docker program, for runtime = \"docker\" jobs (default: docker);\n\
          \x20                             docker is offered only when `docker version` answers\n\
          \x20 --slots <n>                how many jobs this runner takes at once (default 1, at most 16)\n\
+         \x20 --label <name>             a label this runner has, repeatable (e.g. --label gpu); a role whose\n\
+         \x20                             `requires` names it gets this runner's jobs\n\
          \x20 --work-dir <path>          where jobs make their worktrees (default: <data folder>/{APP_FOLDER}/work);\n\
          \x20                             one runner per folder: the folder is locked while this one runs\n\
          \x20 --allow-bypass             the safety floor: allow a job to ask for the bypassPermissions permission mode\n\
@@ -78,6 +80,7 @@ struct Flags {
     claude: Option<PathBuf>,
     docker: Option<PathBuf>,
     slots: Option<u32>,
+    labels: Vec<String>,
     work_dir: Option<PathBuf>,
     allow_bypass: bool,
 }
@@ -109,7 +112,7 @@ fn parse_run(args: Vec<OsString>, env: Vars) -> Result<Settings, UsageError> {
 
         if !matches!(
             name,
-            "--daemon" | "--token-file" | "--claude" | "--docker" | "--slots" | "--work-dir"
+            "--daemon" | "--token-file" | "--claude" | "--docker" | "--slots" | "--label" | "--work-dir"
         ) {
             return Err(UsageError(format!("unknown option `{text}`")));
         }
@@ -137,6 +140,17 @@ fn store(flags: &mut Flags, name: &str, value: OsString) -> Result<(), UsageErro
         "--token-file" => flags.token_file = Some(PathBuf::from(value)),
         "--claude" => flags.claude = Some(PathBuf::from(value)),
         "--docker" => flags.docker = Some(PathBuf::from(value)),
+        "--label" => {
+            let label = text(value)?;
+
+            if !harness_useful_kanban_protocol::handshake::is_valid_label(&label) {
+                return Err(UsageError(format!(
+                    "--label `{label}` is not a label: 1 to 64 characters of letters, digits and `- _ .`, not starting with `-`"
+                )));
+            }
+
+            flags.labels.push(label);
+        }
         "--slots" => {
             let text = text(value)?;
 
@@ -196,6 +210,7 @@ fn settings(flags: Flags, env: Vars) -> Result<Settings, UsageError> {
         claude: flags.claude.unwrap_or_else(|| PathBuf::from("claude")),
         docker: flags.docker.unwrap_or_else(|| PathBuf::from("docker")),
         slots: flags.slots.unwrap_or(crate::capabilities::DEFAULT_SLOTS),
+        labels: flags.labels,
         work_dir,
         floor,
         env,
@@ -363,6 +378,32 @@ mod tests {
             let error = run(&[arguments, &["--token-file", "/t", "--work-dir", "/w"]].concat(), &[]).unwrap_err();
 
             assert!(error.0.contains("unknown option"), "{arguments:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn labels_are_repeatable_and_checked() {
+        let settings = run(
+            &[
+                "run",
+                "--token-file",
+                "/t",
+                "--work-dir",
+                "/w",
+                "--label",
+                "gpu",
+                "--label=os.linux",
+            ],
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(settings.labels, ["gpu", "os.linux"]);
+
+        for bad in ["-gpu", "has space", ""] {
+            let error = run(&["run", "--token-file", "/t", "--work-dir", "/w", "--label", bad], &[]).unwrap_err();
+
+            assert!(error.0.contains("not a label"), "{bad}: {error}");
         }
     }
 

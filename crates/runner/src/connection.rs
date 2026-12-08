@@ -115,7 +115,14 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
     let mut backoff = Backoff::new();
 
     loop {
-        let offers = Offers::detect(&shared.claude, &shared.docker, &settings.env, shared.slots).await;
+        let offers = Offers::detect(
+            &shared.claude,
+            &shared.docker,
+            &settings.env,
+            shared.slots,
+            settings.labels.clone(),
+        )
+        .await;
 
         if !offers.offers_claude() {
             eprintln!(

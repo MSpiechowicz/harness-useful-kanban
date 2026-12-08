@@ -151,6 +151,87 @@ async fn an_invalid_squad_is_a_400_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_job_is_claimed_only_by_a_runner_whose_labels_cover_the_roles_requires() {
+    use harness_useful_kanban_protocol::RuntimeKind;
+
+    let mut squad = Squad::default();
+    squad.backend.requires = vec!["gpu".to_owned()];
+    let daemon = Daemon::with_squad(squad);
+    let store = &daemon.state.store;
+
+    let ticket = ticket_at(&daemon, "dev").await;
+    dispatch(&daemon, ticket).await;
+
+    // No labels: the job waits.
+    assert!(
+        store
+            .claim_next(&[Harness::Claude], &[RuntimeKind::Process], &[])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A different label does not help either.
+    assert!(
+        store
+            .claim_next(
+                &[Harness::Claude],
+                &[RuntimeKind::Process],
+                &["gemini-login".to_owned()]
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // The required label takes it.
+    let taken = store
+        .claim_next(
+            &[Harness::Claude],
+            &[RuntimeKind::Process],
+            &["gpu".to_owned(), "extra".to_owned()],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(taken.seat.as_deref(), Some("backend-1"));
+
+    // The squad status shows what the role requires.
+    let (_, status) = get(&daemon, "/api/squad").await;
+    assert_eq!(status["roles"][4]["requires"], json!(["gpu"]));
+
+    // And the API can set requires; an invalid label is a 400.
+    let (status, _) = put(&daemon, "/api/squad", &json!({ "tester": { "requires": ["gpu"] } })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = put(&daemon, "/api/squad", &json!({ "tester": { "requires": ["-gpu"] } })).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["message"].as_str().unwrap().contains("squad.tester.requires"),
+        "{body}"
+    );
+}
+
+async fn ticket_at(daemon: &Daemon, station: &str) -> i64 {
+    let id = daemon.create("A ticket").await["id"].as_i64().unwrap();
+    let (status, _) = post(
+        daemon,
+        &format!("/api/tickets/{id}/move"),
+        &json!({ "station": station }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    id
+}
+
+async fn dispatch(daemon: &Daemon, ticket: i64) -> Value {
+    let (status, job) = post(daemon, "/api/jobs", &json!({ "ticket": ticket })).await;
+    assert_eq!(status, StatusCode::CREATED, "{job}");
+
+    job
+}
+
+#[tokio::test]
 async fn post_import_reads_the_squad_tables_from_the_config_file() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("config.toml");

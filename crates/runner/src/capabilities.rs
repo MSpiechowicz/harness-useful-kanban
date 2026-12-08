@@ -30,7 +30,7 @@ pub struct Offers {
 impl Offers {
     /// Asks `claude` for its version and `docker` for its server version. A CLI or runtime that is not there is
     /// simply not offered. `slots` is how many jobs this runner takes at once.
-    pub async fn detect(claude: &Path, docker_path: &Path, env: &Vars, slots: u32) -> Self {
+    pub async fn detect(claude: &Path, docker_path: &Path, env: &Vars, slots: u32, labels: Vec<String>) -> Self {
         let clis = match claude_version(claude, env).await {
             Some(version) => vec![CliInfo {
                 name: Harness::Claude.to_string(),
@@ -49,7 +49,7 @@ impl Offers {
         Self {
             capabilities: Capabilities {
                 clis,
-                labels: Vec::new(),
+                labels,
                 slots,
                 runtimes,
             },

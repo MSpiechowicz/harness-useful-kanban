@@ -15,12 +15,26 @@ pub struct CliInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
     pub clis: Vec<CliInfo>,
+    /// What this runner is: `gpu`, `gemini-login`, … A role's `requires` names labels a runner must have.
     pub labels: Vec<String>,
     /// How many jobs the runner runs at once.
     pub slots: u32,
     /// Where the runner runs jobs; a runner that does not say (an older one) offers plain processes.
     #[serde(default = "default_runtimes")]
     pub runtimes: Vec<RuntimeKind>,
+}
+
+/// The longest runner label, in characters.
+pub const MAX_LABEL_CHARS: usize = 64;
+
+/// True for a label name: 1 to [`MAX_LABEL_CHARS`] characters of ASCII letters, digits and `- _ .`, not starting
+/// with `-`, so it can never be read as an option.
+pub fn is_valid_label(label: &str) -> bool {
+    (1..=MAX_LABEL_CHARS).contains(&label.chars().count())
+        && !label.starts_with('-')
+        && label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 fn default_runtimes() -> Vec<RuntimeKind> {
@@ -83,6 +97,18 @@ mod tests {
         let offered = ProtocolVersion { major: 1, minor: 7 };
 
         assert_eq!(negotiate(offered, "1.2.3"), Ok(PROTOCOL_VERSION));
+    }
+
+    #[test]
+    fn label_names_are_checked() {
+        assert!(is_valid_label("gpu"));
+        assert!(is_valid_label("gemini-login"));
+        assert!(is_valid_label("os.linux_2"));
+
+        assert!(!is_valid_label(""));
+        assert!(!is_valid_label("-gpu"));
+        assert!(!is_valid_label("has space"));
+        assert!(!is_valid_label(&"x".repeat(MAX_LABEL_CHARS + 1)));
     }
 
     #[test]

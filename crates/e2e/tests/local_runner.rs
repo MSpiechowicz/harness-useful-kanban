@@ -66,7 +66,15 @@ impl World {
             ..Squad::default()
         };
 
-        Self::start_full(|_, _| {}, squad, "/no/such/docker", 2).await
+        Self::start_full(|_, _| {}, squad, "/no/such/docker", 2, Vec::new()).await
+    }
+
+    /// A world whose backend role requires the `gpu` label and whose runner advertises it.
+    async fn start_with_label() -> Self {
+        let mut squad = Squad::default();
+        squad.backend.requires = vec!["gpu".to_owned()];
+
+        Self::start_full(|_, _| {}, squad, "/no/such/docker", 1, vec!["gpu".to_owned()]).await
     }
 
     /// A world whose backend role runs its jobs in a docker container of `fake:latest`, with `fake-docker` as the
@@ -84,7 +92,7 @@ impl World {
             ..Squad::default()
         };
 
-        Self::start_full(|_, _| {}, squad, env!("CARGO_BIN_EXE_fake-docker"), 1).await
+        Self::start_full(|_, _| {}, squad, env!("CARGO_BIN_EXE_fake-docker"), 1, Vec::new()).await
     }
 
     /// Like [`World::start`], with `before` called on the work folder and the repository once they exist and before
@@ -100,10 +108,16 @@ impl World {
         };
 
         // No docker on purpose: these worlds expect a process-only runner.
-        Self::start_full(before, squad, "/no/such/docker", 1).await
+        Self::start_full(before, squad, "/no/such/docker", 1, Vec::new()).await
     }
 
-    async fn start_full(before: impl FnOnce(&Path, &Path), squad: Squad, docker: &str, slots: u32) -> Self {
+    async fn start_full(
+        before: impl FnOnce(&Path, &Path),
+        squad: Squad,
+        docker: &str,
+        slots: u32,
+        labels: Vec<String>,
+    ) -> Self {
         let dir = TempDir::new().unwrap();
         let repo = dir.path().join("repo");
         let work_dir = dir.path().join("work");
@@ -135,6 +149,7 @@ impl World {
             claude: env!("CARGO_BIN_EXE_fake-claude").into(),
             docker: docker.into(),
             slots,
+            labels,
             work_dir: work_dir.clone(),
             floor: Floor::default(),
             // What a real runner would have: its own secrets next to what the agent needs.
@@ -469,6 +484,17 @@ async fn two_seats_and_two_slots_run_two_jobs_of_a_role_at_once() {
     })
     .await
     .expect("the cancelled jobs' worktrees should be removed");
+}
+
+#[tokio::test]
+async fn a_job_whose_role_requires_a_label_runs_on_a_runner_that_has_it() {
+    let world = World::start_with_label().await;
+    let job = world.dispatch("Add a login page", "With a form.").await;
+
+    let done = world.until_finished(job.id).await;
+
+    assert_eq!(done.state, JobState::Done, "{:?}", done.result);
+    assert_eq!(done.seat.as_deref(), Some("backend-1"));
 }
 
 #[tokio::test]

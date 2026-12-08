@@ -441,13 +441,19 @@ impl Store {
     /// a new ticket, oldest first within each group. `harnesses` and `runtimes` are what the runner offers; a job is
     /// taken when it needs only those and its role has a free seat. It runs on that seat and on the branch
     /// `kanban/<ticket>`, logged as the runner's doing. None when no such job waits.
-    pub async fn claim_next(&self, harnesses: &[Harness], runtimes: &[RuntimeKind]) -> Result<Option<Job>, StoreError> {
+    pub async fn claim_next(
+        &self,
+        harnesses: &[Harness],
+        runtimes: &[RuntimeKind],
+        labels: &[String],
+    ) -> Result<Option<Job>, StoreError> {
         let harnesses = harnesses.to_vec();
         let runtimes = runtimes.to_vec();
+        let labels = labels.to_vec();
 
         self.run(move |conn, hub| {
             let squad = Squad::load(conn)?;
-            let Some(started) = jobs::claim_next(conn, &squad, &harnesses, &runtimes, now_millis())? else {
+            let Some(started) = jobs::claim_next(conn, &squad, &harnesses, &runtimes, &labels, now_millis())? else {
                 return Ok(None);
             };
 

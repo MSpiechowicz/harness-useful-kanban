@@ -179,7 +179,12 @@ Milestones follow [design.md](design.md) section 15.
       queued from then on — no restart; `POST /api/squad/import` re-imports the `[squad]` tables from the config file
       (`--config` / `HARNESS_KANBAN_CONFIG` / `<data dir>/config.toml`). A job already queued still keeps what it
       was queued with
-- [ ] Runner labels and `requires` per role (JOBS, design 4)
+- [x] Runner labels and `requires` per role (JOBS, design 4). Delivered 2026-12-08: the runner takes repeatable
+      `--label <name>` flags (validated: 1 to 64 chars of letters, digits and `- _ .`, not starting with `-`) and
+      advertises them in the hello's `capabilities.labels`; a role's `[squad.<role>] requires = [...]` is stored in
+      the squad table (migration 011), validated the same way, settable via `PUT /api/squad`, shown in
+      `GET /api/squad`, and `claim_next` hands a job only to a runner whose labels cover every entry of the role's
+      `requires`
 - [ ] Budgets and limits per job (JOBS)
 
 - [ ] Per-job, scoped tokens and job-scoped MCP access; today one token gives every MCP caller full board rights, and

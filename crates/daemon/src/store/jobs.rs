@@ -433,6 +433,7 @@ pub(super) fn claim_next(
     squad: &Squad,
     harnesses: &[Harness],
     runtimes: &[RuntimeKind],
+    labels: &[String],
     now: i64,
 ) -> Result<Option<Changed>, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -455,8 +456,13 @@ pub(super) fn claim_next(
 
     let next = queued.into_iter().find_map(|(id, ticket_id, role, harness, runtime)| {
         let offered = harnesses.iter().any(|offered| offered.as_str() == harness) && runtimes.contains(&runtime);
+        let labels_fit = squad
+            .role(role)
+            .requires
+            .iter()
+            .all(|required| labels.iter().any(|label| label == required));
 
-        if !offered {
+        if !offered || !labels_fit {
             return None;
         }
 
@@ -635,6 +641,7 @@ pub(super) fn squad_status(conn: &Connection, squad: &Squad) -> Result<SquadStat
                     Runtime::Docker { image } => Some(image.clone()),
                 },
                 agent: config.agent.clone(),
+                requires: config.requires.clone(),
                 seats,
                 queued,
             }

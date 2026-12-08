@@ -161,6 +161,8 @@ pub struct RoleStatus {
     pub image: Option<String>,
     /// What the role's agent may do and is asked to do, beyond the harness's safe defaults.
     pub agent: AgentConfig,
+    /// Runner labels this role's jobs need.
+    pub requires: Vec<String>,
     pub seats: Vec<SeatStatus>,
     pub queued: i64,
 }
