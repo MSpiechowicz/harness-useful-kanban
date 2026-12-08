@@ -40,6 +40,8 @@ pub struct Settings {
     pub claude: PathBuf,
     /// The `docker` program, for `runtime = "docker"` jobs.
     pub docker: PathBuf,
+    /// How many jobs this runner takes at once; advertised as the runner's slots.
+    pub slots: u32,
     /// Where jobs make their worktrees.
     pub work_dir: PathBuf,
     /// The machine owner's safety floor: what a job may ask for beyond the safe defaults (e.g. `bypassPermissions`

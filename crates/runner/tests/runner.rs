@@ -92,6 +92,7 @@ fn settings_with_docker(mock: &Mock, claude: &str, docker: &str, work_dir: &Temp
         token: TokenSource::Value(TOKEN.to_owned()),
         claude: claude.into(),
         docker: docker.into(),
+        slots: 1,
         work_dir: work_dir.path().to_owned(),
         floor: Floor::default(),
         env: Vec::new(),
@@ -165,6 +166,23 @@ async fn it_connects_with_the_bearer_token_and_no_origin_and_says_hello() {
     stop.send(()).unwrap();
 
     assert!(timeout(WAIT, runner).await.unwrap().unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn the_slots_flag_is_advertised_in_the_hello() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let mut settings = settings(&mock, some_program(), &work);
+    settings.slots = 3;
+    let (runner, stop) = spawn_runner(settings);
+
+    let (socket, _) = mock.accept(None).await;
+    let hello = read_json(&mut socket.unwrap()).await;
+
+    assert_eq!(hello["capabilities"]["slots"], 3);
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -531,6 +549,7 @@ fn a_settings_value_does_not_print_the_token() {
         token: TokenSource::Value(TOKEN.to_owned()),
         claude: "claude".into(),
         docker: "docker".into(),
+        slots: 1,
         work_dir: "/w".into(),
         floor: Floor::default(),
         env: vec![(OsString::from("A"), OsString::from("b"))],

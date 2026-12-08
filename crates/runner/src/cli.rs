@@ -43,6 +43,7 @@ pub fn usage() -> String {
          \x20                             the command the job's image runs\n\
          \x20 --docker <path>            the docker program, for runtime = \"docker\" jobs (default: docker);\n\
          \x20                             docker is offered only when `docker version` answers\n\
+         \x20 --slots <n>                how many jobs this runner takes at once (default 1, at most 16)\n\
          \x20 --work-dir <path>          where jobs make their worktrees (default: <data folder>/{APP_FOLDER}/work);\n\
          \x20                             one runner per folder: the folder is locked while this one runs\n\
          \x20 --allow-bypass             the safety floor: allow a job to ask for the bypassPermissions permission mode\n\
@@ -76,6 +77,7 @@ struct Flags {
     token_file: Option<PathBuf>,
     claude: Option<PathBuf>,
     docker: Option<PathBuf>,
+    slots: Option<u32>,
     work_dir: Option<PathBuf>,
     allow_bypass: bool,
 }
@@ -107,7 +109,7 @@ fn parse_run(args: Vec<OsString>, env: Vars) -> Result<Settings, UsageError> {
 
         if !matches!(
             name,
-            "--daemon" | "--token-file" | "--claude" | "--docker" | "--work-dir"
+            "--daemon" | "--token-file" | "--claude" | "--docker" | "--slots" | "--work-dir"
         ) {
             return Err(UsageError(format!("unknown option `{text}`")));
         }
@@ -135,6 +137,21 @@ fn store(flags: &mut Flags, name: &str, value: OsString) -> Result<(), UsageErro
         "--token-file" => flags.token_file = Some(PathBuf::from(value)),
         "--claude" => flags.claude = Some(PathBuf::from(value)),
         "--docker" => flags.docker = Some(PathBuf::from(value)),
+        "--slots" => {
+            let text = text(value)?;
+
+            flags.slots = Some(
+                text.parse::<u32>()
+                    .ok()
+                    .filter(|slots| (1..=crate::capabilities::MAX_SLOTS).contains(slots))
+                    .ok_or_else(|| {
+                        UsageError(format!(
+                            "--slots must be 1 to {}, not `{text}`",
+                            crate::capabilities::MAX_SLOTS
+                        ))
+                    })?,
+            );
+        }
         _ => flags.work_dir = Some(PathBuf::from(value)),
     }
 
@@ -178,6 +195,7 @@ fn settings(flags: Flags, env: Vars) -> Result<Settings, UsageError> {
         token,
         claude: flags.claude.unwrap_or_else(|| PathBuf::from("claude")),
         docker: flags.docker.unwrap_or_else(|| PathBuf::from("docker")),
+        slots: flags.slots.unwrap_or(crate::capabilities::DEFAULT_SLOTS),
         work_dir,
         floor,
         env,
@@ -317,6 +335,23 @@ mod tests {
         let settings = run(&["run", "--token-file", "/t", "--work-dir", "/w"], &[]).unwrap();
 
         assert_eq!(settings.floor, Floor { allow_bypass: false });
+    }
+
+    #[test]
+    fn slots_default_to_one_and_take_one_to_sixteen() {
+        let settings = run(&["run", "--token-file", "/t", "--work-dir", "/w"], &[]).unwrap();
+
+        assert_eq!(settings.slots, 1);
+
+        let settings = run(&["run", "--token-file", "/t", "--work-dir", "/w", "--slots=4"], &[]).unwrap();
+
+        assert_eq!(settings.slots, 4);
+
+        for bad in ["0", "17", "many"] {
+            let error = run(&["run", "--token-file", "/t", "--work-dir", "/w", "--slots", bad], &[]).unwrap_err();
+
+            assert!(error.0.contains("--slots must be 1 to 16"), "{bad}: {error}");
+        }
     }
 
     #[test]

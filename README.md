@@ -34,7 +34,7 @@ already queued keeps what it was queued with.
 
 ```toml
 [squad.backend]
-seats = 1            # v0 runs exactly one seat per role
+seats = 1            # 1 to 16 seats per role; a runner takes as many jobs at once as its --slots (default 1)
 harness = "codex"    # claude, codex, gemini, vibe or opencode
 model = "gpt-5"      # optional, 1 to 100 characters
 effort = "high"      # optional: low, medium, high, xhigh or max
@@ -82,9 +82,12 @@ unless the runner runs with `--allow-bypass`, and a job asking for more than the
 refused, like a CLI the runner does not offer. The env allowlist and the process kill always apply.
 
 A runner takes the queued job whose harness and runtime it offers, in queue order (design 5): rework on a ticket
-already in flight before a brand-new ticket, oldest first within each group. A `docker` job waits until a runner
-that offers docker connects — the local runner offers it when `docker version` answers (`--docker <path>` names the
-program, default `docker`). A job fails when a runner takes it and the config has no `[project] repo`.
+already in flight before a brand-new ticket, oldest first within each group. It takes as many jobs at once as its
+slots (`--slots <n>`, 1 to 16, default 1), each on a free seat of the job's role (`<role>-1`, `<role>-2`, …), so
+`seats > 1` splits a role's work over several runners or over one runner with several slots. A `docker` job waits
+until a runner that offers docker connects — the local runner offers it when `docker version` answers (`--docker
+<path>` names the program, default `docker`). A job fails when a runner takes it and the config has no
+`[project] repo`.
 
 A `docker` job runs in one container of the role's image, named `harness-kanban-job-<job>-<pid>-<millis>`: the job's
 git worktree is made on the host as usual and mounted at `/work` (the agent works and commits there), and an empty

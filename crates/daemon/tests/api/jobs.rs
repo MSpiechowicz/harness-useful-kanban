@@ -899,6 +899,82 @@ async fn claim_next_takes_the_oldest_job_the_runner_can_run_on_a_free_seat() {
 }
 
 #[tokio::test]
+async fn a_role_with_two_seats_runs_two_of_its_jobs_at_once_on_separate_seats() {
+    let daemon = Daemon::with_squad(Squad {
+        backend: RoleConfig {
+            seats: 2,
+            ..RoleConfig::default()
+        },
+        ..Squad::default()
+    });
+    let store = &daemon.state.store;
+    let first = ticket_at(&daemon, "dev").await;
+    let second = ticket_at(&daemon, "dev").await;
+    let third = ticket_at(&daemon, "dev").await;
+    dispatch(&daemon, first).await;
+    dispatch(&daemon, second).await;
+    dispatch(&daemon, third).await;
+
+    // The first two jobs take the two seats of the role.
+    let one = store
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process])
+        .await
+        .unwrap()
+        .unwrap();
+    let two = store
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process])
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(one.seat.as_deref(), Some("backend-1"));
+    assert_eq!(two.seat.as_deref(), Some("backend-2"));
+
+    // Both seats are busy, so the third job waits.
+    assert!(
+        store
+            .claim_next(&Harness::ALL, &[RuntimeKind::Process])
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The squad shows both seats, one with a job and one free after the first finishes.
+    let (_, squad) = get(&daemon, "/api/squad").await;
+    let backend = &squad["roles"][4];
+
+    assert_eq!(backend["seats"].as_array().unwrap().len(), 2);
+    assert_eq!(backend["seats"][0]["id"], "backend-1");
+    assert_eq!(backend["seats"][1]["id"], "backend-2");
+
+    store
+        .finish_job(
+            one.id,
+            JobOutcome::Done {
+                summary: "ok".to_owned(),
+                head: "abc".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let (_, squad) = get(&daemon, "/api/squad").await;
+    let seats = squad["roles"][4]["seats"].as_array().unwrap();
+
+    assert_eq!(seats[0]["job"], Value::Null);
+    assert_eq!(seats[1]["job"]["id"], two.id);
+
+    // A freed seat takes the waiting job.
+    let three = store
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process])
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(three.seat.as_deref(), Some("backend-1"));
+}
+
+#[tokio::test]
 async fn failing_running_jobs_is_the_daemons_doing_and_leaves_the_rest_alone() {
     let daemon = Daemon::new();
     let store = &daemon.state.store;

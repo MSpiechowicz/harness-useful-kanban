@@ -56,13 +56,22 @@ pub async fn version(docker: &Path, env: &Vars) -> Option<String> {
 }
 
 /// The name of the container a job runs in: unique per run and per runner (two runners may share one docker
-/// daemon, and their job ids both start at 1), and recognizable as ours by [`sweep`].
+/// daemon, and their job ids both start at 1; two jobs of one runner may even start in the same millisecond),
+/// and recognizable as ours by [`sweep`].
 pub fn container_name(job_id: i64) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis());
 
-    format!("{CONTAINER_PREFIX}{job_id}-{}-{millis}", std::process::id())
+    format!(
+        "{CONTAINER_PREFIX}{job_id}-{}-{millis}-{}",
+        std::process::id(),
+        RUNS.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 /// The empty home folder of a job, under the work folder.
@@ -205,10 +214,15 @@ mod tests {
 
     #[test]
     fn the_home_lives_under_the_work_folders_homes_folder() {
-        assert_eq!(
-            home_dir(Path::new("/w"), 12),
-            PathBuf::from("/w").join(HOMES).join(container_name(12))
-        );
+        let home = home_dir(Path::new("/w"), 12);
+
+        assert!(home.starts_with(Path::new("/w").join(HOMES)));
+        assert!(home.to_string_lossy().contains("harness-kanban-job-12-"));
+    }
+
+    #[test]
+    fn container_names_are_unique_even_for_one_job_in_the_same_millisecond() {
+        assert_ne!(container_name(1), container_name(1));
     }
 
     #[test]

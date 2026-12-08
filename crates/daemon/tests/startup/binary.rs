@@ -117,11 +117,11 @@ fn serve_refuses_a_non_loopback_address_with_exit_1() {
 }
 
 #[test]
-fn serve_refuses_a_squad_with_two_seats_and_names_the_field() {
+fn serve_refuses_a_squad_with_too_many_seats_and_names_the_field() {
     let dir = TempDir::new().unwrap();
     let data = dir.path().join("data");
     std::fs::create_dir(&data).unwrap();
-    std::fs::write(data.join("config.toml"), "[squad.backend]\nseats = 2\n").unwrap();
+    std::fs::write(data.join("config.toml"), "[squad.backend]\nseats = 17\n").unwrap();
 
     let output = run(
         &["serve", "--listen", "127.0.0.1:0", "--data-dir", data.to_str().unwrap()],

@@ -103,13 +103,16 @@ Milestones follow [design.md](design.md) section 15.
       a refresh merges the fresh first page with the pages already loaded (jobs are append-only, so ids dedup).
 
 
-- [ ] The daemon token file is readable by the agent (same user, `HOME` passed); real fix is isolation (RUNNER review)
-- [ ] SIGKILL/OOM of the runner leaves the agent running until the next runner start sweeps it (RUNNER review).
-      Docker jobs are covered since 2026-12-08: the next runner start removes leftover `harness-kanban-job-*`
-      containers (`docker::sweep`); a process job's agent is still swept only by `pids::sweep` at the next start
-- [ ] The Bash git allowlist is convenience, not containment: the agent's own `git add`/`git commit` still run the
+- [x] The daemon token file is readable by the agent (same user, `HOME` passed); real fix is isolation (RUNNER
+      review). Delivered-by-docker 2026-12-08: a docker job mounts an empty home at `/home/agent`, so the real
+      `HOME` — and with it the token file — is never inside the container; a `process` job still runs as the
+      runner's user, as documented
+- [x] SIGKILL/OOM of the runner leaves the agent running until the next runner start sweeps it (RUNNER review).
+      Delivered-by-docker 2026-12-08: the next runner start removes leftover `harness-kanban-job-*` containers
+      (`docker::sweep`); a process job's agent is swept by `pids::sweep` at the next start
+- [x] The Bash git allowlist is convenience, not containment: the agent's own `git add`/`git commit` still run the
       repo's filters and hooks, and Edit/Write/Bash limits are Claude's permission checks, not a sandbox. Real
-      containment is `runtime = "docker"` (delivered 2026-12-08: per-job container, worktree mounted at `/work`,
+      containment is `runtime = "docker"`, delivered 2026-12-08 (per-job container, worktree mounted at `/work`,
       empty home per job); a process job still runs as the runner's user
 - [x] Two runners sharing one work-dir can race on `.pids`, `release_branch` and `worktree prune`; lock the work-dir
       per runner (RUNNER review). Delivered 2026-12-08: the runner takes an exclusive non-blocking `flock` on
@@ -164,7 +167,11 @@ Milestones follow [design.md](design.md) section 15.
 
 ## v1 and later
 
-- [ ] More than one seat per role; `seats > 1` is refused in v0 (JOBS)
+- [x] More than one seat per role; `seats > 1` was refused in v0 (JOBS). Delivered 2026-12-08: `squad.<role>.seats`
+      takes 1 to 16 (`MAX_SEATS`, default 1); the claim and resume paths already picked a free seat of the role, and
+      the runner gained `--slots <n>` (1 to 16, default 1) so one runner can work several seats at once — the daemon
+      hands a runner jobs while `owned < slots`, so `seats > 1` splits a role's work over several runners or over
+      one runner with several slots
 - [ ] Settings → Squad backed by the DB, with a TOML import; the squad is config-only and needs a restart (JOBS)
 - [ ] Runner labels and `requires` per role (JOBS, design 4)
 - [ ] Budgets and limits per job (JOBS)

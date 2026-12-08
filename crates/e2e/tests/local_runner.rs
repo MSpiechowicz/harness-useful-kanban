@@ -54,6 +54,21 @@ impl World {
         Self::start_with(|_, _| {}).await
     }
 
+    /// A world whose backend role has two seats and whose runner takes two jobs at once (`--slots 2`).
+    async fn start_two_seats() -> Self {
+        let squad = Squad {
+            backend: RoleConfig {
+                model: Some("opus".to_owned()),
+                effort: Some(Effort::High),
+                seats: 2,
+                ..RoleConfig::default()
+            },
+            ..Squad::default()
+        };
+
+        Self::start_full(|_, _| {}, squad, "/no/such/docker", 2).await
+    }
+
     /// A world whose backend role runs its jobs in a docker container of `fake:latest`, with `fake-docker` as the
     /// docker program.
     async fn start_docker() -> Self {
@@ -69,7 +84,7 @@ impl World {
             ..Squad::default()
         };
 
-        Self::start_full(|_, _| {}, squad, env!("CARGO_BIN_EXE_fake-docker")).await
+        Self::start_full(|_, _| {}, squad, env!("CARGO_BIN_EXE_fake-docker"), 1).await
     }
 
     /// Like [`World::start`], with `before` called on the work folder and the repository once they exist and before
@@ -85,10 +100,10 @@ impl World {
         };
 
         // No docker on purpose: these worlds expect a process-only runner.
-        Self::start_full(before, squad, "/no/such/docker").await
+        Self::start_full(before, squad, "/no/such/docker", 1).await
     }
 
-    async fn start_full(before: impl FnOnce(&Path, &Path), squad: Squad, docker: &str) -> Self {
+    async fn start_full(before: impl FnOnce(&Path, &Path), squad: Squad, docker: &str, slots: u32) -> Self {
         let dir = TempDir::new().unwrap();
         let repo = dir.path().join("repo");
         let work_dir = dir.path().join("work");
@@ -119,6 +134,7 @@ impl World {
             token: TokenSource::Value(TOKEN.to_owned()),
             claude: env!("CARGO_BIN_EXE_fake-claude").into(),
             docker: docker.into(),
+            slots,
             work_dir: work_dir.clone(),
             floor: Floor::default(),
             // What a real runner would have: its own secrets next to what the agent needs.
@@ -390,6 +406,69 @@ async fn a_cancelled_job_leaves_no_process_behind_and_the_runner_takes_the_next_
 
     // Only the cancelled job's worktree could be left over, and it was clean.
     assert!(world.worktrees().is_empty(), "{:?}", world.worktrees());
+}
+
+#[tokio::test]
+async fn two_seats_and_two_slots_run_two_jobs_of_a_role_at_once() {
+    let world = World::start_two_seats().await;
+    let a = world.dispatch("Sleep A", "fake-claude: sleep").await;
+    let b = world.dispatch("Sleep B", "fake-claude: sleep").await;
+
+    // Both jobs reach running — on the role's two seats — because the runner advertised two slots.
+    for id in [a.id, b.id] {
+        timeout(WAIT, async {
+            loop {
+                if matches!(world.store.job(id).await.unwrap().state, JobState::Running) {
+                    return;
+                }
+
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the job did not start");
+    }
+
+    let seat_a = world.store.job(a.id).await.unwrap().seat;
+    let seat_b = world.store.job(b.id).await.unwrap().seat;
+
+    assert_eq!(seat_a.as_deref(), Some("backend-1"));
+    assert_eq!(seat_b.as_deref(), Some("backend-2"));
+
+    // Both agents run at once: two pid records in the work folder (the store says running at claim time,
+    // before the runner has spawned, so wait for the records).
+    let records = || {
+        std::fs::read_dir(world.work_dir.join(".pids"))
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    };
+
+    timeout(WAIT, async {
+        while records() < 2 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("both agents should be running and recorded");
+
+    assert_eq!(records(), 2);
+
+    world.store.cancel_job(Actor::User, a.id).await.unwrap();
+    world.store.cancel_job(Actor::User, b.id).await.unwrap();
+
+    for id in [a.id, b.id] {
+        assert_eq!(world.until_finished(id).await.state, JobState::Cancelled);
+    }
+
+    // The store says cancelled as soon as the cancel is recorded; the runner removes the clean worktrees
+    // after its agents die, so wait for that.
+    timeout(WAIT, async {
+        while !world.worktrees().is_empty() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the cancelled jobs' worktrees should be removed");
 }
 
 #[tokio::test]

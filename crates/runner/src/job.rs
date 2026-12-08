@@ -32,6 +32,8 @@ pub struct Shared {
     pub claude: PathBuf,
     /// The `docker` program, for `runtime = "docker"` jobs.
     pub docker: PathBuf,
+    /// How many jobs this runner takes at once.
+    pub slots: u32,
     pub floor: Floor,
     /// The environment the agent gets, already cut down to what it may see.
     pub env: Vars,

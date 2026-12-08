@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-use crate::capabilities::{Offers, SLOTS};
+use crate::capabilities::Offers;
 use crate::env::child_env;
 use crate::job::{self, Out, Shared};
 use crate::{RunError, Settings, VERSION};
@@ -85,6 +85,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
         _lock: lock,
         claude: settings.claude,
         docker: settings.docker,
+        slots: settings.slots,
         floor: settings.floor,
         env: child_env(&settings.env),
     });
@@ -114,7 +115,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
     let mut backoff = Backoff::new();
 
     loop {
-        let offers = Offers::detect(&shared.claude, &shared.docker, &settings.env).await;
+        let offers = Offers::detect(&shared.claude, &shared.docker, &settings.env, shared.slots).await;
 
         if !offers.offers_claude() {
             eprintln!(
@@ -329,8 +330,8 @@ struct Jobs {
 impl Jobs {
     fn new(shared: Arc<Shared>, tx: mpsc::Sender<Out>) -> Self {
         Self {
+            slots: Arc::new(Semaphore::new(shared.slots as usize)),
             shared,
-            slots: Arc::new(Semaphore::new(SLOTS as usize)),
             tx,
             cancels: HashMap::new(),
             tasks: JoinSet::new(),

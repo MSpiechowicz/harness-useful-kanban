@@ -188,7 +188,7 @@ fn resolve_file(text: &str) -> Result<Config, ConfigError> {
 #[test]
 fn the_squad_is_read_from_the_file_and_a_missing_role_gets_the_defaults() {
     let config = resolve_file(
-        "[squad.backend]\nseats = 1\nharness = \"codex\"\nmodel = \"gpt-5\"\n\n[squad.tester]\nharness = \"gemini\"\n",
+        "[squad.backend]\nseats = 2\nharness = \"codex\"\nmodel = \"gpt-5\"\n\n[squad.tester]\nharness = \"gemini\"\n",
     )
     .unwrap();
 
@@ -197,7 +197,7 @@ fn the_squad_is_read_from_the_file_and_a_missing_role_gets_the_defaults() {
         RoleConfig {
             harness: Harness::Codex,
             model: Some("gpt-5".to_owned()),
-            seats: 1,
+            seats: 2,
             ..RoleConfig::default()
         }
     );
@@ -213,10 +213,10 @@ fn the_squad_is_read_from_the_file_and_a_missing_role_gets_the_defaults() {
 
 #[test]
 fn a_bad_squad_is_an_error_that_names_the_field() {
-    let seats = resolve_file("[squad.backend]\nseats = 2\n").unwrap_err();
+    let seats = resolve_file("[squad.backend]\nseats = 17\n").unwrap_err();
     assert!(matches!(seats, ConfigError::Squad(_)));
     assert!(seats.to_string().contains("squad.backend.seats"), "{seats}");
-    assert!(seats.to_string().contains("v0"), "{seats}");
+    assert!(seats.to_string().contains("1 to 16"), "{seats}");
 
     let zero = resolve_file("[squad.pm]\nseats = 0\n").unwrap_err();
     assert!(zero.to_string().contains("squad.pm.seats"), "{zero}");

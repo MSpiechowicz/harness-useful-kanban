@@ -15,8 +15,11 @@ use crate::env::{Vars, child_env};
 /// How long `claude --version` may take.
 const VERSION_WAIT: Duration = Duration::from_secs(10);
 
-/// The jobs this runner runs at once.
-pub const SLOTS: u32 = 1;
+/// The jobs this runner runs at once when started without `--slots`.
+pub const DEFAULT_SLOTS: u32 = 1;
+
+/// The most jobs one runner runs at once.
+pub const MAX_SLOTS: u32 = 16;
 
 /// What the runner offers: the CLIs it found and the places it can run jobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +29,8 @@ pub struct Offers {
 
 impl Offers {
     /// Asks `claude` for its version and `docker` for its server version. A CLI or runtime that is not there is
-    /// simply not offered.
-    pub async fn detect(claude: &Path, docker_path: &Path, env: &Vars) -> Self {
+    /// simply not offered. `slots` is how many jobs this runner takes at once.
+    pub async fn detect(claude: &Path, docker_path: &Path, env: &Vars, slots: u32) -> Self {
         let clis = match claude_version(claude, env).await {
             Some(version) => vec![CliInfo {
                 name: Harness::Claude.to_string(),
@@ -47,7 +50,7 @@ impl Offers {
             capabilities: Capabilities {
                 clis,
                 labels: Vec::new(),
-                slots: SLOTS,
+                slots,
                 runtimes,
             },
         }
@@ -132,7 +135,7 @@ mod tests {
                     Vec::new()
                 },
                 labels: Vec::new(),
-                slots: SLOTS,
+                slots: DEFAULT_SLOTS,
                 runtimes: if docker {
                     vec![RuntimeKind::Process, RuntimeKind::Docker]
                 } else {

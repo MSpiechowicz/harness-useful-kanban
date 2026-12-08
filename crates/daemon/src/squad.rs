@@ -17,8 +17,11 @@ pub const MAX_MODEL_CHARS: usize = 100;
 /// The longest container image name, in characters.
 pub const MAX_IMAGE_CHARS: usize = 200;
 
-/// The seats a role has in v0.
-pub const SEATS: u32 = 1;
+/// The seats a role has when the config says nothing.
+pub const DEFAULT_SEATS: u32 = 1;
+
+/// The most seats one role may have.
+pub const MAX_SEATS: u32 = 16;
 
 /// What one role runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +43,7 @@ impl Default for RoleConfig {
             effort: None,
             runtime: Runtime::Process,
             agent: AgentConfig::default(),
-            seats: SEATS,
+            seats: DEFAULT_SEATS,
         }
     }
 }
@@ -48,7 +51,7 @@ impl Default for RoleConfig {
 /// Why a `[squad.<role>]` table is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SquadError {
-    #[error("`squad.{role}.seats` is {seats}, but v0 runs exactly 1 seat per role")]
+    #[error("`squad.{role}.seats` is {seats}, but it must be 1 to {MAX_SEATS}")]
     Seats { role: Role, seats: i64 },
 
     #[error(
@@ -194,11 +197,13 @@ fn resolve_role(role: Role, file: Option<RoleFile>) -> Result<RoleConfig, SquadE
         return Ok(RoleConfig::default());
     };
 
-    let seats = file.seats.unwrap_or(i64::from(SEATS));
+    let seats = file.seats.unwrap_or(i64::from(DEFAULT_SEATS));
 
-    if seats != i64::from(SEATS) {
+    if !(1..=i64::from(MAX_SEATS)).contains(&seats) {
         return Err(SquadError::Seats { role, seats });
     }
+
+    let seats = u32::try_from(seats).unwrap_or(DEFAULT_SEATS);
 
     if let Some(model) = &file.model
         && !is_model_name(model)
@@ -221,7 +226,7 @@ fn resolve_role(role: Role, file: Option<RoleFile>) -> Result<RoleConfig, SquadE
             .map(|agent| agent.resolve(role))
             .transpose()?
             .unwrap_or_default(),
-        seats: SEATS,
+        seats,
     })
 }
 
