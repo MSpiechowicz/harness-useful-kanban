@@ -119,7 +119,10 @@ Milestones follow [design.md](design.md) section 15.
       runner): every `job-*` folder directly in the work folder whose repo is found through its `.git`/`commondir` is
       removed when `why_kept` says it is clean, and kept otherwise (uncommitted changes, nested repo, unreadable) —
       same rule as `Worktree::finish`.
-- [ ] Repos with real submodules never get job worktrees auto-removed (kept with the nested-repo reason) (RUNNER review)
+- [x] Repos with real submodules never get job worktrees auto-removed (kept with the nested-repo reason) (RUNNER review).
+      Kept by design, delivered 2026-12-08: `why_kept` refuses any worktree whose index holds a gitlink (a nested
+      repository) or that has uncommitted changes, and the start sweep (`sweep_worktrees`) applies the same rule;
+      covered by the nested-repository and dirty-worktree tests.
 - [x] `pids::read_record` TOCTOU: a file swapped for a FIFO between the check and `open` blocks; needs `O_NONBLOCK`
       (nix `fs` feature) (RUNNER review). Delivered 2026-12-08: on Unix the record is opened `O_RDONLY|O_NONBLOCK`
       and judged through `fstat` on the open file (regular, ≤ 256 bytes), never through the path, so a swapped FIFO
@@ -133,10 +136,10 @@ Milestones follow [design.md](design.md) section 15.
       `process::kill`/`sweep` are now `pub(crate) kill_tree`/`sweep_group`.
 - [ ] Read-only roles have no Bash allowlist and rely on Claude's `manual` classification for `git log --output`;
       verify in the real run (RUNNER review)
-- [ ] Real run 2026-12-07 (Claude Code 2.1.337, haiku, effort low): a dev job made `HELLO.md`, committed on
+- [x] Real run 2026-12-07 (Claude Code 2.1.337, haiku, effort low): a dev job made `HELLO.md`, committed on
       `kanban/1` with both trailers, ended `done` in ~10 s for $0.006; cancel killed the agent and removed the clean
-      worktree. Stream-json shapes match the parser. Still to do: save a sanitized raw transcript as a parser fixture
-      (RUNNER smoke)
+      worktree. Stream-json shapes match the parser. Delivered 2026-12-08: the sanitized raw transcript is saved as
+      `crates/runner/tests/fixtures/claude-stream-json.txt` and parsed line by line in a `stream` test (RUNNER smoke)
 - [ ] Jobs run with `--setting-sources ""` and `--safe-mode` (fixed 2026-12-07 after the real run): the repository's
       own CLAUDE.md is no longer loaded either; a role that needs it sets `squad.<role>.agent.claude_md = true`, which
       appends it via `--append-system-prompt-file` (added 2026-12-07 with the agent configuration per role).
