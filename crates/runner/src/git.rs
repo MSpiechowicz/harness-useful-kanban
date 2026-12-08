@@ -880,9 +880,20 @@ mod tests {
         let repo = repo();
         let work = TempDir::new().unwrap();
 
-        let clean_a = abandoned(repo.path(), work.path(), 1, "kanban/7").await;
-        let clean_b = abandoned(repo.path(), work.path(), 2, "kanban/8").await;
-        let dirty = abandoned(repo.path(), work.path(), 3, "kanban/9").await;
+        // The sweep canonicalizes the work folder, so compare against canonical paths (on macOS the temp
+        // folder is behind a symlink and the two differ).
+        let clean_a = abandoned(repo.path(), work.path(), 1, "kanban/7")
+            .await
+            .canonicalize()
+            .unwrap();
+        let clean_b = abandoned(repo.path(), work.path(), 2, "kanban/8")
+            .await
+            .canonicalize()
+            .unwrap();
+        let dirty = abandoned(repo.path(), work.path(), 3, "kanban/9")
+            .await
+            .canonicalize()
+            .unwrap();
         std::fs::write(dirty.join("wip.txt"), "uncommitted").unwrap();
 
         // Not named for a job: never the runner's to remove.

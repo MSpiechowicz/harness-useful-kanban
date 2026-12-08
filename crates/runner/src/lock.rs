@@ -5,10 +5,12 @@
 //! with SIGKILL never blocks the next one. The file names the holder's pid for the error message. On non-Unix there
 //! is no `flock` and the folder is simply not locked.
 
+#[cfg(unix)]
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 
 /// The lock file's name inside the work folder.
+#[cfg(unix)]
 const FILE_NAME: &str = ".lock";
 
 /// The held lock on the work folder; the kernel releases it when the runner exits.
@@ -79,6 +81,7 @@ pub fn acquire(_work_dir: &Path) -> Result<WorkDirLock, String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]
