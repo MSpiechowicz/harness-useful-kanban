@@ -424,6 +424,7 @@ fn the_github_and_gitea_forges_are_read_with_their_settings() {
             token: "env://GITHUB_TOKEN".to_owned(),
             api: "https://api.github.com".to_owned(),
             reviewers: vec!["alice".to_owned()],
+            webhook_secret: None,
         })
     );
 
@@ -438,6 +439,7 @@ fn the_github_and_gitea_forges_are_read_with_their_settings() {
             token: "env://GITEA_TOKEN".to_owned(),
             api: "https://codeberg.org/api/v1".to_owned(),
             reviewers: Vec::new(),
+            webhook_secret: None,
         })
     );
 
@@ -451,6 +453,7 @@ fn the_github_and_gitea_forges_are_read_with_their_settings() {
             token: "env://GITLAB_TOKEN".to_owned(),
             api: "https://gitlab.com/api/v4".to_owned(),
             reviewers: Vec::new(),
+            webhook_secret: None,
         })
     );
 
@@ -478,12 +481,34 @@ fn the_github_and_gitea_forges_are_read_with_their_settings() {
         ),
         ("[project]\nforge = \"bitbucket\"\n".to_owned(), "project.forge"),
         ("[project]\nslug = \"me/app\"\n".to_owned(), "project.forge"),
+        (
+            "[project]\nwebhook_secret = \"env://HOOK\"\n".to_owned(),
+            "project.forge",
+        ),
+        (
+            "[project]\nforge = \"github\"\nslug = \"me/app\"\ntoken = \"env://T\"\nwebhook_secret = \"a b\"\n"
+                .to_owned(),
+            "project.webhook_secret",
+        ),
     ] {
         let error = resolve_file(&text).unwrap_err();
 
         assert!(matches!(error, ConfigError::Project(_)), "{text}: {error}");
         assert!(error.to_string().contains(field), "{text}: {error}");
     }
+}
+
+#[test]
+fn the_webhook_secret_is_read_as_a_reference() {
+    let parsed = resolve_file(
+        "[project]\nforge = \"github\"\nslug = \"me/app\"\ntoken = \"env://T\"\nwebhook_secret = \"env://HOOK_SECRET\"\n",
+    )
+    .unwrap();
+
+    let ForgeKind::GitHub(config) = parsed.project.forge else {
+        panic!("expected the github forge");
+    };
+    assert_eq!(config.webhook_secret.as_deref(), Some("env://HOOK_SECRET"));
 }
 
 #[test]

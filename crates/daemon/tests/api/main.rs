@@ -16,3 +16,4 @@ mod squad;
 mod support;
 mod tickets;
 mod web;
+mod webhooks;

@@ -98,9 +98,24 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         .with_config_file(config.config_file.clone())
         .with_data_dir(config.data_dir.clone());
 
-    // Watch open PRs on an API forge until the daemon stops.
+    // Watch open PRs on an API forge until the daemon stops — by webhook when the forge can reach the daemon, and
+    // every 10 s regardless, since a webhook may be lost or the secret unconfigured.
     let poller = if crate::forge::flow::has_api_forge(&state) {
-        tracing::info!("polling the forge for PR approvals every 10 s");
+        let forge_name = state.forge.name();
+        let has_secret = match &config.project.forge {
+            crate::project::ForgeKind::GitHub(forge)
+            | crate::project::ForgeKind::Gitea(forge)
+            | crate::project::ForgeKind::GitLab(forge) => forge.webhook_secret.is_some(),
+            crate::project::ForgeKind::Plain => false,
+        };
+
+        if has_secret {
+            tracing::info!(
+                "webhooks: POST /webhooks/{forge_name}; polling the forge for PR approvals every 10 s as well"
+            );
+        } else {
+            tracing::info!("no `project.webhook_secret` configured; polling the forge for PR approvals every 10 s");
+        }
 
         Some(crate::forge::flow::spawn_poller(state.clone()))
     } else {

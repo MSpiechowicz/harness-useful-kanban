@@ -236,8 +236,15 @@ Milestones follow [design.md](design.md) section 15.
       changes", the latest pipeline as checks, non-system notes as comments, `PUT …/merge` with `PRIVATE-TOKEN` auth.
       The shared authenticated call helper is now `forge/api.rs` with a per-forge `ForgeStyle`. Plan:
       [plan-v3-forge-gitlab.md](plan-v3-forge-gitlab.md).
-- [ ] Forge webhooks: `verify_webhook` plus a `/webhooks/<forge>` endpoint with signature verification, so approval
-      is seen at once instead of on the next poll (WS, design 10)
+- [x] Forge webhooks: `verify_webhook` plus a `/webhooks/<forge>` endpoint with signature verification, so approval
+      is seen at once instead of on the next poll (WS, design 10). Delivered 2026-12-08: `project.webhook_secret`
+      (a secret reference, `env://…`) configures the endpoint; `POST /webhooks/<forge>` takes no board token — the
+      forge's signature over the raw body is the credential (GitHub `X-Hub-Signature-256: sha256=…`, Gitea
+      `X-Gitea-Signature`, GitLab `X-Gitlab-Token`, HMAC-SHA256 computed in `forge/webhook.rs` with constant-time
+      comparison) — and a verified event wakes the poller immediately. A foreign `Origin` is refused; without a
+      configured secret the endpoint answers 401 and the 10 s poll stays the only way. Polling still runs as the
+      fallback, since a webhook can be lost. Tests: `tests/api/webhooks.rs`, `forge/webhook.rs` unit tests, config
+      parse cases.
 - [ ] Team databases, multi-user sign-in (WS, design 12)
 - [ ] CLI container images (WS, design 14)
 - [ ] `release.yml`, `.releaserc.json`, `set-version.ts`, install scripts (WS, design 14)

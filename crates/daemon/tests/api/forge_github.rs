@@ -21,23 +21,23 @@ use tempfile::TempDir;
 use crate::support::{Daemon, authed, json_body, with_json, without_body};
 
 /// The head sha the mock answers for an opened PR; reviews must be on it to count.
-const HEAD_SHA: &str = "ffffffffffffffffffffffffffffffffffffffff";
+pub(crate) const HEAD_SHA: &str = "ffffffffffffffffffffffffffffffffffffffff";
 
 /// The mock GitHub API's state: what the tests set, and what the adapter called.
 #[derive(Default)]
-struct MockGh {
-    reviews: Vec<Value>,
-    check_runs: Vec<Value>,
-    status: String,
-    comments: Vec<Value>,
-    merge_status: u16,
-    opened: Vec<Value>,
-    merged: Vec<Value>,
-    authorizations: Vec<String>,
+pub(crate) struct MockGh {
+    pub reviews: Vec<Value>,
+    pub check_runs: Vec<Value>,
+    pub status: String,
+    pub comments: Vec<Value>,
+    pub merge_status: u16,
+    pub opened: Vec<Value>,
+    pub merged: Vec<Value>,
+    pub authorizations: Vec<String>,
 }
 
 impl MockGh {
-    fn with_review(author: &str, state: &str) -> Self {
+    pub(crate) fn with_review(author: &str, state: &str) -> Self {
         Self {
             reviews: vec![json!({ "user": { "login": author }, "state": state, "commit_id": HEAD_SHA })],
             status: "success".to_owned(),
@@ -47,10 +47,10 @@ impl MockGh {
     }
 }
 
-type Shared = Arc<Mutex<MockGh>>;
+pub(crate) type Shared = Arc<Mutex<MockGh>>;
 
 /// Starts the mock GitHub API on an ephemeral port; returns its base URL and the shared state.
-async fn mock_github() -> (String, Shared) {
+pub(crate) async fn mock_github() -> (String, Shared) {
     let shared: Shared = Arc::new(Mutex::new(MockGh {
         status: "success".to_owned(),
         merge_status: 200,
@@ -150,7 +150,7 @@ async fn mock_github() -> (String, Shared) {
 }
 
 /// Runs git in `dir` as a test user; panics when git fails.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let output = StdCommand::new("git")
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)
@@ -168,7 +168,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// A bare remote and a repository with one commit on `main` pushed to it.
-fn repo_with_remote() -> (TempDir, TempDir) {
+pub(crate) fn repo_with_remote() -> (TempDir, TempDir) {
     let bare = TempDir::new().unwrap();
     git(bare.path(), &["init", "--quiet", "--bare", "--initial-branch=main"]);
 
@@ -184,7 +184,7 @@ fn repo_with_remote() -> (TempDir, TempDir) {
 }
 
 /// A daemon whose project uses the github forge against the mock API; the token resolves from a fake environment.
-fn github_daemon(repo: &Path, api: &str) -> Daemon {
+pub(crate) fn github_daemon(repo: &Path, api: &str) -> Daemon {
     let project = Project {
         repo: Some(repo.to_owned()),
         forge: ForgeKind::GitHub(ApiForgeProject {
@@ -192,6 +192,7 @@ fn github_daemon(repo: &Path, api: &str) -> Daemon {
             token: "env://TEST_GH_TOKEN".to_owned(),
             api: api.to_owned(),
             reviewers: vec!["alice".to_owned()],
+            webhook_secret: Some("env://TEST_GH_WEBHOOK_SECRET".to_owned()),
         }),
         ..Project::default()
     };
@@ -199,14 +200,18 @@ fn github_daemon(repo: &Path, api: &str) -> Daemon {
     Daemon::configured(Squad::default(), |state| {
         state.with_project(project.clone()).with_forge(forge::build(
             &project,
-            Arc::new(|name| (name == "TEST_GH_TOKEN").then(|| "test-token".to_owned())),
+            Arc::new(|name| match name {
+                "TEST_GH_TOKEN" => Some("test-token".to_owned()),
+                "TEST_GH_WEBHOOK_SECRET" => Some("whsec-test".to_owned()),
+                _ => None,
+            }),
         ))
     })
 }
 
 /// Creates a ticket, moves it to `dev`, dispatches a job and claims it, makes the job's branch with one commit in
 /// the repo, and finishes the job done at its head.
-async fn ticket_with_finished_job(daemon: &Daemon, repo: &Path) -> (i64, String) {
+pub(crate) async fn ticket_with_finished_job(daemon: &Daemon, repo: &Path) -> (i64, String) {
     let created = daemon.create("Do the thing").await;
     let id = created["id"].as_i64().unwrap();
 
@@ -256,7 +261,7 @@ async fn ticket_with_finished_job(daemon: &Daemon, repo: &Path) -> (i64, String)
     (id, head)
 }
 
-async fn move_to(daemon: &Daemon, id: i64, station: &str) -> (StatusCode, Value) {
+pub(crate) async fn move_to(daemon: &Daemon, id: i64, station: &str) -> (StatusCode, Value) {
     let response = daemon
         .send(with_json(
             authed("POST", &format!("/api/tickets/{id}/move")),
@@ -277,7 +282,7 @@ async fn ticket_activity(daemon: &Daemon, id: i64) -> Vec<Value> {
     json_body(response).await["items"].as_array().unwrap().clone()
 }
 
-async fn ticket(daemon: &Daemon, id: i64) -> Value {
+pub(crate) async fn ticket(daemon: &Daemon, id: i64) -> Value {
     let response = daemon
         .send(without_body(authed("GET", &format!("/api/tickets/{id}"))))
         .await;
@@ -287,7 +292,7 @@ async fn ticket(daemon: &Daemon, id: i64) -> Value {
 }
 
 /// Moves the ticket to `awaiting_approval`, which opens the PR on the mock.
-async fn open_the_pr(daemon: &Daemon, id: i64) -> Value {
+pub(crate) async fn open_the_pr(daemon: &Daemon, id: i64) -> Value {
     let (status, moved) = move_to(daemon, id, "awaiting_approval").await;
     assert_eq!(status, StatusCode::OK, "{moved}");
     assert_eq!(moved["station"], "awaiting_approval");

@@ -68,6 +68,11 @@ pub enum ProjectError {
     Token,
 
     #[error(
+        "`project.webhook_secret` must be a reference the daemon can take as one argument, 1 to {MAX_REF_CHARS} characters without whitespace, not starting with `-`"
+    )]
+    WebhookSecret,
+
+    #[error(
         "`project.api` must start with `http://` or `https://`, be at most {MAX_API_CHARS} characters and hold no whitespace"
     )]
     Api,
@@ -83,7 +88,7 @@ pub enum ProjectError {
     Reviewers,
 
     #[error(
-        "`project.slug`, `project.token`, `project.api` and `project.reviewers` need an API `project.forge` (`github` or `gitea`)"
+        "`project.slug`, `project.token`, `project.api`, `project.reviewers` and `project.webhook_secret` need an API `project.forge` (`github`, `gitea` or `gitlab`)"
     )]
     ForgeKeysOnPlain,
 }
@@ -141,6 +146,9 @@ pub struct ApiForgeProject {
     pub api: String,
     /// The logins whose PR review approves a ticket; empty means any reviewer but the bot itself.
     pub reviewers: Vec<String>,
+    /// The secret reference the webhook signature is verified against, `env://NAME`; a reference, never a value.
+    /// `None` disables the `/webhooks/<forge>` endpoint and polling stays the only way to see approvals.
+    pub webhook_secret: Option<String>,
 }
 
 /// The default GitHub API base.
@@ -172,6 +180,7 @@ pub(crate) struct ProjectFile {
     token: Option<String>,
     api: Option<String>,
     reviewers: Option<Vec<String>>,
+    webhook_secret: Option<String>,
 }
 
 impl ProjectFile {
@@ -210,7 +219,14 @@ impl ProjectFile {
             return Err(ProjectError::Secrets);
         }
 
-        let forge = resolve_forge(self.forge, self.slug, self.token, self.api, self.reviewers)?;
+        let forge = resolve_forge(
+            self.forge,
+            self.slug,
+            self.token,
+            self.api,
+            self.reviewers,
+            self.webhook_secret,
+        )?;
 
         Ok(Project {
             repo: self.repo,
@@ -230,8 +246,10 @@ fn resolve_forge(
     token: Option<String>,
     api: Option<String>,
     reviewers: Option<Vec<String>>,
+    webhook_secret: Option<String>,
 ) -> Result<ForgeKind, ProjectError> {
-    let github_keys = slug.is_some() || token.is_some() || api.is_some() || reviewers.is_some();
+    let github_keys =
+        slug.is_some() || token.is_some() || api.is_some() || reviewers.is_some() || webhook_secret.is_some();
 
     match forge.as_deref() {
         None | Some("plain") => {
@@ -284,11 +302,18 @@ fn resolve_forge(
                 return Err(ProjectError::Reviewers);
             }
 
+            let webhook_secret = match webhook_secret {
+                None => None,
+                Some(reference) if is_ref_name(&reference) => Some(reference),
+                Some(_) => return Err(ProjectError::WebhookSecret),
+            };
+
             let project = ApiForgeProject {
                 slug,
                 token,
                 api,
                 reviewers,
+                webhook_secret,
             };
 
             Ok(match forge.as_deref() {

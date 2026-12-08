@@ -13,8 +13,10 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::api::{ApiCall, ForgeStyle};
+use super::webhook;
 use super::{
     BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState,
+    WebhookEvent,
 };
 use crate::project::ApiForgeProject;
 use crate::secrets::EnvLookup;
@@ -38,6 +40,7 @@ impl Debug for GitLab {
             .field("api", &self.config.api)
             .field("token", &self.config.token)
             .field("reviewers", &self.config.reviewers)
+            .field("webhook_secret", &self.config.webhook_secret)
             .finish()
     }
 }
@@ -332,6 +335,29 @@ impl Forge for GitLab {
             let user: RawUser = call.get("/user").await?;
 
             Ok(user.username)
+        })
+    }
+
+    fn verify_webhook(
+        &self,
+        headers: &axum::http::HeaderMap,
+        body: &[u8],
+    ) -> BoxFuture<Result<WebhookEvent, ForgeError>> {
+        let config = self.config.clone();
+        let env = self.env.clone();
+        let token = webhook::header(headers, "X-Gitlab-Token").map(str::to_owned);
+        let body = body.to_vec();
+
+        Box::pin(async move {
+            // GitLab sends the configured secret itself as the token header.
+            let token = token?;
+            let secret = webhook::resolve_secret(&config, &env)?;
+
+            if !webhook::eq_constant_time(&token, &secret) {
+                return Err(ForgeError("the webhook token does not match".to_owned()));
+            }
+
+            Ok(webhook::event(&body))
         })
     }
 }

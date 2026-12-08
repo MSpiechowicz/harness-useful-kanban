@@ -9,7 +9,8 @@
 //! The MCP server at `/mcp` takes the bearer token only (no cookie) and refuses a foreign `Origin`. The bearer is the
 //! board token, which unlocks every tool, or a job's scoped token (design 6), which unlocks only that job's `task_*`
 //! tools while the job is open. The runner socket at `/runner` takes the board token only too, and refuses any
-//! `Origin`: a runner is no browser.
+//! `Origin`: a runner is no browser. The webhook endpoint at `/webhooks/<forge>` takes no token — the forge's
+//! signature verifies the call — but it refuses a foreign `Origin` the same way: a browser page cannot forge one.
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -224,6 +225,16 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
 
     if runner::is_runner_path(request.uri().path()) {
         return guard_runner(&state, request, next).await;
+    }
+
+    // A webhook carries no token: the forge's signature is the credential. A browser page on another site must not
+    // be able to POST one either, so a present `Origin` has to name this machine (a forge's server sends none).
+    if crate::webhooks::is_webhook_path(request.uri().path()) {
+        if !state.auth.origin_allowed(request.headers()) {
+            return ApiError::Forbidden("this origin is not allowed").into_response();
+        }
+
+        return next.run(request).await;
     }
 
     if !needs_token(&request) {

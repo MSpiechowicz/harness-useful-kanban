@@ -190,6 +190,7 @@ fn gitea_daemon(repo: &Path, api: &str) -> Daemon {
             token: "env://TEST_GITEA_TOKEN".to_owned(),
             api: api.to_owned(),
             reviewers: vec!["alice".to_owned()],
+            webhook_secret: Some("env://TEST_GITEA_WEBHOOK_SECRET".to_owned()),
         }),
         ..Project::default()
     };
@@ -197,7 +198,11 @@ fn gitea_daemon(repo: &Path, api: &str) -> Daemon {
     Daemon::configured(Squad::default(), |state| {
         state.with_project(project.clone()).with_forge(forge::build(
             &project,
-            Arc::new(|name| (name == "TEST_GITEA_TOKEN").then(|| "test-token".to_owned())),
+            Arc::new(|name| match name {
+                "TEST_GITEA_TOKEN" => Some("test-token".to_owned()),
+                "TEST_GITEA_WEBHOOK_SECRET" => Some("whsec-test".to_owned()),
+                _ => None,
+            }),
         ))
     })
 }

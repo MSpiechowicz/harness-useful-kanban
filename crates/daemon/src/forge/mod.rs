@@ -9,6 +9,7 @@ pub mod gitea;
 pub mod github;
 pub mod gitlab;
 pub mod plain;
+mod webhook;
 
 use std::fmt::{self, Debug};
 use std::future::Future;
@@ -97,6 +98,12 @@ pub enum MergeOutcome {
     NotMergeable(String),
 }
 
+/// What a verified webhook event says: which PR it is about, when the payload names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookEvent {
+    pub pr_number: Option<i64>,
+}
+
 /// Why a forge call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgeError(pub String);
@@ -109,9 +116,9 @@ impl fmt::Display for ForgeError {
 
 impl std::error::Error for ForgeError {}
 
-/// A forge adapter (design 10): `open_pr`, `update_pr`, `review_state`, `comments`, `checks`, `merge`.
-/// `verify_webhook` lands with the webhook pass. The plain forge answers the API methods with an error — its approval
-/// is the board merge in [`plain`].
+/// A forge adapter (design 10): `open_pr`, `update_pr`, `review_state`, `comments`, `checks`, `merge`, and
+/// `verify_webhook` for the `/webhooks/<forge>` endpoint. The plain forge answers the API methods with an error —
+/// its approval is the board merge in [`plain`] — and takes no webhooks either.
 pub trait Forge: Debug + Send + Sync {
     /// The adapter's name, for logs: `plain`, `github`.
     fn name(&self) -> &'static str;
@@ -137,6 +144,17 @@ pub trait Forge: Debug + Send + Sync {
     /// The bot account's own login, so its reviews never approve (design 10: never the bot).
     fn bot_login(&self) -> BoxFuture<Result<String, ForgeError>> {
         Box::pin(async { Err(ForgeError("this forge has no bot account".to_owned())) })
+    }
+
+    /// Verifies a webhook call from this forge: the signature headers against the configured `webhook_secret` and
+    /// the raw body. `Ok` means the forge really sent it; the event says which PR it concerns when it names one.
+    /// Without a configured secret this refuses — polling stays the fallback.
+    fn verify_webhook(
+        &self,
+        _headers: &axum::http::HeaderMap,
+        _body: &[u8],
+    ) -> BoxFuture<Result<WebhookEvent, ForgeError>> {
+        Box::pin(async { Err(ForgeError("this forge takes no webhooks".to_owned())) })
     }
 }
 

@@ -13,8 +13,10 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::api::{ApiCall, ForgeStyle};
+use super::webhook;
 use super::{
     BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState,
+    WebhookEvent,
 };
 use crate::project::ApiForgeProject;
 use crate::secrets::EnvLookup;
@@ -38,6 +40,7 @@ impl Debug for Gitea {
             .field("api", &self.config.api)
             .field("token", &self.config.token)
             .field("reviewers", &self.config.reviewers)
+            .field("webhook_secret", &self.config.webhook_secret)
             .finish()
     }
 }
@@ -282,6 +285,29 @@ impl Forge for Gitea {
             let user: RawUser = call.get("/user").await?;
 
             Ok(user.login)
+        })
+    }
+
+    fn verify_webhook(
+        &self,
+        headers: &axum::http::HeaderMap,
+        body: &[u8],
+    ) -> BoxFuture<Result<WebhookEvent, ForgeError>> {
+        let config = self.config.clone();
+        let env = self.env.clone();
+        let signature = webhook::header(headers, "X-Gitea-Signature").map(str::to_owned);
+        let body = body.to_vec();
+
+        Box::pin(async move {
+            // Gitea sends the bare `<hex HMAC-SHA256 of the raw body>`.
+            let signature = signature?;
+            let secret = webhook::resolve_secret(&config, &env)?;
+
+            if !webhook::eq_constant_time(&signature, &webhook::hmac_sha256_hex(secret.as_bytes(), &body)) {
+                return Err(ForgeError("the webhook signature does not match".to_owned()));
+            }
+
+            Ok(webhook::event(&body))
         })
     }
 }

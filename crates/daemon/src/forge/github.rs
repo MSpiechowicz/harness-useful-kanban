@@ -11,8 +11,10 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::api::{ApiCall, ForgeStyle, clip};
+use super::webhook;
 use super::{
     BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState,
+    WebhookEvent,
 };
 use crate::project::ApiForgeProject;
 use crate::secrets::EnvLookup;
@@ -36,6 +38,7 @@ impl Debug for GitHub {
             .field("api", &self.config.api)
             .field("token", &self.config.token)
             .field("reviewers", &self.config.reviewers)
+            .field("webhook_secret", &self.config.webhook_secret)
             .finish()
     }
 }
@@ -292,6 +295,32 @@ impl Forge for GitHub {
             let user: RawUser = call.get("/user").await?;
 
             Ok(user.login)
+        })
+    }
+
+    fn verify_webhook(
+        &self,
+        headers: &axum::http::HeaderMap,
+        body: &[u8],
+    ) -> BoxFuture<Result<WebhookEvent, ForgeError>> {
+        let config = self.config.clone();
+        let env = self.env.clone();
+        let signature = webhook::header(headers, "X-Hub-Signature-256").map(str::to_owned);
+        let body = body.to_vec();
+
+        Box::pin(async move {
+            // GitHub sends `sha256=<hex HMAC-SHA256 of the raw body>`.
+            let signature = signature?;
+            let expected = signature
+                .strip_prefix("sha256=")
+                .ok_or_else(|| ForgeError("X-Hub-Signature-256 must be `sha256=<hex>`".to_owned()))?;
+            let secret = webhook::resolve_secret(&config, &env)?;
+
+            if !webhook::eq_constant_time(expected, &webhook::hmac_sha256_hex(secret.as_bytes(), &body)) {
+                return Err(ForgeError("the webhook signature does not match".to_owned()));
+            }
+
+            Ok(webhook::event(&body))
         })
     }
 }

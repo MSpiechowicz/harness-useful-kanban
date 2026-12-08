@@ -24,12 +24,13 @@ pub mod store;
 pub mod token;
 mod validate;
 mod web;
+pub mod webhooks;
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Extension, Request, State};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::Response;
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 
 pub use state::AppState;
 
@@ -52,6 +53,7 @@ pub fn app(state: AppState) -> Router {
         // token, design 6) decides which tools it offers.
         .route(mcp::PATH, any(mcp_entry))
         .route(runner::PATH, get(runner::upgrade))
+        .route("/webhooks/{forge}", post(webhooks::receive))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(state.clone(), auth::guard))
