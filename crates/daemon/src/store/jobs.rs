@@ -6,6 +6,7 @@
 use std::error::Error;
 use std::str::FromStr;
 
+use harness_useful_kanban_protocol::runner::Limits;
 use harness_useful_kanban_protocol::{AgentConfig, Effort, Harness, JobKey, Role, Runtime, RuntimeKind, Station};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -18,7 +19,7 @@ use crate::model::{ActivityEvent, Job, JobPage, JobState, RoleStatus, SeatStatus
 use crate::squad::{Squad, seat_ids};
 
 const JOB_COLUMNS: &str = "id, ticket_id, station, role, round, attempt, seat, harness, model, state, result, \
-                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image, agent";
+                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image, agent, limits";
 
 /// A job after a mutation, and the row that logged it (none when nothing changed).
 pub(super) struct Changed {
@@ -47,9 +48,12 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let finished_at: Option<i64> = row.get(13)?;
     let effort: Option<String> = row.get(17)?;
     let agent: String = row.get(20)?;
+    let limits: String = row.get(21)?;
 
     let agent: AgentConfig = serde_json::from_str(&agent)
         .map_err(|error| rusqlite::Error::FromSqlConversionFailure(20, Type::Text, Box::new(error)))?;
+    let limits: Limits = serde_json::from_str(&limits)
+        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(21, Type::Text, Box::new(error)))?;
 
     Ok(Job {
         id: row.get(0)?,
@@ -76,6 +80,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         runtime: parsed(row, 18)?,
         image: row.get(19)?,
         agent,
+        limits,
         state: parsed(row, 9)?,
         result: row.get(10)?,
         branch: row.get(15)?,
@@ -339,10 +344,13 @@ pub(super) fn dispatch(
     let agent = serde_json::to_string(&config.agent)
         .map_err(|error| StoreError::Conflict(format!("cannot store the {role} agent config: {error}")))?;
 
+    let limits = serde_json::to_string(&config.limits)
+        .map_err(|error| StoreError::Conflict(format!("cannot store the {role} limits: {error}")))?;
+
     tx.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, model, effort, runtime, image, agent,
-                           state, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?12)",
+                           state, created_at, updated_at, limits)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?12, ?13)",
         params![
             ticket_id,
             station.as_str(),
@@ -355,7 +363,8 @@ pub(super) fn dispatch(
             config.runtime.kind().as_str(),
             image,
             agent,
-            now
+            now,
+            limits
         ],
     )?;
 
@@ -642,6 +651,7 @@ pub(super) fn squad_status(conn: &Connection, squad: &Squad) -> Result<SquadStat
                 },
                 agent: config.agent.clone(),
                 requires: config.requires.clone(),
+                limits: config.limits,
                 seats,
                 queued,
             }

@@ -327,7 +327,7 @@ async fn a_runner_is_given_a_dispatched_job_with_everything_it_needs() {
             "base_ref": "main",
             "branch": "kanban/1",
             "env_refs": [],
-            "limits": { "timeout_secs": 1800 }
+            "limits": { "timeout_secs": 1800 }  // the role's limits; the daemon no longer hardcodes them
         })
     );
     // What the runner is sent is what the protocol crate reads.

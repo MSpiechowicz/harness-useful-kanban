@@ -17,8 +17,8 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::response::Response;
 use harness_useful_kanban_protocol::handshake::is_valid_label;
 use harness_useful_kanban_protocol::{
-    DaemonMessage, DaemonWelcome, Harness, JobStart, Limits, RunnerHello, RunnerMessage, Runtime, RuntimeKind,
-    TicketBrief, negotiate,
+    DaemonMessage, DaemonWelcome, Harness, JobStart, RunnerHello, RunnerMessage, Runtime, RuntimeKind, TicketBrief,
+    negotiate,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, watch};
@@ -37,9 +37,6 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The largest message either side may send, in bytes.
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
-
-/// How long a job may run, in seconds; the runner enforces it.
-pub const JOB_TIMEOUT_SECS: u64 = 1800;
 
 /// Why a job fails when a runner takes it and the config names no repository.
 pub const NO_REPO: &str = "set [project] repo in the config";
@@ -514,9 +511,7 @@ async fn job_start(state: &AppState, job: &Job) -> Result<JobStart, String> {
         base_ref: state.project.base_ref.clone(),
         branch,
         env_refs: Vec::new(),
-        limits: Limits {
-            timeout_secs: JOB_TIMEOUT_SECS,
-        },
+        limits: job.limits,
     })
 }
 

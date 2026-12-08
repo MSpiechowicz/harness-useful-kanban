@@ -207,6 +207,11 @@ fn the_squad_is_read_from_the_file_and_a_missing_role_gets_the_defaults() {
     assert_eq!(config.squad.reviewer.harness, Harness::Claude);
     assert_eq!(config.squad.reviewer.seats, 1);
 
+    let with_limits =
+        resolve_file("[squad.backend]\n[squad.backend.limits]\ntimeout_secs = 600\nmax_cost_usd = 0.50\n").unwrap();
+    assert_eq!(with_limits.squad.backend.limits.timeout_secs, 600);
+    assert_eq!(with_limits.squad.backend.limits.max_cost_usd, Some(0.5));
+
     let with_requires = resolve_file("[squad.backend]\nrequires = [\"gpu\", \"gemini-login\"]\n").unwrap();
     assert_eq!(
         with_requires.squad.backend.requires,
@@ -229,6 +234,15 @@ fn a_bad_squad_is_an_error_that_names_the_field() {
 
     let bad_label = resolve_file("[squad.backend]\nrequires = [\"-gpu\"]\n").unwrap_err();
     assert!(bad_label.to_string().contains("squad.backend.requires"), "{bad_label}");
+
+    let bad_timeout = resolve_file("[squad.backend]\n[squad.backend.limits]\ntimeout_secs = 0\n").unwrap_err();
+    assert!(
+        bad_timeout.to_string().contains("squad.backend.limits"),
+        "{bad_timeout}"
+    );
+
+    let bad_cost = resolve_file("[squad.backend]\n[squad.backend.limits]\nmax_cost_usd = -1.0\n").unwrap_err();
+    assert!(bad_cost.to_string().contains("squad.backend.limits"), "{bad_cost}");
 
     for (text, field) in [
         ("[squad.backend]\nharness = \"emacs\"\n", "harness"),

@@ -164,7 +164,7 @@ mod tests {
             base_ref: "main".to_owned(),
             branch: "kanban/1".to_owned(),
             env_refs: Vec::new(),
-            limits: Limits { timeout_secs: 1800 },
+            limits: Limits::default(),
         }
     }
 

@@ -185,7 +185,14 @@ Milestones follow [design.md](design.md) section 15.
       the squad table (migration 011), validated the same way, settable via `PUT /api/squad`, shown in
       `GET /api/squad`, and `claim_next` hands a job only to a runner whose labels cover every entry of the role's
       `requires`
-- [ ] Budgets and limits per job (JOBS)
+- [x] Budgets and limits per job (JOBS). Delivered 2026-12-08: `Limits` gained an optional `max_cost_usd`
+      (additive over the wire, serde-defaulted, so an older peer still speaks); each role's
+      `[squad.<role>.limits] timeout_secs / max_cost_usd` is stored in the squad table (migration 012) and copied
+      into the job row at dispatch, so a queued job keeps the limits it was queued with; `job.start` carries them
+      instead of the hardcoded 1800 s. The runner enforces the wall-clock timeout as before and now also stops the
+      agent and fails the job ("cost budget is spent: $X of $Y") when the reported cumulative cost reaches the
+      budget. Validated: timeout 1..=86400 s, cost 0 < x <= 1e6 USD; settable via `PUT /api/squad`, shown in
+      `GET /api/squad` and on the job
 
 - [ ] Per-job, scoped tokens and job-scoped MCP access; today one token gives every MCP caller full board rights, and
       `actor: "mcp"` does not tell callers apart (MCP, design 6)

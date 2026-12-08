@@ -168,6 +168,11 @@ enum Agent {
     },
     TimedOut,
     Cancelled,
+    /// The agent's reported cost reached the job's budget.
+    OverBudget {
+        spent: f64,
+        limit: f64,
+    },
     /// The CLI could not be started.
     Failed(String),
 }
@@ -272,6 +277,8 @@ async fn run_agent(
 
     let mut reader = LineReader::new(BufReader::new(pipes.stdout), MAX_LINE_BYTES);
     let mut finished = None;
+    // The most the agent reported spending; the result line carries the run's cumulative cost.
+    let mut spent = 0.0f64;
     let deadline = sleep(Duration::from_secs(start.limits.timeout_secs.max(1)));
     tokio::pin!(deadline);
 
@@ -280,6 +287,7 @@ async fn run_agent(
         Cancelled,
         TimedOut,
         Exited(Option<ExitStatus>),
+        OverBudget { spent: f64, limit: f64 },
     }
 
     let end = tokio::select! {
@@ -297,12 +305,21 @@ async fn run_agent(
             End::TimedOut
         }
 
-        status = read(&mut reader, &process, reporter, &mut finished) => End::Exited(status),
+        status = read(&mut reader, &process, reporter, &mut finished, start.limits.max_cost_usd, &mut spent) => {
+            match status {
+                ReadEnd::Exited(status) => End::Exited(status),
+                ReadEnd::OverBudget => End::OverBudget {
+                    spent,
+                    limit: start.limits.max_cost_usd.unwrap_or(0.0),
+                },
+            }
+        }
     };
 
     let agent = match end {
         End::Cancelled => Agent::Cancelled,
         End::TimedOut => Agent::TimedOut,
+        End::OverBudget { spent, limit } => Agent::OverBudget { spent, limit },
         End::Exited(status) => match finished {
             Some(finished) => Agent::Finished(finished),
             None => {
@@ -336,13 +353,23 @@ async fn remove_container(shared: &Shared, plan: &Launch) {
     }
 }
 
-/// Reads the agent's output to the end, sending what it did, then waits for it to exit.
+/// How reading the agent's output ended.
+enum ReadEnd {
+    Exited(Option<ExitStatus>),
+    /// The cost budget was spent; the agent has been stopped.
+    OverBudget,
+}
+
+/// Reads the agent's output to the end, sending what it did, then waits for it to exit. When the job has a cost
+/// budget (`max_cost_usd`) and the agent's reported cumulative cost reaches it, the agent is stopped at once.
 async fn read(
     reader: &mut LineReader<BufReader<tokio::process::ChildStdout>>,
     process: &Process,
     reporter: &Reporter,
     finished: &mut Option<Finished>,
-) -> Option<ExitStatus> {
+    max_cost_usd: Option<f64>,
+    spent: &mut f64,
+) -> ReadEnd {
     let mut skipped = 0u64;
 
     loop {
@@ -350,9 +377,25 @@ async fn read(
             Ok(Some(Line::Text(text))) => {
                 for item in stream::parse(&text) {
                     match item {
+                        Item::Event(JobEvent::Usage {
+                            cost_usd: Some(cost), ..
+                        }) => {
+                            *spent = spent.max(cost);
+                        }
                         Item::Event(event) => reporter.event(event).await,
                         Item::Finished(result) => *finished = Some(result),
                     }
+                }
+
+                if max_cost_usd.is_some_and(|limit| *spent >= limit) {
+                    reporter
+                        .event(JobEvent::Progress {
+                            text: format!("the cost budget is spent (${spent:.4}); stopping the agent"),
+                        })
+                        .await;
+                    process.terminate().await;
+
+                    return ReadEnd::OverBudget;
                 }
             }
             Ok(Some(Line::TooLong)) => skipped += 1,
@@ -368,7 +411,7 @@ async fn read(
             .await;
     }
 
-    process.wait().await
+    ReadEnd::Exited(process.wait().await)
 }
 
 /// Keeps the last [`MAX_STDERR_TAIL_BYTES`] of `stderr` in `kept` until the stream ends.
@@ -412,6 +455,9 @@ fn conclude(start: &JobStart, agent: Agent, head: Result<String, String>, cleanu
         Agent::TimedOut => Outcome::Failed(with_note(format!(
             "the job timed out after {} s",
             start.limits.timeout_secs
+        ))),
+        Agent::OverBudget { spent, limit } => Outcome::Failed(with_note(format!(
+            "the job's cost budget is spent: ${spent:.4} of ${limit:.4}"
         ))),
         Agent::NoResult { status, stderr } => {
             let exit = status.map_or_else(|| "unknown status".to_owned(), |status| status.to_string());
@@ -460,7 +506,7 @@ mod tests {
             base_ref: "main".to_owned(),
             branch: "kanban/1".to_owned(),
             env_refs: Vec::new(),
-            limits: Limits { timeout_secs: 1800 },
+            limits: Limits::default(),
         }
     }
 
@@ -530,6 +576,22 @@ mod tests {
 
         assert!(message.contains("without a result"));
         assert!(message.ends_with("boom: not logged in"));
+    }
+
+    #[test]
+    fn an_over_budget_job_fails_naming_the_spent_and_the_limit() {
+        assert_eq!(
+            conclude(
+                &start(),
+                Agent::OverBudget {
+                    spent: 0.62,
+                    limit: 0.5
+                },
+                Ok("abc".to_owned()),
+                &Cleanup::Removed
+            ),
+            Outcome::Failed("the job's cost budget is spent: $0.6200 of $0.5000".to_owned())
+        );
     }
 
     #[test]

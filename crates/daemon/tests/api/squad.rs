@@ -232,6 +232,42 @@ async fn dispatch(daemon: &Daemon, ticket: i64) -> Value {
 }
 
 #[tokio::test]
+async fn limits_set_through_the_api_reach_the_queued_job() {
+    let daemon = Daemon::new();
+    let ticket = ticket_at(&daemon, "dev").await;
+
+    let (status, squad) = put(
+        &daemon,
+        "/api/squad",
+        &json!({ "backend": { "limits": { "timeout_secs": 600, "max_cost_usd": 0.5 } } }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{squad}");
+    assert_eq!(
+        squad["roles"][4]["limits"],
+        json!({ "timeout_secs": 600, "max_cost_usd": 0.5 })
+    );
+
+    let (_, job) = post(&daemon, "/api/jobs", &json!({ "ticket": ticket })).await;
+    assert_eq!(job["limits"], json!({ "timeout_secs": 600, "max_cost_usd": 0.5 }));
+
+    // An invalid budget is a 400 and changes nothing.
+    let (status, body) = put(
+        &daemon,
+        "/api/squad",
+        &json!({ "backend": { "limits": { "max_cost_usd": -1.0 } } }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["message"].as_str().unwrap().contains("squad.backend.limits"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn post_import_reads_the_squad_tables_from_the_config_file() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("config.toml");

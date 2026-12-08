@@ -5,6 +5,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use harness_useful_kanban_protocol::runner::Limits;
 use harness_useful_kanban_protocol::{AgentConfig, Effort, JobKey, Role, RuntimeKind, Station};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -121,6 +122,8 @@ pub struct Job {
     /// What the job's agent may do and is asked to do, beyond the harness's safe defaults; copied from the role when
     /// the job was queued.
     pub agent: AgentConfig,
+    /// What bounds the job; copied from the role when the job was queued.
+    pub limits: Limits,
     pub state: JobState,
     /// The summary of a job that is `done`, or the message of one that `failed`.
     pub result: Option<String>,
@@ -163,6 +166,8 @@ pub struct RoleStatus {
     pub agent: AgentConfig,
     /// Runner labels this role's jobs need.
     pub requires: Vec<String>,
+    /// What bounds the role's jobs.
+    pub limits: Limits,
     pub seats: Vec<SeatStatus>,
     pub queued: i64,
 }

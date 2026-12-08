@@ -30,7 +30,7 @@ pub enum RunnerMessage {
 }
 
 /// What the daemon sends to a runner.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonMessage {
     /// The runner is accepted.
@@ -51,14 +51,36 @@ pub struct TicketBrief {
     pub description: String,
 }
 
-/// What bounds a job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What bounds a job: wall-clock, and optionally what the agent may cost. Additive: an older peer that does
+/// not know `max_cost_usd` sends and reads just the timeout.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Limits {
+    #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+}
+
+fn default_timeout_secs() -> u64 {
+    Limits::DEFAULT_TIMEOUT_SECS
+}
+
+impl Limits {
+    /// The default timeout: half an hour.
+    pub const DEFAULT_TIMEOUT_SECS: u64 = 1800;
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            timeout_secs: Self::DEFAULT_TIMEOUT_SECS,
+            max_cost_usd: None,
+        }
+    }
 }
 
 /// Everything a runner needs to run one job; it holds no per-role knowledge of its own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobStart {
     pub job_id: i64,
     /// The job's key as text, like `#12/dev/r1`.
@@ -129,6 +151,28 @@ impl JobEvent {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn limits_are_additive_over_the_wire() {
+        // An older peer sends only the timeout; a newer one adds the cost budget.
+        let old: Limits = serde_json::from_str(r#"{"timeout_secs": 60}"#).unwrap();
+        assert_eq!(
+            old,
+            Limits {
+                timeout_secs: 60,
+                max_cost_usd: None
+            }
+        );
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"timeout_secs":60}"#);
+
+        let with_cost = Limits {
+            timeout_secs: 60,
+            max_cost_usd: Some(0.5),
+        };
+        let back: Limits = serde_json::from_str(&serde_json::to_string(&with_cost).unwrap()).unwrap();
+
+        assert_eq!(back, with_cost);
+    }
+
     use serde_json::{Value, json};
 
     use super::*;
@@ -155,7 +199,7 @@ mod tests {
             base_ref: "HEAD".to_owned(),
             branch: "kanban/12".to_owned(),
             env_refs: Vec::new(),
-            limits: Limits { timeout_secs: 1800 },
+            limits: Limits::default(),
         }
     }
 

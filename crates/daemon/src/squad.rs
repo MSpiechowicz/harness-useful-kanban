@@ -9,6 +9,7 @@ pub use harness_useful_kanban_protocol::Harness;
 use std::collections::BTreeMap;
 
 use harness_useful_kanban_protocol::handshake::is_valid_label;
+use harness_useful_kanban_protocol::runner::Limits;
 use harness_useful_kanban_protocol::{AgentConfig, AgentError, Effort, McpServer, Role, Runtime, RuntimeKind};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
@@ -25,8 +26,14 @@ pub const DEFAULT_SEATS: u32 = 1;
 /// The most seats one role may have.
 pub const MAX_SEATS: u32 = 16;
 
+/// The longest a job may run, in seconds (a day).
+pub const MAX_TIMEOUT_SECS: u64 = 86_400;
+
+/// The most a job may cost, in USD.
+pub const MAX_COST_USD: f64 = 1_000_000.0;
+
 /// What one role runs on.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RoleConfig {
     pub harness: Harness,
@@ -39,6 +46,8 @@ pub struct RoleConfig {
     /// Runner labels this role's jobs need (`requires: [gpu]`); the daemon hands them only to runners that
     /// advertise every one of them.
     pub requires: Vec<String>,
+    /// What bounds the role's jobs: wall-clock timeout, optionally a cost budget in USD.
+    pub limits: Limits,
 }
 
 impl RoleConfig {
@@ -68,6 +77,22 @@ impl RoleConfig {
             }
         }
 
+        if !(1..=MAX_TIMEOUT_SECS).contains(&self.limits.timeout_secs) {
+            return Err(SquadError::Limits {
+                role,
+                reason: format!("timeout_secs must be 1 to {MAX_TIMEOUT_SECS}"),
+            });
+        }
+
+        if let Some(cost) = self.limits.max_cost_usd
+            && !(cost.is_finite() && cost > 0.0 && cost <= MAX_COST_USD)
+        {
+            return Err(SquadError::Limits {
+                role,
+                reason: format!("max_cost_usd must be more than 0 and at most {MAX_COST_USD}"),
+            });
+        }
+
         self.agent
             .validate(role)
             .map_err(|source| SquadError::Agent { role, source })?;
@@ -86,6 +111,7 @@ impl Default for RoleConfig {
             agent: AgentConfig::default(),
             seats: DEFAULT_SEATS,
             requires: Vec::new(),
+            limits: Limits::default(),
         }
     }
 }
@@ -123,12 +149,15 @@ pub enum SquadError {
     )]
     Requires { role: Role, label: String },
 
+    #[error("`squad.{role}.limits` is invalid: {reason}")]
+    Limits { role: Role, reason: String },
+
     #[error("`squad.{role}.agent` is invalid: {source}")]
     Agent { role: Role, source: AgentError },
 }
 
 /// The config of every role.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Squad {
     pub pm: RoleConfig,
@@ -184,7 +213,7 @@ impl Squad {
     /// Reads the squad from the database.
     pub fn load(conn: &Connection) -> Result<Self, rusqlite::Error> {
         let mut rows = conn.prepare(
-            "SELECT role, harness, model, effort, runtime, image, agent, seats, requires FROM squad ORDER BY role",
+            "SELECT role, harness, model, effort, runtime, image, agent, seats, requires, limits FROM squad ORDER BY role",
         )?;
         let mut by_role: Vec<(Role, RoleConfig)> = rows
             .query_map([], |row| {
@@ -213,6 +242,9 @@ impl Squad {
                     seats: row.get(7)?,
                     requires: serde_json::from_str(&row.get::<_, String>(8)?).map_err(|error| {
                         rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(error))
+                    })?,
+                    limits: serde_json::from_str(&row.get::<_, String>(9)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
                     })?,
                 };
 
@@ -261,8 +293,8 @@ impl Squad {
             };
 
             conn.execute(
-                "INSERT INTO squad (role, harness, model, effort, runtime, image, agent, seats, requires)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO squad (role, harness, model, effort, runtime, image, agent, seats, requires, limits)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     role.as_str(),
                     config.harness.as_str(),
@@ -273,6 +305,7 @@ impl Squad {
                     serde_json::to_string(&config.agent).expect("an agent config serializes"),
                     config.seats,
                     serde_json::to_string(&config.requires).expect("a label list serializes"),
+                    serde_json::to_string(&config.limits).expect("limits serialize"),
                 ],
             )?;
         }
@@ -312,7 +345,16 @@ struct RoleFile {
     runtime: Option<String>,
     image: Option<String>,
     requires: Option<Vec<String>>,
+    limits: Option<LimitsFile>,
     agent: Option<AgentFile>,
+}
+
+/// A `[squad.<role>.limits]` table as the file writes it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsFile {
+    timeout_secs: Option<u64>,
+    max_cost_usd: Option<f64>,
 }
 
 /// A `[squad.<role>.agent]` table as the file writes it: what the role's agent may do and is asked to do, beyond the
@@ -411,7 +453,28 @@ fn resolve_role(role: Role, file: Option<RoleFile>) -> Result<RoleConfig, SquadE
             .unwrap_or_default(),
         seats,
         requires,
+        limits: resolve_limits(role, file.limits)?,
     })
+}
+
+/// The limits a role names; `timeout_secs` defaults to half an hour, a cost budget is optional.
+fn resolve_limits(role: Role, file: Option<LimitsFile>) -> Result<Limits, SquadError> {
+    let Some(file) = file else {
+        return Ok(Limits::default());
+    };
+
+    let limits = Limits {
+        timeout_secs: file.timeout_secs.unwrap_or(Limits::DEFAULT_TIMEOUT_SECS),
+        max_cost_usd: file.max_cost_usd,
+    };
+
+    RoleConfig {
+        limits,
+        ..RoleConfig::default()
+    }
+    .validate(role)?;
+
+    Ok(limits)
 }
 
 /// The runtime a role names; `docker` needs an `image` and `process` takes none.

@@ -69,6 +69,17 @@ impl World {
         Self::start_full(|_, _| {}, squad, "/no/such/docker", 2, Vec::new()).await
     }
 
+    /// A world whose backend role has a cost budget below what the fake agent reports (0.01 USD).
+    async fn start_with_tiny_budget() -> Self {
+        let mut squad = Squad::default();
+        squad.backend.limits = harness_useful_kanban_protocol::runner::Limits {
+            timeout_secs: 1800,
+            max_cost_usd: Some(0.005),
+        };
+
+        Self::start_full(|_, _| {}, squad, "/no/such/docker", 1, Vec::new()).await
+    }
+
     /// A world whose backend role requires the `gpu` label and whose runner advertises it.
     async fn start_with_label() -> Self {
         let mut squad = Squad::default();
@@ -495,6 +506,21 @@ async fn a_job_whose_role_requires_a_label_runs_on_a_runner_that_has_it() {
 
     assert_eq!(done.state, JobState::Done, "{:?}", done.result);
     assert_eq!(done.seat.as_deref(), Some("backend-1"));
+}
+
+#[tokio::test]
+async fn a_job_over_its_cost_budget_fails_and_names_the_amounts() {
+    let world = World::start_with_tiny_budget().await;
+    let job = world.dispatch("Expensive", "").await;
+
+    let failed = world.until_finished(job.id).await;
+
+    assert_eq!(failed.state, JobState::Failed);
+
+    let reason = failed.result.unwrap();
+
+    assert!(reason.contains("cost budget is spent"), "{reason}");
+    assert!(reason.contains("$0.0100 of $0.0050"), "{reason}");
 }
 
 #[tokio::test]

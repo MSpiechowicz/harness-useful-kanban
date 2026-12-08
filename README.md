@@ -39,6 +39,10 @@ A job already queued keeps what it was queued with.
 seats = 1            # 1 to 16 seats per role; a runner takes as many jobs at once as its --slots (default 1)
 requires = []        # runner labels this role's jobs need, e.g. ["gpu"]; the daemon hands them only to
                      # runners started with --label gpu
+
+[squad.backend.limits]        # what bounds the role's jobs; copied into each job when it is queued
+timeout_secs = 1800           # wall-clock, the runner stops the agent at it (1 to 86400)
+# max_cost_usd = 0.50         # optional cost budget; a job that reports more fails as over budget
 harness = "codex"    # claude, codex, gemini, vibe or opencode
 model = "gpt-5"      # optional, 1 to 100 characters
 effort = "high"      # optional: low, medium, high, xhigh or max
