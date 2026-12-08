@@ -118,7 +118,9 @@ The runner's allowlist of Bash git commands is a convenience, not containment: w
 runs as you, with your files; with `runtime = "docker"` it runs in a per-job container, which is the isolation. Every
 job is started with `--setting-sources ""` and `--safe-mode`: no settings files (yours
 or the repository's), CLAUDE.md files, plugins, hooks, skills or MCP servers are loaded, so a job sees only the
-runner's prompt and cannot grant itself permissions or hooks by committing them. Your Claude login still works. In
+runner's prompt and cannot grant itself permissions or hooks by committing them. Your Claude login still works. The
+built-in Co-Authored-By trailer is switched off (`--settings`), so a job's commits carry only the runner's Kanban
+trailers. In
 `acceptEdits` a job may also write files in its worktree with shell redirections; other programs are denied. A worktree that holds uncommitted changes or a nested git repository is kept,
 not removed.
 

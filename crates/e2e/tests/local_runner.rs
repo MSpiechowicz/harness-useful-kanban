@@ -333,6 +333,7 @@ async fn the_agent_runs_with_the_roles_model_and_effort_and_without_the_runners_
     assert!(argv.contains("--effort high"), "{argv}");
     assert!(argv.contains("--permission-mode acceptEdits"), "{argv}");
     assert!(argv.contains("--strict-mcp-config"), "{argv}");
+    assert!(argv.contains("--settings"), "{argv}");
 
     let env = messages.iter().find(|text| text.starts_with("env: ")).unwrap();
 
@@ -427,11 +428,28 @@ async fn a_cancelled_docker_job_kills_the_agent_and_removes_the_container() {
     assert!(gone.is_ok(), "a process of the cancelled job is still running");
     assert_eq!(world.store.job(job.id).await.unwrap().state, JobState::Cancelled);
 
-    // The container the killed `docker run` client could not remove itself is removed by the runner.
-    let log = std::fs::read_to_string(world.work_dir.join(".docker-log")).unwrap();
+    // The container the killed `docker run` client could not remove itself is removed by the runner — the
+    // removal runs after the processes die, so wait for its log line.
     let name = format!("harness-kanban-job-{}", job.id);
+    let log_path = world.work_dir.join(".docker-log");
+    let removed = timeout(Duration::from_secs(6), async {
+        loop {
+            if let Ok(log) = std::fs::read_to_string(&log_path)
+                && log.contains(&format!("rm -f {name}"))
+            {
+                return;
+            }
 
-    assert!(log.contains(&format!("rm -f {name}")), "{log}");
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    assert!(
+        removed.is_ok(),
+        "the container was not removed: {:?}",
+        std::fs::read_to_string(&log_path)
+    );
 }
 
 #[tokio::test]

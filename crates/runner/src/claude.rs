@@ -47,6 +47,11 @@ const SETTING_SOURCES: &str = "";
 /// the repository has set up.
 const SAFE_MODE: &str = "--safe-mode";
 
+/// The one setting the runner sets itself, given on the command line so no file can change it: Claude Code's
+/// built-in Co-Authored-By trailer is off, so a job's commits carry only the runner's own Kanban trailers. Verified
+/// against Claude Code 2.1.337: `--settings` applies even with `--setting-sources ""`.
+const SETTINGS: &str = r#"{"attribution":{"commit":"","pr":""}}"#;
+
 /// Why a job's agent configuration is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PermissionError {
@@ -167,9 +172,11 @@ pub fn args_in(
         args.extend(disallowed);
     }
 
-    // The safe defaults, never overridden: no settings files, no customizations.
+    // The safe defaults, never overridden: no settings files, no customizations — and the one setting the runner
+    // sets itself (the attribution trailer off), which --settings applies on top of the empty setting sources.
     args.extend(["--setting-sources".to_owned(), SETTING_SOURCES.to_owned()]);
     args.push(SAFE_MODE.to_owned());
+    args.extend(["--settings".to_owned(), SETTINGS.to_owned()]);
 
     // The job gets exactly the MCP servers its role configured, and no others: `--strict-mcp-config` keeps every
     // other source (the user's own, which may hold the board's token) unloaded.
@@ -362,6 +369,13 @@ mod tests {
             let args = args_of(role);
             assert_eq!(after(&args, "--setting-sources"), "");
             assert!(args.iter().any(|arg| arg == "--safe-mode"), "{role:?}: {args:?}");
+            // The one setting the runner sets itself: the built-in attribution trailer is off (verified against
+            // Claude Code 2.1.337: --settings applies even with empty setting sources).
+            assert_eq!(
+                after(&args, "--settings"),
+                r#"{"attribution":{"commit":"","pr":""}}"#,
+                "{role:?}: {args:?}"
+            );
         }
     }
 

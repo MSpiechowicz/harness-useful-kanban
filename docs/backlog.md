@@ -137,16 +137,21 @@ Milestones follow [design.md](design.md) section 15.
       (`process::sweep_group`), and on timeout kills the whole group (`process::kill_tree`, SIGKILL on Unix,
       `taskkill /T` on Windows) — so a filter program git started dies with it and cannot hold the pipes open.
       `process::kill`/`sweep` are now `pub(crate) kill_tree`/`sweep_group`.
-- [ ] Read-only roles have no Bash allowlist and rely on Claude's `manual` classification for `git log --output`;
-      verify in the real run (RUNNER review)
+- [x] Read-only roles have no Bash allowlist and rely on Claude's `manual` classification for `git log --output`.
+      Verified in a real run 2026-12-08 (Claude Code 2.1.337, haiku, `manual` + `--permission-prompts none`): the
+      command is classified as requiring approval and is denied with no approval surface, so
+      `git log --output=<path>` never writes the file (RUNNER review)
 - [x] Real run 2026-12-07 (Claude Code 2.1.337, haiku, effort low): a dev job made `HELLO.md`, committed on
       `kanban/1` with both trailers, ended `done` in ~10 s for $0.006; cancel killed the agent and removed the clean
       worktree. Stream-json shapes match the parser. Delivered 2026-12-08: the sanitized raw transcript is saved as
       `crates/runner/tests/fixtures/claude-stream-json.txt` and parsed line by line in a `stream` test (RUNNER smoke)
-- [ ] Jobs run with `--setting-sources ""` and `--safe-mode` (fixed 2026-12-07 after the real run): the repository's
-      own CLAUDE.md is no longer loaded either; a role that needs it sets `squad.<role>.agent.claude_md = true`, which
-      appends it via `--append-system-prompt-file` (added 2026-12-07 with the agent configuration per role).
-      Claude Code's built-in Co-Authored-By trailer is still added (setting via `--settings` if unwanted) (RUNNER smoke)
+- [x] Jobs run with `--setting-sources ""` and `--safe-mode`: the repository's own CLAUDE.md is not loaded either
+      (verified in a real run 2026-12-08, Claude Code 2.1.337: a repo CLAUDE.md instruction did not reach the
+      agent's reply); a role that needs it sets `squad.<role>.agent.claude_md = true`, which appends it via
+      `--append-system-prompt-file`. The built-in Co-Authored-By trailer is now switched off: every job also gets
+      `--settings {"attribution":{"commit":"","pr":""}}`, verified 2026-12-08 to apply even with
+      `--setting-sources ""` and to leave the commit message without the trailer, so commits carry only the
+      runner's Kanban trailers (RUNNER smoke)
 - [x] Execute `runtime = "docker"` jobs (contract is in place; the v0 runner offered only `process`) (RUNNER).
       Delivered 2026-12-08: the runner offers `docker` when `docker version` answers (`--docker <path>`, default
       `docker`). A docker job's worktree is still made on the host by the runner's safe git and mounted at `/work`;
@@ -211,5 +216,6 @@ Milestones follow [design.md](design.md) section 15.
 ## Open checks
 
 - [ ] Per-CLI headless checks and smoke tests before each adapter (design 16)
-- [ ] Confirm the `claude mcp add --transport http … --header "Authorization: Bearer <token>"` syntax used in the
-      README (MCP)
+- [x] The `claude mcp add --transport http … --header "Authorization: Bearer <token>"` syntax used in the README:
+      confirmed 2026-12-08 against Claude Code 2.1.337 `--help` (the exact `--transport http … --header
+      "Authorization: Bearer ..."` example is in it) (MCP)
