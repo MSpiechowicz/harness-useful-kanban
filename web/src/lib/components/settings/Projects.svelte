@@ -76,15 +76,15 @@
       <div>
         <dt class="label">Forge</dt>
         <dd class="text-sm text-fg">
-          {#if project.forge === 'github'}
-            GitHub — {project.slug} (API: {project.api})
-          {:else}
+          {#if project.forge === 'plain'}
             Plain git — approval on the board
+          {:else}
+            {project.forge === 'github' ? 'GitHub' : 'Gitea'} — {project.slug} (API: {project.api})
           {/if}
         </dd>
       </div>
 
-      {#if project.forge === 'github'}
+      {#if project.forge !== 'plain'}
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <dt class="label">Forge token (reference)</dt>
@@ -107,9 +107,9 @@
     <p class="mt-4 text-xs text-fg-3">
       Values never cross the board: secret references travel to the runner as names, and the runner resolves them
       with its own access (design 9). With the plain forge, approval happens on the board: moving a ticket to Merge
-      merges its branch into {project.remote}/{project.base_branch} and pushes. With the GitHub forge, moving a
-      ticket to Awaiting approval pushes its branch and opens a PR; the daemon merges it through the API once a
-      reviewer approves.
+      merges its branch into {project.remote}/{project.base_branch} and pushes. With an API forge (GitHub, Gitea),
+      moving a ticket to Awaiting approval pushes its branch and opens a PR; the daemon merges it through the API
+      once a reviewer approves.
     </p>
   {/if}
 </section>

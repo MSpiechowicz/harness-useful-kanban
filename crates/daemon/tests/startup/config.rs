@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use harness_useful_kanban::cli::Flags;
 use harness_useful_kanban::config::{Config, ConfigError, DEFAULT_LISTEN};
-use harness_useful_kanban::project::Project;
+use harness_useful_kanban::project::{ApiForgeProject, ForgeKind, Project};
 use harness_useful_kanban::squad::{Harness, RoleConfig, Squad};
 use harness_useful_kanban_protocol::{AgentConfig, Effort, McpServer, Runtime};
 use tempfile::TempDir;
@@ -405,6 +405,56 @@ fn the_project_names_the_repository_the_base_ref_and_where_approved_tickets_are_
     assert_eq!(none.project.remote, "origin");
     assert_eq!(none.project.base_branch, "main");
     assert!(none.project.secrets.is_empty());
+    assert_eq!(none.project.forge, ForgeKind::Plain);
+}
+
+#[test]
+fn the_github_and_gitea_forges_are_read_with_their_settings() {
+    let repo = TempDir::new().unwrap();
+    let path = repo.path().to_str().unwrap().replace('\\', "/");
+
+    let github = resolve_file(&format!(
+        "[project]\nrepo = \"{path}\"\nforge = \"github\"\nslug = \"me/app\"\ntoken = \"env://GITHUB_TOKEN\"\nreviewers = [\"alice\"]\n"
+    ))
+    .unwrap();
+    assert_eq!(
+        github.project.forge,
+        ForgeKind::GitHub(ApiForgeProject {
+            slug: "me/app".to_owned(),
+            token: "env://GITHUB_TOKEN".to_owned(),
+            api: "https://api.github.com".to_owned(),
+            reviewers: vec!["alice".to_owned()],
+        })
+    );
+
+    let gitea = resolve_file(
+        "[project]\nforge = \"gitea\"\nslug = \"me/app\"\ntoken = \"env://GITEA_TOKEN\"\napi = \"https://codeberg.org/api/v1\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        gitea.project.forge,
+        ForgeKind::Gitea(ApiForgeProject {
+            slug: "me/app".to_owned(),
+            token: "env://GITEA_TOKEN".to_owned(),
+            api: "https://codeberg.org/api/v1".to_owned(),
+            reviewers: Vec::new(),
+        })
+    );
+
+    // Gitea needs its api base; github keys need an API forge; an unknown forge is refused.
+    for (text, field) in [
+        ("[project]\nforge = \"gitea\"\nslug = \"me/app\"\ntoken = \"env://T\"\n".to_owned(), "project.api"),
+        ("[project]\nforge = \"github\"\nslug = \"me/app\"\n".to_owned(), "project.token"),
+        ("[project]\nforge = \"github\"\ntoken = \"env://T\"\n".to_owned(), "project.slug"),
+        ("[project]\nforge = \"github\"\nslug = \"bad slug\"\ntoken = \"env://T\"\n".to_owned(), "project.slug"),
+        ("[project]\nforge = \"bitbucket\"\n".to_owned(), "project.forge"),
+        ("[project]\nslug = \"me/app\"\n".to_owned(), "project.forge"),
+    ] {
+        let error = resolve_file(&text).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Project(_)), "{text}: {error}");
+        assert!(error.to_string().contains(field), "{text}: {error}");
+    }
 }
 
 #[test]

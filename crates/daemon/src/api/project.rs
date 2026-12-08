@@ -40,16 +40,22 @@ pub struct ProjectInfo {
 pub async fn show(State(state): State<AppState>) -> Json<ProjectInfo> {
     let project = &*state.project;
 
-    let (forge, slug, token, api, reviewers) = match &project.forge {
-        ForgeKind::Plain => ("plain".to_owned(), None, None, None, None),
-        ForgeKind::GitHub(github) => (
-            "github".to_owned(),
-            Some(github.slug.clone()),
-            Some(github.token.clone()),
-            Some(github.api.clone()),
-            Some(github.reviewers.clone()),
+    let (name, config) = match &project.forge {
+        ForgeKind::Plain => ("plain", None),
+        ForgeKind::GitHub(config) => ("github", Some(config)),
+        ForgeKind::Gitea(config) => ("gitea", Some(config)),
+    };
+
+    let (slug, token, api, reviewers) = match config {
+        None => (None, None, None, None),
+        Some(config) => (
+            Some(config.slug.clone()),
+            Some(config.token.clone()),
+            Some(config.api.clone()),
+            Some(config.reviewers.clone()),
         ),
     };
+    let forge = name.to_owned();
 
     Json(ProjectInfo {
         repo: project.repo.as_ref().map(|path| path.display().to_string()),

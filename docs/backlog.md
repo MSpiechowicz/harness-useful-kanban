@@ -223,8 +223,14 @@ Milestones follow [design.md](design.md) section 15.
       a forge-side conflict is `forge.merge_failed` back to `dev`. Moving to `merge` by hand merges only an approved
       PR, else 409. Plan: [plan-v3-forge-github.md](plan-v3-forge-github.md). Webhooks are the fallback's counterpart
       below.
-- [ ] Forge adapters: Gitea/Forgejo (Gitea API, covers Codeberg), GitLab (WS, design 10) — same `forge::Forge`
-      interface
+- [x] Forge adapter: Gitea (the Gitea API — Forgejo and Codeberg, WS, design 10). Delivered 2026-12-08:
+      `forge = "gitea"` with `slug`, `token` reference, a required `api` base (`https://codeberg.org/api/v1`) and
+      `reviewers`; `forge/gitea.rs` implements the shared `forge::Forge` trait (pulls, reviews `approved` /
+      `requested_changes`, combined commit status as checks, comments, `POST …/merge` with `{"Do": "merge"}`,
+      `Authorization: token …`), so the flow, poller, `prs` table and activity rows are the github ones. Plan:
+      [plan-v3-forge-gitea.md](plan-v3-forge-gitea.md).
+- [ ] Forge adapter: GitLab (WS, design 10) — same `forge::Forge` interface; its API differs more (merge requests,
+      approvals, pipelines)
 - [ ] Forge webhooks: `verify_webhook` plus a `/webhooks/<forge>` endpoint with signature verification, so approval
       is seen at once instead of on the next poll (WS, design 10)
 - [ ] Team databases, multi-user sign-in (WS, design 12)

@@ -79,6 +79,34 @@ describe('Projects settings', () => {
     expect(screen.getByText('alice')).toBeInTheDocument();
     expect(screen.getByText(/opens a PR/i)).toBeInTheDocument();
   });
+
+  it('shows the gitea forge settings', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({
+          repo: null,
+          base_ref: 'HEAD',
+          remote: 'origin',
+          base_branch: 'main',
+          secrets: [],
+          forge: 'gitea',
+          slug: 'me/app',
+          token: 'env://GITEA_TOKEN',
+          api: 'https://codeberg.org/api/v1',
+          reviewers: [],
+          config_file: null,
+        }),
+      ),
+    );
+
+    render(Projects);
+
+    expect(await screen.findByText(/Gitea — me\/app/)).toBeInTheDocument();
+    expect(screen.getByText(/codeberg\.org\/api\/v1/)).toBeInTheDocument();
+    expect(screen.getByText('env://GITEA_TOKEN')).toBeInTheDocument();
+    expect(screen.getByText(/any reviewer but the bot/i)).toBeInTheDocument();
+  });
 });
 
 describe('Data settings', () => {

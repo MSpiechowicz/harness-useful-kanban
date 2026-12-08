@@ -27,7 +27,7 @@ pub enum FlowError {
 
 /// True when the project's forge has an API (github in v0; plain approves on the board).
 pub fn has_api_forge(state: &AppState) -> bool {
-    matches!(&state.project.forge, ForgeKind::GitHub(_))
+    matches!(&state.project.forge, ForgeKind::GitHub(_) | ForgeKind::Gitea(_))
 }
 
 /// Moves a ticket, running the forge's part of the move: `awaiting_approval` opens the PR on an API forge, `merge`
@@ -330,7 +330,7 @@ async fn review_decision(state: &AppState, row: &crate::store::PrRow) -> Result<
         .map_err(|error| FlowError::Conflict(error.0))?;
 
     let reviewers = match &state.project.forge {
-        ForgeKind::GitHub(config) => config.reviewers.clone(),
+        ForgeKind::GitHub(config) | ForgeKind::Gitea(config) => config.reviewers.clone(),
         ForgeKind::Plain => Vec::new(),
     };
 

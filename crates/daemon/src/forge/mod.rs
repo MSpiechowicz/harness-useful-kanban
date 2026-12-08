@@ -3,7 +3,9 @@
 //! a PR, watches its reviews and checks, and merges it through the API once a configured reviewer approves.
 //! [`flow`] wires the forge into the train: opening a PR at `awaiting_approval`, merging on approval.
 
+mod api;
 pub mod flow;
+pub mod gitea;
 pub mod github;
 pub mod plain;
 
@@ -141,6 +143,7 @@ pub fn build(project: &Project, env: EnvLookup) -> Arc<dyn Forge> {
     match &project.forge {
         ForgeKind::Plain => Arc::new(PlainForge),
         ForgeKind::GitHub(config) => Arc::new(github::GitHub::new(config.clone(), env)),
+        ForgeKind::Gitea(config) => Arc::new(gitea::Gitea::new(config.clone(), env)),
     }
 }
 

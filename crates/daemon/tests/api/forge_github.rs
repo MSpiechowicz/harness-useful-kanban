@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use harness_useful_kanban::forge::{self, flow};
-use harness_useful_kanban::project::{ForgeKind, GitHubProject, Project};
+use harness_useful_kanban::project::{ApiForgeProject, ForgeKind, Project};
 use harness_useful_kanban::squad::{Harness, Squad};
 use harness_useful_kanban::store::JobOutcome;
 use harness_useful_kanban_protocol::RuntimeKind;
@@ -187,7 +187,7 @@ fn repo_with_remote() -> (TempDir, TempDir) {
 fn github_daemon(repo: &Path, api: &str) -> Daemon {
     let project = Project {
         repo: Some(repo.to_owned()),
-        forge: ForgeKind::GitHub(GitHubProject {
+        forge: ForgeKind::GitHub(ApiForgeProject {
             slug: "o/r".to_owned(),
             token: "env://TEST_GH_TOKEN".to_owned(),
             api: api.to_owned(),

@@ -10,19 +10,20 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use super::api::{ApiCall, clip};
 use super::{BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState};
-use crate::project::GitHubProject;
-use crate::secrets::{self, EnvLookup};
+use crate::project::ApiForgeProject;
+use crate::secrets::EnvLookup;
 
 /// How long one API call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 const API_VERSION: &str = "2022-11-28";
-const USER_AGENT: &str = "harness-useful-kanban";
+const ACCEPT: &str = "application/vnd.github+json";
 
 /// The GitHub adapter.
 pub struct GitHub {
-    config: GitHubProject,
+    config: ApiForgeProject,
     client: reqwest::Client,
     /// Reads the daemon's environment, to resolve the token reference.
     env: EnvLookup,
@@ -40,78 +41,19 @@ impl Debug for GitHub {
     }
 }
 
-/// What one boxed future owns: the config, the client and the environment, cloned up front so the future is
-/// `'static`.
-struct Call {
-    slug: String,
-    api: String,
-    token_ref: String,
-    client: reqwest::Client,
-    env: EnvLookup,
-}
+/// What one boxed future owns: the call context, cloned up front so the future is `'static`.
+type Call = ApiCall;
 
-impl Call {
-    fn new(github: &GitHub) -> Self {
-        Self {
-            slug: github.config.slug.clone(),
-            api: github.config.api.clone(),
-            token_ref: github.config.token.clone(),
-            client: github.client.clone(),
-            env: github.env.clone(),
-        }
-    }
-
-    /// The resolved token for this call.
-    fn token(&self) -> Result<String, ForgeError> {
-        secrets::resolve(&self.token_ref, &|name| (self.env)(name)).map_err(ForgeError)
-    }
-
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.api)
-    }
-
-    fn request(&self, method: reqwest::Method, path: &str, token: &str) -> reqwest::RequestBuilder {
-        self.client
-            .request(method, self.url(path))
-            .bearer_auth(token)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", API_VERSION)
-    }
-
-    /// Sends the request and parses the body; a non-success status is a [`ForgeError`] naming status and body.
-    async fn send<T: for<'de> Deserialize<'de>>(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<&serde_json::Value>,
-    ) -> Result<(reqwest::StatusCode, T), ForgeError> {
-        let token = self.token()?;
-        let mut request = self.request(method, path, &token);
-
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-
-        let response = request
-            .send()
-            .await
-            .map_err(|error| ForgeError(format!("GitHub API {path} failed: {error}")))?;
-
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-
-        if !status.is_success() {
-            return Err(ForgeError(format!("GitHub API {path} answered {status}: {}", clip(&text))));
-        }
-
-        let parsed = serde_json::from_str(&text)
-            .map_err(|error| ForgeError(format!("GitHub API {path} answered a body that is not JSON: {error}")))?;
-
-        Ok((status, parsed))
-    }
-
-    async fn get<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, ForgeError> {
-        self.send(reqwest::Method::GET, path, None).await.map(|(_, body)| body)
+impl GitHub {
+    fn call(&self) -> Call {
+        ApiCall::new(
+            &self.config,
+            self.client.clone(),
+            self.env.clone(),
+            "Bearer",
+            ACCEPT,
+            &[("X-GitHub-Api-Version", API_VERSION)],
+        )
     }
 }
 
@@ -169,14 +111,12 @@ struct MergedBody {
 }
 
 impl GitHub {
-    pub fn new(config: GitHubProject, env: EnvLookup) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(CALL_TIMEOUT)
-            .user_agent(USER_AGENT)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-
-        Self { config, client, env }
+    pub fn new(config: ApiForgeProject, env: EnvLookup) -> Self {
+        Self {
+            client: ApiCall::client(CALL_TIMEOUT),
+            config,
+            env,
+        }
     }
 }
 
@@ -187,7 +127,7 @@ impl Forge for GitHub {
 
     fn open_pr(&self, request: &PrRequest) -> BoxFuture<Result<Pr, ForgeError>> {
         let request = request.clone();
-        let call = Call::new(self);
+        let call = self.call();
 
         Box::pin(async move {
             let body = serde_json::json!({
@@ -225,7 +165,7 @@ impl Forge for GitHub {
     fn update_pr(&self, number: i64, title: &str, body: &str) -> BoxFuture<Result<(), ForgeError>> {
         let title = title.to_owned();
         let body = body.to_owned();
-        let call = Call::new(self);
+        let call = self.call();
 
         Box::pin(async move {
             call.send::<serde_json::Value>(
@@ -240,7 +180,7 @@ impl Forge for GitHub {
     }
 
     fn reviews(&self, number: i64) -> BoxFuture<Result<Vec<Review>, ForgeError>> {
-        let call = Call::new(self);
+        let call = self.call();
 
         Box::pin(async move {
             let raw: Vec<RawReview> = call
@@ -265,7 +205,7 @@ impl Forge for GitHub {
     fn checks(&self, number: i64, head_sha: &str) -> BoxFuture<Result<Checks, ForgeError>> {
         let _ = number;
         let head_sha = head_sha.to_owned();
-        let call = Call::new(self);
+        let call = self.call();
 
         Box::pin(async move {
             // Check runs (the Checks API) and the legacy commit status, combined; a failed lookup of one of them
@@ -286,7 +226,7 @@ impl Forge for GitHub {
     }
 
     fn comments(&self, number: i64) -> BoxFuture<Result<Vec<Comment>, ForgeError>> {
-        let call = Call::new(self);
+        let call = self.call();
 
         Box::pin(async move {
             let raw: Vec<RawComment> = call
@@ -304,7 +244,7 @@ impl Forge for GitHub {
     }
 
     fn merge(&self, number: i64, method: MergeMethod) -> BoxFuture<Result<MergeOutcome, ForgeError>> {
-        let call = Call::new(self);
+        let call = self.call();
 
         Box::pin(async move {
             let method = match method {
@@ -317,13 +257,13 @@ impl Forge for GitHub {
 
             // The merge call is allowed to fail with a status: 405/409 mean "not mergeable now", which is an
             // outcome, not a broken call.
-            let token = call.token()?;
             let response = call
-                .request(reqwest::Method::PUT, &path, &token)
-                .json(&serde_json::json!({ "merge_method": method }))
-                .send()
-                .await
-                .map_err(|error| ForgeError(format!("GitHub API PUT {path} failed: {error}")))?;
+                .send_raw(
+                    reqwest::Method::PUT,
+                    &path,
+                    Some(&serde_json::json!({ "merge_method": method })),
+                )
+                .await?;
 
             let status = response.status();
             let text = response.text().await.unwrap_or_default();
@@ -345,7 +285,7 @@ impl Forge for GitHub {
     }
 
     fn bot_login(&self) -> BoxFuture<Result<String, ForgeError>> {
-        let call = Call::new(self);
+        let call = self.call();
 
         Box::pin(async move {
             let user: RawUser = call.get("/user").await?;
@@ -432,10 +372,6 @@ pub fn aggregate_checks(check_runs: &[CheckRun], status_state: &str) -> Checks {
     Checks::Success
 }
 
-/// The first 200 characters of a response body, for an error message.
-fn clip(text: &str) -> String {
-    text.chars().take(200).collect()
-}
 
 #[cfg(test)]
 mod tests {

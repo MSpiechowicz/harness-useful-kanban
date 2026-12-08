@@ -153,6 +153,24 @@ reviewer on the current head commit with green checks merges the PR through the 
 merges only an already-approved PR and is a 409 otherwise. Webhooks (so approval is seen at once) come later; polling
 is the fallback. The token's value never leaves the daemon: it is sent only as the API's `Authorization` header.
 
+### Approve on Gitea, Forgejo or Codeberg (the Gitea forge)
+
+The same flow as GitHub, over the Gitea API:
+
+```toml
+[project]
+repo = "/home/me/app"
+forge = "gitea"
+slug = "me/app"
+token = "env://GITEA_TOKEN"                  # secret reference, resolved from the daemon's environment
+api = "https://codeberg.org/api/v1"           # required: the API base including /api/v1
+# reviewers = ["alice"]
+```
+
+Pulls, reviews (`approved` / `requested_changes`), the combined commit status as checks, comments and merging all
+map onto the same `Forge` interface as GitHub, so the board, the poller and the activity rows are identical; Gitea
+authenticates with `Authorization: token <token>`.
+
 ## Connect a runner
 
 A runner connects to the daemon at `ws://127.0.0.1:4327/runner` and takes jobs. The protocol is JSON text frames:
