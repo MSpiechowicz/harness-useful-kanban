@@ -1326,3 +1326,45 @@ async fn pm_moves_follow_the_flow_forward_picks_back_to_dev_and_cancel() {
     assert_eq!(rest.status(), StatusCode::OK);
     assert_eq!(json_body(rest).await["station"], "backlog");
 }
+
+#[tokio::test]
+async fn a_pm_move_back_to_dev_starts_a_new_round_and_the_cap_is_a_tool_error() {
+    let daemon = Daemon::new();
+    daemon.create("Ticket").await;
+    walk_to(&daemon, 1, "test").await;
+
+    // The rework bounce starts round r2 (stored 1) and logs it.
+    let rework = parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await);
+    assert_eq!(rework["station"], "dev");
+    assert_eq!(rework["round"], 1);
+
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "ticket.moved");
+    assert_eq!(rows[0]["actor"], "mcp");
+    assert_eq!(rows[0]["round"], 1);
+    assert_eq!(rows[0]["data"], json!({ "from": "test", "to": "dev", "round": 1 }));
+
+    // A job dispatched in the new round carries it in its key.
+    let job = parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
+    assert_eq!(job["key"], "#1/dev/r2");
+    assert_eq!(job["round"], 1);
+
+    // The second bounce reaches r3, the cap; past it the move is refused and the PM re-plans or escalates.
+    parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "test" })).await);
+    let second = parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await);
+    assert_eq!(second["round"], 2);
+
+    parsed(&call(&daemon, "ticket_move", json!({ "id": 1, "station": "test" })).await);
+    let rows_before = activity_rows(&daemon).await;
+    let refused = call(&daemon, "ticket_move", json!({ "id": 1, "station": "dev" })).await;
+    assert_refused(
+        &refused,
+        "#1 is in round 3 of at most 3; the PM re-plans or escalates instead of moving it back to dev again",
+    );
+
+    // Nothing moved and nothing was logged.
+    let ticket = parsed(&call(&daemon, "ticket_get", json!({ "id": 1 })).await);
+    assert_eq!(ticket["station"], "test");
+    assert_eq!(ticket["round"], 2);
+    assert_eq!(activity_rows(&daemon).await, rows_before);
+}

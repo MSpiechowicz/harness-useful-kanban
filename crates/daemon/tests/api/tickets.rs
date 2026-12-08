@@ -179,6 +179,89 @@ async fn a_ticket_moves_to_any_station_and_each_move_is_logged() {
     assert_eq!(rows[2]["data"], json!({}));
 }
 
+/// Moves ticket `id` to `station` over REST and returns the status and the body.
+async fn move_ticket(daemon: &Daemon, id: i64, station: &str) -> (StatusCode, Value) {
+    let response = daemon
+        .send(with_json(
+            authed("POST", &format!("/api/tickets/{id}/move")),
+            &json!({ "station": station }),
+        ))
+        .await;
+
+    (response.status(), json_body(response).await)
+}
+
+#[tokio::test]
+async fn a_move_back_to_dev_starts_a_new_round_and_the_cap_refuses_the_move_past_it() {
+    let daemon = Daemon::new();
+    daemon.create("Rework me").await;
+
+    // Forward moves do not raise the round.
+    for station in ["dev", "test"] {
+        let (status, ticket) = move_ticket(&daemon, 1, station).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ticket["round"], 0, "{station}");
+    }
+
+    // The rework bounce test -> dev starts round r2 (stored 1) and logs it.
+    let (status, ticket) = move_ticket(&daemon, 1, "dev").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ticket["station"], "dev");
+    assert_eq!(ticket["round"], 1);
+
+    let log = json_body(
+        daemon
+            .send(without_body(authed("GET", "/api/tickets/1/activity")))
+            .await,
+    )
+    .await;
+    let rows = log["items"].as_array().unwrap();
+    assert_eq!(rows[0]["kind"], "ticket.moved");
+    assert_eq!(rows[0]["round"], 1);
+    assert_eq!(rows[0]["summary"], "Moved #1 from Test to Dev (round r2)");
+    assert_eq!(rows[0]["data"], json!({ "from": "test", "to": "dev", "round": 1 }));
+
+    // A job dispatched now runs the new round.
+    let response = daemon
+        .send(with_json(authed("POST", "/api/jobs"), &json!({ "ticket": 1 })))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let job = json_body(response).await;
+    assert_eq!(job["key"], "#1/dev/r2");
+    assert_eq!(job["round"], 1);
+
+    // The second bounce reaches r3 (stored 2), the cap.
+    move_ticket(&daemon, 1, "test").await;
+    let (status, ticket) = move_ticket(&daemon, 1, "dev").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ticket["round"], 2);
+
+    // Past the cap the move is a 409: the ticket stays where it is, its open job is not cancelled and nothing is
+    // logged — the PM re-plans or escalates.
+    move_ticket(&daemon, 1, "test").await;
+    let response = daemon
+        .send(with_json(authed("POST", "/api/jobs"), &json!({ "ticket": 1 })))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let before = activity_ids(&daemon).await;
+
+    let (status, body) = move_ticket(&daemon, 1, "dev").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "conflict");
+    assert_eq!(
+        body["message"],
+        "#1 is in round 3 of at most 3; the PM re-plans or escalates instead of moving it back to dev again"
+    );
+
+    let fetched = json_body(daemon.send(without_body(authed("GET", "/api/tickets/1"))).await).await;
+    assert_eq!(fetched["station"], "test");
+    assert_eq!(fetched["round"], 2);
+
+    let job = json_body(daemon.send(without_body(authed("GET", "/api/jobs/2"))).await).await;
+    assert_eq!(job["state"], "queued", "the refused move cancelled nothing");
+    assert_eq!(activity_ids(&daemon).await, before, "the refused move logged nothing");
+}
+
 #[tokio::test]
 async fn moving_to_the_current_station_is_a_no_op_without_a_row() {
     let daemon = Daemon::new();

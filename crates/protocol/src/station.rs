@@ -23,6 +23,11 @@ pub enum Station {
     Cancelled,
 }
 
+/// At most this many rounds a ticket goes through (design 5): a failing test, review or security review sends it
+/// back to dev, and past this many rounds the PM re-plans or escalates. Job keys count rounds from 1 (`r1`, `r2`,
+/// …); the stored `tickets.round` counts from 0, so the last allowed stored round is `MAX_ROUNDS - 1`.
+pub const MAX_ROUNDS: i64 = 3;
+
 /// The text is not the wire id of any station.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownStation(pub String);
@@ -83,6 +88,22 @@ impl Station {
             Self::Done => "Done",
             Self::Cancelled => "Cancelled",
         }
+    }
+
+    /// True when moving from `self` to `to` is the rework bounce of design 5 — back to `dev` with findings, failed
+    /// tests, requested changes or a merge conflict, from `test`, `review`, `security_review`, `awaiting_approval`
+    /// or `merge` (the same stations [`Station::allows_flow_to`] sends back). A move to `dev` from an earlier
+    /// station is forward along the train, not a rework.
+    pub fn is_rework(self, to: Station) -> bool {
+        if to != Station::Dev {
+            return false;
+        }
+
+        let position = |station: Station| Self::ALL.iter().position(|known| *known == station);
+        let dev = position(Station::Dev).unwrap();
+        let merge = position(Station::Merge).unwrap();
+
+        matches!(position(self), Some(from) if from > dev && from <= merge)
     }
 
     /// True when moving from `self` to `to` follows the train (design 5): forward to any later station — the PM
@@ -190,5 +211,36 @@ mod tests {
         ] {
             assert!(!from.allows_flow_to(to), "{from:?} -> {to:?}");
         }
+    }
+
+    #[test]
+    fn only_the_stations_after_dev_up_to_merge_rework_back_to_dev() {
+        use Station::*;
+
+        // The rework bounce: findings, failed tests, requested changes and merge conflicts go back to dev.
+        for from in [Test, Review, SecurityReview, AwaitingApproval, Merge] {
+            assert!(from.is_rework(Dev), "{from:?} -> dev");
+        }
+
+        // Forward moves to dev are not a rework, and neither is anywhere else.
+        for (from, to) in [
+            (Backlog, Dev),
+            (Spec, Dev),
+            (Design, Dev),
+            (Dev, Dev),
+            (Done, Dev),
+            (Cancelled, Dev),
+            (Test, Spec),
+            (Test, Cancelled),
+            (Merge, Done),
+        ] {
+            assert!(!from.is_rework(to), "{from:?} -> {to:?}");
+        }
+    }
+
+    #[test]
+    fn the_round_cap_is_three_rounds_counting_the_first_as_r1() {
+        // Job keys count from 1, so the stored round 0 is r1 and the cap leaves the stored round at MAX_ROUNDS - 1.
+        assert_eq!(MAX_ROUNDS, 3);
     }
 }

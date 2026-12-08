@@ -142,10 +142,9 @@ async fn a_job_key_counts_the_ticket_round_from_one() {
     let daemon = Daemon::new();
     let ticket = ticket_at(&daemon, "dev").await;
 
-    // Nothing raises a round yet, so the test does it in the database.
-    let conn = rusqlite::Connection::open(daemon.dir.path().join("kanban.sqlite3")).unwrap();
-    conn.execute("UPDATE tickets SET round = 1 WHERE id = ?1", [ticket])
-        .unwrap();
+    // A rework bounce (test -> dev) raises the ticket's round.
+    move_to(&daemon, ticket, "test").await;
+    move_to(&daemon, ticket, "dev").await;
 
     let job = dispatch(&daemon, ticket).await;
 

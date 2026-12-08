@@ -1,6 +1,6 @@
 //! Ticket queries and the two mutations, each of which writes its activity rows in the same transaction.
 
-use harness_useful_kanban_protocol::{JobKey, Role, Station};
+use harness_useful_kanban_protocol::{JobKey, MAX_ROUNDS, Role, Station};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::json;
 
@@ -80,6 +80,11 @@ pub(super) fn create(
 
 /// Moves a ticket and logs `ticket.moved`, after `job.cancelled` when the ticket has an open job: the job belongs to
 /// the station it was dispatched at. To the station the ticket is in already, it does nothing.
+///
+/// A move back to `dev` — from `test`, `review`, `security_review`, `awaiting_approval` or `merge` — is the rework
+/// bounce of design 5: it starts a new round (`round + 1`, shown as `r<round + 1>` in job keys) and is logged with
+/// the new round. A ticket runs at most [`MAX_ROUNDS`] rounds; past the cap the move is refused (before any open
+/// job is cancelled) and the PM re-plans or escalates.
 pub(super) fn move_to(
     conn: &mut Connection,
     actor: Actor,
@@ -99,6 +104,21 @@ pub(super) fn move_to(
         });
     }
 
+    // The rework bounce starts a new round, capped at MAX_ROUNDS per ticket (design 5).
+    let rework = from.is_rework(to);
+    let round = if rework {
+        if before.summary.round >= MAX_ROUNDS - 1 {
+            return Err(StoreError::Conflict(format!(
+                "#{id} is in round {} of at most {MAX_ROUNDS}; the PM re-plans or escalates instead of moving it back to dev again",
+                before.summary.round + 1,
+            )));
+        }
+
+        before.summary.round + 1
+    } else {
+        before.summary.round
+    };
+
     let mut events = Vec::new();
 
     if let Some(open) = jobs::open_job(&tx, id)? {
@@ -112,9 +132,25 @@ pub(super) fn move_to(
     let route_text = serde_json::to_string(&route).map_err(|error| StoreError::Conflict(error.to_string()))?;
 
     tx.execute(
-        "UPDATE tickets SET station = ?1, route = ?2, updated_at = ?3 WHERE id = ?4",
-        params![to.as_str(), route_text, now, id],
+        "UPDATE tickets SET station = ?1, route = ?2, round = ?3, updated_at = ?4 WHERE id = ?5",
+        params![to.as_str(), route_text, round, now, id],
     )?;
+
+    let data = if rework {
+        json!({ "from": from.as_str(), "to": to.as_str(), "round": round })
+    } else {
+        json!({ "from": from.as_str(), "to": to.as_str() })
+    };
+    let summary = if rework {
+        format!(
+            "Moved #{id} from {} to {} (round r{})",
+            from.label(),
+            to.label(),
+            round + 1
+        )
+    } else {
+        format!("Moved #{id} from {} to {}", from.label(), to.label())
+    };
 
     let activity = activity::insert(
         &tx,
@@ -124,9 +160,9 @@ pub(super) fn move_to(
             ticket_id: Some(id),
             kind: "ticket.moved",
             station: Some(to),
-            round: Some(before.summary.round),
-            summary: format!("Moved #{id} from {} to {}", from.label(), to.label()),
-            data: json!({ "from": from.as_str(), "to": to.as_str() }),
+            round: Some(round),
+            summary,
+            data,
         },
     )?;
     let ticket = get(&tx, id)?;

@@ -324,7 +324,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Move a ticket along the train: one step forward, or back to dev from test, review, awaiting_approval or merge. Moving it to the station it is in changes nothing.",
+        description = "Move a ticket along the train: one step forward, or back to dev from test, review, security_review, awaiting_approval or merge — a move back to dev starts a new round and is logged with it; a ticket runs at most 3 rounds, and past the cap the move is refused so the PM re-plans or escalates. Moving it to the station it is in changes nothing.",
         annotations(idempotent_hint = true)
     )]
     async fn ticket_move(&self, Parameters(args): Parameters<MoveTicket>) -> Result<CallToolResult, ErrorData> {

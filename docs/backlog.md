@@ -66,7 +66,13 @@ Milestones follow [design.md](design.md) section 15.
       stations that share a team share a column — Spec (spec + design, scout/planner/designer), Development (dev,
       backend + frontend), Review (review + security_review, reviewer + security_reviewer) — with the roles named
       in the column header and a station tag on cards in multi-station columns.
-- [ ] Rework loop: increment `ticket.round`, round caps, PM re-plan (JOBS, design 5)
+- [x] Rework loop: increment `ticket.round`, round caps, PM re-plan (JOBS, design 5). Delivered 2026-12-08:
+      `Station::is_rework` (protocol) names the bounce — back to `dev` from test/review/security_review/
+      awaiting_approval/merge — and `MAX_ROUNDS = 3`; `move_to` starts a new round on a rework move (stored
+      `round + 1`, shown as `r<round + 1>` in job keys) and logs it on the `ticket.moved` row (`round` column,
+      `data.round`, summary "(round rN)"); past the cap the move is a 409 / MCP `isError` ("round 3 of at most 3;
+      the PM re-plans or escalates") refused before any open job is cancelled, so a dispatch in the new round gets
+      `#N/dev/r<round+1>` automatically. Board moves raise the round too; the flow-order check stays MCP-only.
 - [ ] Parking and resume (`parked` is in the schema, unused) (JOBS)
 - [ ] MCP `job_cancel` and `job_list` tools (JOBS)
 - [ ] Card badge = newest job at the current station in any round; after a rework bounce the card shows the previous

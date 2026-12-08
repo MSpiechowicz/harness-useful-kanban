@@ -74,6 +74,11 @@ pub async fn show(State(state): State<AppState>, Path(id): Path<String>) -> Resu
 
 /// `POST /api/tickets/{id}/move`: to any station. The station the ticket is in already is a no-op that still answers 200.
 ///
+/// A move back to `dev` (from test, review, security_review, awaiting_approval or merge) is the rework bounce of
+/// design 5: it starts a new round (`round + 1`, `r<round + 1>` in job keys). A ticket runs at most
+/// [`harness_useful_kanban_protocol::MAX_ROUNDS`] rounds; past the cap the move is a 409 and the PM re-plans or
+/// escalates.
+///
 /// Moving to `merge` is the plain-git forge's approval (design 10): the daemon merges the ticket's newest finished
 /// branch into the remote's base branch and pushes, then the ticket lands in `done` — or back in `dev` when the
 /// merge conflicts. 409 before the ticket moves when there is no `[project] repo` or no finished branch to merge.
