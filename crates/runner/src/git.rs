@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -114,17 +115,59 @@ impl Git {
         self.run_within(self.timeout, scope, args).await
     }
 
-    /// Runs git, which is killed when it takes longer than `limit`.
+    /// Runs git, whose whole process group is killed when it takes longer than `limit` — a program git started (a
+    /// filter named in a config, say) goes with it, so it cannot hold the pipes open or outlive the timeout.
     async fn run_within(&self, limit: Duration, scope: Scope<'_>, args: &[&str]) -> io::Result<Output> {
-        let child = Command::from(self.command(scope, args)).kill_on_drop(true).output();
+        let mut command = self.command(scope, args);
 
-        // Dropping the future kills git.
-        match timeout(limit, child).await {
-            Ok(output) => output,
-            Err(_) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("git {} took longer than {} s", args.join(" "), limit.as_secs()),
-            )),
+        // Git leads its own process group, so a timeout can stop everything it started, not just git.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+
+            command.process_group(0);
+        }
+
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+        let mut child = Command::from(command).kill_on_drop(true).spawn()?;
+        let pid = child
+            .id()
+            .ok_or_else(|| io::Error::other("git ended before it could be watched"))?;
+        let mut stdout = child.stdout.take().expect("stdout was piped");
+        let mut stderr = child.stderr.take().expect("stderr was piped");
+
+        let finished = timeout(limit, async {
+            // Wait for git itself; once it is gone its group is killed, so a program it started cannot hold
+            // the pipes open.
+            let status = child.wait().await?;
+            crate::process::sweep_group(pid);
+
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            stdout.read_to_end(&mut out).await?;
+            stderr.read_to_end(&mut err).await?;
+
+            Ok(Output {
+                status,
+                stdout: out,
+                stderr: err,
+            })
+        })
+        .await;
+
+        match finished {
+            Ok(Ok(output)) => Ok(output),
+            Ok(Err(error)) => Err(error),
+            Err(_) => {
+                // Dropping the future killed git (kill_on_drop); the group goes too.
+                crate::process::kill_tree(pid);
+
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("git {} took longer than {} s", args.join(" "), limit.as_secs()),
+                ))
+            }
         }
     }
 
@@ -765,6 +808,64 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// True while a process exists and is not a zombie.
+    #[cfg(all(unix, target_os = "linux"))]
+    fn alive(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map(|stat| {
+                !stat
+                    .rsplit_once(')')
+                    .map_or("", |(_, rest)| rest.trim_start())
+                    .starts_with('Z')
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(all(unix, target_os = "linux"))]
+    #[tokio::test]
+    async fn a_git_timeout_kills_the_programs_git_started_too() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = TempDir::new().unwrap();
+        let fake = bin.path().join("git");
+        let pid_file = bin.path().join("child.pid");
+
+        // A git that starts a "filter program" and waits, the way a filter named in a config would run.
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", pid_file.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // The fake first, then the rest of the system for its `sleep`.
+        let mut path = OsString::from(bin.path());
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap_or_default());
+
+        let git = Git {
+            env: vec![("PATH".into(), path)],
+            hooks_dir: bin.path().join(NO_HOOKS),
+            timeout: Duration::from_millis(300),
+        };
+
+        let error = git.run(Scope::Repo(bin.path()), &["status"]).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+
+        let child: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+
+        // The timeout killed the group; the filter program may take a moment to be reaped.
+        for _ in 0..50 {
+            if !alive(child) {
+                break;
+            }
+
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(!alive(child), "the timeout killed git but left the program it started");
     }
 
     /// What an aborted job leaves: a registered worktree and nobody to finish it.

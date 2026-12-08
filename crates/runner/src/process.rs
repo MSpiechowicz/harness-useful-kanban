@@ -96,7 +96,7 @@ impl Process {
             let status = child.wait().await.ok();
 
             // The child is gone; what it left running in its group goes too, so its pipes close.
-            sweep(pid);
+            sweep_group(pid);
 
             let _ = sender.send(State::Exited(status));
         });
@@ -144,7 +144,7 @@ impl Process {
             return;
         }
 
-        kill(self.pid);
+        kill_tree(self.pid);
 
         let _ = timeout(REAP_WAIT, self.wait()).await;
     }
@@ -153,7 +153,7 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         if !self.has_exited() {
-            kill(self.pid);
+            kill_tree(self.pid);
         }
     }
 }
@@ -164,14 +164,14 @@ fn request_stop(pid: u32) {
     signal_group(pid, nix::sys::signal::Signal::SIGTERM);
 
     #[cfg(windows)]
-    kill(pid);
+    kill_tree(pid);
 
     #[cfg(not(any(unix, windows)))]
     let _ = pid;
 }
 
-/// Kills the whole tree.
-fn kill(pid: u32) {
+/// Kills the whole tree: the process group on Unix, `taskkill /T` on Windows.
+pub(crate) fn kill_tree(pid: u32) {
     #[cfg(unix)]
     signal_group(pid, nix::sys::signal::Signal::SIGKILL);
 
@@ -189,8 +189,9 @@ fn kill(pid: u32) {
     let _ = pid;
 }
 
-/// Kills what the child left behind once it is gone.
-fn sweep(pid: u32) {
+/// Kills what the child left behind once it is gone: the group on Unix. A Windows process id may be reused at
+/// once, so nothing is killed by id there after the child is gone.
+pub(crate) fn sweep_group(pid: u32) {
     #[cfg(unix)]
     signal_group(pid, nix::sys::signal::Signal::SIGKILL);
 

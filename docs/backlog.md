@@ -125,7 +125,12 @@ Milestones follow [design.md](design.md) section 15.
       and judged through `fstat` on the open file (regular, ≤ 256 bytes), never through the path, so a swapped FIFO
       is refused at once instead of blocking the open; reads of regular files are unaffected. Non-Unix keeps the
       old check-then-open.
-- [ ] The runner's git timeout kills git but not grandchildren it spawned (e.g. a filter program) (RUNNER review)
+- [x] The runner's git timeout kills git but not grandchildren it spawned (e.g. a filter program) (RUNNER review).
+      Delivered 2026-12-08: every git the runner starts now leads its own process group
+      (`process_group(0)`); `Git::run_within` waits on git itself and then sweeps the group
+      (`process::sweep_group`), and on timeout kills the whole group (`process::kill_tree`, SIGKILL on Unix,
+      `taskkill /T` on Windows) — so a filter program git started dies with it and cannot hold the pipes open.
+      `process::kill`/`sweep` are now `pub(crate) kill_tree`/`sweep_group`.
 - [ ] Read-only roles have no Bash allowlist and rely on Claude's `manual` classification for `git log --output`;
       verify in the real run (RUNNER review)
 - [ ] Real run 2026-12-07 (Claude Code 2.1.337, haiku, effort low): a dev job made `HELLO.md`, committed on
