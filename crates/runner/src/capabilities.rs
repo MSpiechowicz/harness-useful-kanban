@@ -9,6 +9,7 @@ use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::claude::{self, Floor};
+use crate::docker;
 use crate::env::{Vars, child_env};
 
 /// How long `claude --version` may take.
@@ -24,8 +25,9 @@ pub struct Offers {
 }
 
 impl Offers {
-    /// Asks `claude` for its version. A CLI that is not there is simply not offered.
-    pub async fn detect(claude: &Path, env: &Vars) -> Self {
+    /// Asks `claude` for its version and `docker` for its server version. A CLI or runtime that is not there is
+    /// simply not offered.
+    pub async fn detect(claude: &Path, docker_path: &Path, env: &Vars) -> Self {
         let clis = match claude_version(claude, env).await {
             Some(version) => vec![CliInfo {
                 name: Harness::Claude.to_string(),
@@ -35,12 +37,18 @@ impl Offers {
             None => Vec::new(),
         };
 
+        let mut runtimes = vec![RuntimeKind::Process];
+
+        if docker::version(docker_path, env).await.is_some() {
+            runtimes.push(RuntimeKind::Docker);
+        }
+
         Self {
             capabilities: Capabilities {
                 clis,
                 labels: Vec::new(),
                 slots: SLOTS,
-                runtimes: vec![RuntimeKind::Process],
+                runtimes,
             },
         }
     }
@@ -108,6 +116,10 @@ mod tests {
     use super::*;
 
     fn offers(claude: bool) -> Offers {
+        offers_with(claude, false)
+    }
+
+    fn offers_with(claude: bool, docker: bool) -> Offers {
         Offers {
             capabilities: Capabilities {
                 clis: if claude {
@@ -121,7 +133,11 @@ mod tests {
                 },
                 labels: Vec::new(),
                 slots: SLOTS,
-                runtimes: vec![RuntimeKind::Process],
+                runtimes: if docker {
+                    vec![RuntimeKind::Process, RuntimeKind::Docker]
+                } else {
+                    vec![RuntimeKind::Process]
+                },
             },
         }
     }
@@ -178,6 +194,23 @@ mod tests {
                 .refusal(&start(Harness::Claude, docker), &Floor::default())
                 .as_deref(),
             Some("this runner does not offer docker")
+        );
+    }
+
+    #[test]
+    fn a_runner_that_found_docker_takes_a_docker_job() {
+        let docker = Runtime::Docker {
+            image: "rust:1".to_owned(),
+        };
+
+        assert_eq!(
+            offers_with(true, true).refusal(&start(Harness::Claude, docker), &Floor::default()),
+            None
+        );
+        // A process job is still taken too.
+        assert_eq!(
+            offers_with(true, true).refusal(&start(Harness::Claude, Runtime::Process), &Floor::default()),
+            None
         );
     }
 

@@ -106,6 +106,18 @@ fn mode_of<'a>(start: &'a JobStart, floor: &Floor) -> Result<&'a str, Permission
 /// The arguments of `claude` for `start`, in the worktree at `worktree`. The prompt is not among them: it goes on
 /// stdin.
 pub fn args(start: &JobStart, floor: &Floor, worktree: &Path) -> Result<Vec<String>, PermissionError> {
+    args_in(start, floor, worktree, worktree)
+}
+
+/// Like [`args`], for a job that runs in a container: the worktree is at `host` on the runner's machine — that is
+/// where `CLAUDE.md` is looked for — but the agent sees it at `agent_worktree`, so the paths on the command line
+/// name `agent_worktree`.
+pub fn args_in(
+    start: &JobStart,
+    floor: &Floor,
+    host: &Path,
+    agent_worktree: &Path,
+) -> Result<Vec<String>, PermissionError> {
     start.agent.validate(start.role)?;
     let mode = mode_of(start, floor)?;
 
@@ -168,14 +180,11 @@ pub fn args(start: &JobStart, floor: &Floor, worktree: &Path) -> Result<Vec<Stri
     ]);
 
     // The repository's CLAUDE.md, when the role asks for it: appended as prompt text, never loaded as settings, so
-    // it cannot grant permissions or hooks.
-    if start.agent.claude_md {
-        let docs = worktree.join("CLAUDE.md");
-
-        if docs.is_file() {
-            args.push("--append-system-prompt-file".to_owned());
-            args.push(docs.to_string_lossy().into_owned());
-        }
+    // it cannot grant permissions or hooks. The file is looked for at its real path on the runner, but the flag
+    // names the path the agent sees (the same one, or `/work` inside a container).
+    if start.agent.claude_md && host.join("CLAUDE.md").is_file() {
+        args.push("--append-system-prompt-file".to_owned());
+        args.push(agent_worktree.join("CLAUDE.md").to_string_lossy().into_owned());
     }
 
     Ok(args)
@@ -609,6 +618,28 @@ mod tests {
         let empty = worktree();
         let missing = args(&job, &Floor::default(), empty.path()).unwrap();
         assert!(!missing.contains(&"--append-system-prompt-file".to_owned()));
+    }
+
+    #[test]
+    fn in_a_container_the_flag_names_the_path_the_agent_sees_but_the_file_is_read_on_the_host() {
+        let dir = worktree();
+        std::fs::write(dir.path().join("CLAUDE.md"), "# Rules\n").unwrap();
+
+        let mut job = start(Role::Backend);
+        job.agent.claude_md = true;
+        job.runtime = Runtime::Docker {
+            image: "rust:1".to_owned(),
+        };
+
+        let in_container = args_in(&job, &Floor::default(), dir.path(), Path::new("/work")).unwrap();
+
+        assert_eq!(after(&in_container, "--append-system-prompt-file"), "/work/CLAUDE.md");
+
+        // The host path has no CLAUDE.md, so the flag is not added even though the agent path would resolve.
+        let empty = worktree();
+        let no_file = args_in(&job, &Floor::default(), empty.path(), Path::new("/work")).unwrap();
+
+        assert!(!no_file.contains(&"--append-system-prompt-file".to_owned()));
     }
 
     #[test]

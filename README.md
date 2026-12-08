@@ -83,8 +83,16 @@ refused, like a CLI the runner does not offer. The env allowlist and the process
 
 A runner takes the queued job whose harness and runtime it offers, in queue order (design 5): rework on a ticket
 already in flight before a brand-new ticket, oldest first within each group. A `docker` job waits until a runner
-that offers docker connects; no runner does yet. A job fails when a runner takes it and the config has no
-`[project] repo`.
+that offers docker connects — the local runner offers it when `docker version` answers (`--docker <path>` names the
+program, default `docker`). A job fails when a runner takes it and the config has no `[project] repo`.
+
+A `docker` job runs in one container of the role's image, named `harness-kanban-job-<job>-<pid>-<millis>`: the job's
+git worktree is made on the host as usual and mounted at `/work` (the agent works and commits there), and an empty
+per-job home folder is mounted at `/home/agent` and set as `HOME`, so nothing one job leaves in its home reaches
+the next. The container gets only the allowlisted environment (never the runner's token), runs as the runner's own
+user on Unix, and the image's own CLI runs by the file name of `--claude`. The container is removed with
+`docker rm -f` when the job ends — including after a cancel or a timeout, when the killed `docker run` client cannot
+remove it itself — and containers a crashed runner left behind are removed when the next runner starts.
 
 A ticket has one open job at a time, and moving the ticket cancels its open job.
 
@@ -106,8 +114,9 @@ A runner connects to the daemon at `ws://127.0.0.1:4327/runner` and takes jobs. 
 the jobs the runner held ("runner disconnected"), and when the daemon starts it fails every job that was running
 ("the daemon restarted").
 
-The runner's allowlist of Bash git commands is a convenience, not containment: v0 has no isolation, and an agent runs
-as you, with your files. Every job is started with `--setting-sources ""` and `--safe-mode`: no settings files (yours
+The runner's allowlist of Bash git commands is a convenience, not containment: with `runtime = "process"` an agent
+runs as you, with your files; with `runtime = "docker"` it runs in a per-job container, which is the isolation. Every
+job is started with `--setting-sources ""` and `--safe-mode`: no settings files (yours
 or the repository's), CLAUDE.md files, plugins, hooks, skills or MCP servers are loaded, so a job sees only the
 runner's prompt and cannot grant itself permissions or hooks by committing them. Your Claude login still works. In
 `acceptEdits` a job may also write files in its worktree with shell redirections; other programs are denied. A worktree that holds uncommitted changes or a nested git repository is kept,

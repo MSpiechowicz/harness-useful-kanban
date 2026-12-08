@@ -104,10 +104,13 @@ Milestones follow [design.md](design.md) section 15.
 
 
 - [ ] The daemon token file is readable by the agent (same user, `HOME` passed); real fix is isolation (RUNNER review)
-- [ ] SIGKILL/OOM of the runner leaves the agent running until the next runner start sweeps it (RUNNER review)
+- [ ] SIGKILL/OOM of the runner leaves the agent running until the next runner start sweeps it (RUNNER review).
+      Docker jobs are covered since 2026-12-08: the next runner start removes leftover `harness-kanban-job-*`
+      containers (`docker::sweep`); a process job's agent is still swept only by `pids::sweep` at the next start
 - [ ] The Bash git allowlist is convenience, not containment: the agent's own `git add`/`git commit` still run the
       repo's filters and hooks, and Edit/Write/Bash limits are Claude's permission checks, not a sandbox. Real
-      containment needs the docker/sandbox runtime (RUNNER review)
+      containment is `runtime = "docker"` (delivered 2026-12-08: per-job container, worktree mounted at `/work`,
+      empty home per job); a process job still runs as the runner's user
 - [x] Two runners sharing one work-dir can race on `.pids`, `release_branch` and `worktree prune`; lock the work-dir
       per runner (RUNNER review). Delivered 2026-12-08: the runner takes an exclusive non-blocking `flock` on
       `<work-dir>/.lock` at start (`lock::acquire`, held in `Shared` for the process's life, so SIGKILL releases it);
@@ -144,7 +147,15 @@ Milestones follow [design.md](design.md) section 15.
       own CLAUDE.md is no longer loaded either; a role that needs it sets `squad.<role>.agent.claude_md = true`, which
       appends it via `--append-system-prompt-file` (added 2026-12-07 with the agent configuration per role).
       Claude Code's built-in Co-Authored-By trailer is still added (setting via `--settings` if unwanted) (RUNNER smoke)
-- [ ] Execute `runtime = "docker"` jobs (contract is in place; the v0 runner offers only `process`) (RUNNER)
+- [x] Execute `runtime = "docker"` jobs (contract is in place; the v0 runner offered only `process`) (RUNNER).
+      Delivered 2026-12-08: the runner offers `docker` when `docker version` answers (`--docker <path>`, default
+      `docker`). A docker job's worktree is still made on the host by the runner's safe git and mounted at `/work`;
+      an empty per-job home folder is mounted at `/home/agent` as `HOME`; the container runs as the runner's user on
+      Unix, gets only the allowlisted env (`-e NAME=VALUE`, `HOME` overridden), and runs the image's CLI named after
+      `--claude`'s file name. The container is named `harness-kanban-job-<job>-<pid>-<millis>` (the pid keeps two
+      runners on one daemon from colliding) and is removed with `docker rm -f` when the job ends, including after a
+      cancel or timeout; leftover job containers are swept at runner start. Paths on the agent's command line name
+      the container's view (`/work`), while files are checked on the host (`claude::args_in`).
 
 ## v1 and later
 

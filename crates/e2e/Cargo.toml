@@ -12,6 +12,10 @@ description = "End-to-end tests: the daemon and the runner together, with a fake
 name = "fake-claude"
 path = "src/bin/fake_claude.rs"
 
+[[bin]]
+name = "fake-docker"
+path = "src/bin/fake_docker.rs"
+
 [dependencies]
 serde_json.workspace = true
 

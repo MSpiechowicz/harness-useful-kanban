@@ -8,6 +8,7 @@ pub mod claude;
 pub mod cli;
 mod connection;
 pub mod daemon_url;
+pub mod docker;
 pub mod env;
 pub mod git;
 mod job;
@@ -37,6 +38,8 @@ pub struct Settings {
     pub token: TokenSource,
     /// The `claude` program.
     pub claude: PathBuf,
+    /// The `docker` program, for `runtime = "docker"` jobs.
+    pub docker: PathBuf,
     /// Where jobs make their worktrees.
     pub work_dir: PathBuf,
     /// The machine owner's safety floor: what a job may ask for beyond the safe defaults (e.g. `bypassPermissions`

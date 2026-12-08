@@ -82,10 +82,16 @@ impl Mock {
 }
 
 fn settings(mock: &Mock, claude: &str, work_dir: &TempDir) -> Settings {
+    // No docker on purpose: these tests expect a process-only runner.
+    settings_with_docker(mock, claude, "/no/such/docker", work_dir)
+}
+
+fn settings_with_docker(mock: &Mock, claude: &str, docker: &str, work_dir: &TempDir) -> Settings {
     Settings {
         daemon: DaemonUrl::parse(&mock.url()).unwrap(),
         token: TokenSource::Value(TOKEN.to_owned()),
         claude: claude.into(),
+        docker: docker.into(),
         work_dir: work_dir.path().to_owned(),
         floor: Floor::default(),
         env: Vec::new(),
@@ -205,6 +211,57 @@ async fn a_start_for_a_harness_or_runtime_it_does_not_offer_is_answered_with_an_
         read_json(&mut socket).await,
         json!({ "type": "error", "job_id": 8, "message": "this runner does not offer docker" })
     );
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}
+
+/// A program that answers `version` the way a docker daemon does, so the runner offers the docker runtime.
+#[cfg(unix)]
+fn fake_docker(dir: &TempDir) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.path().join("fake-docker");
+
+    std::fs::write(
+        &path,
+        "#!/bin/sh\ncase \"$1\" in\n  version) echo 27.0.0-fake ;;\nesac\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    path.to_str().unwrap().to_owned()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_runner_that_found_docker_offers_it_and_takes_a_docker_job() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let docker = fake_docker(&work);
+    let (runner, stop) = spawn_runner(settings_with_docker(&mock, some_program(), &docker, &work));
+
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+
+    let hello = read_json(&mut socket).await;
+
+    assert_eq!(hello["capabilities"]["runtimes"], json!(["process", "docker"]));
+
+    write_json(&mut socket, &welcome()).await;
+
+    // A docker job is taken (not refused): it fails later, because /nowhere is no repository, like a process job.
+    write_json(
+        &mut socket,
+        &start(10, "claude", json!({ "kind": "docker", "image": "rust:1" })),
+    )
+    .await;
+
+    let reply = read_json(&mut socket).await;
+
+    assert_eq!(reply["type"], "error");
+    assert_eq!(reply["job_id"], 10);
+    assert!(reply["message"].as_str().unwrap().contains("/nowhere"), "{reply}");
 
     stop.send(()).unwrap();
     runner.await.unwrap().unwrap();
@@ -473,6 +530,7 @@ fn a_settings_value_does_not_print_the_token() {
         daemon: DaemonUrl::parse("http://127.0.0.1:1").unwrap(),
         token: TokenSource::Value(TOKEN.to_owned()),
         claude: "claude".into(),
+        docker: "docker".into(),
         work_dir: "/w".into(),
         floor: Floor::default(),
         env: vec![(OsString::from("A"), OsString::from("b"))],

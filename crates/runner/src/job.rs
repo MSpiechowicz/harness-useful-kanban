@@ -1,17 +1,18 @@
 //! One job: a worktree, the agent CLI running in it, what it did reported as events, and how it ended.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use harness_useful_kanban_protocol::{JobEvent, JobStart, RunnerMessage};
+use harness_useful_kanban_protocol::{JobEvent, JobStart, RunnerMessage, Runtime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStderr;
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::{sleep, timeout};
 
 use crate::claude::{self, Floor};
+use crate::docker;
 use crate::env::Vars;
 use crate::git::{Cleanup, Worktree};
 use crate::lines::{Line, LineReader};
@@ -29,6 +30,8 @@ pub struct Shared {
     /// The lock that keeps this the only runner on `work_dir`; held until the runner exits.
     pub _lock: crate::lock::WorkDirLock,
     pub claude: PathBuf,
+    /// The `docker` program, for `runtime = "docker"` jobs.
+    pub docker: PathBuf,
     pub floor: Floor,
     /// The environment the agent gets, already cut down to what it may see.
     pub env: Vars,
@@ -167,6 +170,61 @@ enum Agent {
     Failed(String),
 }
 
+/// What runs the agent for one job: the program and its arguments, and — for a docker job — the container and the
+/// per-job home folder to remove once the agent is gone.
+struct Launch {
+    program: PathBuf,
+    args: Vec<String>,
+    container: Option<String>,
+    home: Option<PathBuf>,
+}
+
+/// How the agent of `start` runs in `worktree`: the CLI as a plain process, or `docker run` around it in a container
+/// of the job's image with the worktree mounted at [`docker::WORK`] and an empty home folder per job.
+async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree) -> Result<Launch, String> {
+    match &start.runtime {
+        Runtime::Process => {
+            let args = claude::args(start, &shared.floor, worktree.path()).map_err(|error| error.to_string())?;
+
+            Ok(Launch {
+                program: shared.claude.clone(),
+                args,
+                container: None,
+                home: None,
+            })
+        }
+        Runtime::Docker { image } => {
+            // The command line names the paths the agent sees inside the container; the files are checked on the
+            // host, where the worktree really is.
+            let agent_args = claude::args_in(start, &shared.floor, worktree.path(), Path::new(docker::WORK))
+                .map_err(|error| error.to_string())?;
+
+            let name = docker::container_name(start.job_id);
+            let home = docker::home_dir(&shared.work_dir, start.job_id);
+
+            tokio::fs::create_dir_all(&home)
+                .await
+                .map_err(|error| format!("cannot create the job's home folder {}: {error}", home.display()))?;
+
+            // The image holds the CLI; it runs by the file name of the runner's --claude program.
+            let agent = shared
+                .claude
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| shared.claude.to_string_lossy().into_owned());
+
+            let args = docker::run_args(image, &name, worktree.path(), &home, &agent, &agent_args, &shared.env);
+
+            Ok(Launch {
+                program: shared.docker.clone(),
+                args,
+                container: Some(name),
+                home: Some(home),
+            })
+        }
+    }
+}
+
 async fn run_agent(
     shared: &Shared,
     start: &JobStart,
@@ -178,21 +236,23 @@ async fn run_agent(
         return Agent::Cancelled;
     }
 
-    let args = match claude::args(start, &shared.floor, worktree.path()) {
-        Ok(args) => args,
-        Err(error) => return Agent::Failed(error.to_string()),
+    let plan = match launch(shared, start, worktree).await {
+        Ok(plan) => plan,
+        Err(message) => return Agent::Failed(message),
     };
 
     let (process, pipes) = match Process::spawn(
-        &shared.claude,
-        &args,
+        &plan.program,
+        &plan.args,
         worktree.path(),
         &shared.env,
         Some(&shared.work_dir),
     ) {
         Ok(spawned) => spawned,
         Err(error) => {
-            return Agent::Failed(format!("cannot start {}: {error}", shared.claude.display()));
+            remove_container(shared, &plan).await;
+
+            return Agent::Failed(format!("cannot start {}: {error}", plan.program.display()));
         }
     };
 
@@ -213,36 +273,65 @@ async fn run_agent(
     let deadline = sleep(Duration::from_secs(start.limits.timeout_secs.max(1)));
     tokio::pin!(deadline);
 
-    let status = tokio::select! {
+    /// How the wait for the agent ended.
+    enum End {
+        Cancelled,
+        TimedOut,
+        Exited(Option<ExitStatus>),
+    }
+
+    let end = tokio::select! {
         biased;
 
         () = cancelled(cancel) => {
             process.terminate().await;
 
-            return Agent::Cancelled;
+            End::Cancelled
         }
 
         () = &mut deadline => {
             process.terminate().await;
 
-            return Agent::TimedOut;
+            End::TimedOut
         }
 
-        status = read(&mut reader, &process, reporter, &mut finished) => status,
+        status = read(&mut reader, &process, reporter, &mut finished) => End::Exited(status),
     };
 
-    if let Some(finished) = finished {
-        return Agent::Finished(finished);
+    let agent = match end {
+        End::Cancelled => Agent::Cancelled,
+        End::TimedOut => Agent::TimedOut,
+        End::Exited(status) => match finished {
+            Some(finished) => Agent::Finished(finished),
+            None => {
+                // The agent is gone, so its stderr ends soon; what was read by then is the tail.
+                let _ = timeout(STDERR_WAIT, stderr_task).await;
+                let stderr = tail(
+                    &stderr.lock().map(|bytes| bytes.clone()).unwrap_or_default(),
+                    MAX_STDERR_TAIL_BYTES,
+                );
+
+                Agent::NoResult { status, stderr }
+            }
+        },
+    };
+
+    // A docker job's container and home folder go once the agent is gone, whichever way it ended: after a cancel or
+    // a timeout the `docker run` client was killed and cannot remove its own container.
+    remove_container(shared, &plan).await;
+
+    agent
+}
+
+/// Removes a docker job's container and per-job home folder, if it had them.
+async fn remove_container(shared: &Shared, plan: &Launch) {
+    if let Some(name) = &plan.container {
+        docker::remove_container(&shared.docker, name, &shared.env).await;
     }
 
-    // The agent is gone, so its stderr ends soon; what was read by then is the tail.
-    let _ = timeout(STDERR_WAIT, stderr_task).await;
-    let stderr = tail(
-        &stderr.lock().map(|bytes| bytes.clone()).unwrap_or_default(),
-        MAX_STDERR_TAIL_BYTES,
-    );
-
-    Agent::NoResult { status, stderr }
+    if let Some(home) = &plan.home {
+        let _ = tokio::fs::remove_dir_all(home).await;
+    }
 }
 
 /// Reads the agent's output to the end, sending what it did, then waits for it to exit.

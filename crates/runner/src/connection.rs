@@ -84,12 +84,22 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
         work_dir: settings.work_dir,
         _lock: lock,
         claude: settings.claude,
+        docker: settings.docker,
         floor: settings.floor,
         env: child_env(&settings.env),
     });
 
     // Agents an earlier runner left running when it died without cleaning up.
     crate::pids::sweep(&shared.work_dir, &shared.claude);
+
+    // Containers of jobs an earlier runner left running; this runner holds none yet (the lock is ours).
+    if crate::docker::version(&shared.docker, &shared.env).await.is_some() {
+        let swept = crate::docker::sweep(&shared.docker, &shared.env).await;
+
+        if swept > 0 {
+            eprintln!("harness-useful-runner: removed {swept} job container(s) an earlier run left behind");
+        }
+    }
 
     // Clean worktrees those runs left behind; this runner holds none yet.
     for path in crate::git::sweep_worktrees(&shared.work_dir, &shared.env).await {
@@ -104,12 +114,23 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
     let mut backoff = Backoff::new();
 
     loop {
-        let offers = Offers::detect(&shared.claude, &settings.env).await;
+        let offers = Offers::detect(&shared.claude, &shared.docker, &settings.env).await;
 
         if !offers.offers_claude() {
             eprintln!(
                 "harness-useful-runner: cannot run `{} --version`; no jobs will be taken until claude is found (use --claude)",
                 shared.claude.display()
+            );
+        }
+
+        if !offers
+            .capabilities
+            .runtimes
+            .contains(&harness_useful_kanban_protocol::RuntimeKind::Docker)
+        {
+            eprintln!(
+                "harness-useful-runner: cannot run `{} version`; docker jobs stay queued until docker is found (use --docker)",
+                shared.docker.display()
             );
         }
 

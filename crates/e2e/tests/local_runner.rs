@@ -12,7 +12,7 @@ use harness_useful_kanban::model::{Job, JobEventNotice, JobState};
 use harness_useful_kanban::project::Project;
 use harness_useful_kanban::squad::{RoleConfig, Squad};
 use harness_useful_kanban::store::{Actor, Store};
-use harness_useful_kanban_protocol::{Effort, Station};
+use harness_useful_kanban_protocol::{Effort, Runtime, Station};
 use harness_useful_runner::{DaemonUrl, Floor, Settings, TokenSource};
 use tempfile::TempDir;
 use tokio::sync::{broadcast, oneshot};
@@ -54,9 +54,41 @@ impl World {
         Self::start_with(|_, _| {}).await
     }
 
+    /// A world whose backend role runs its jobs in a docker container of `fake:latest`, with `fake-docker` as the
+    /// docker program.
+    async fn start_docker() -> Self {
+        let squad = Squad {
+            backend: RoleConfig {
+                model: Some("opus".to_owned()),
+                effort: Some(Effort::High),
+                runtime: Runtime::Docker {
+                    image: "fake:latest".to_owned(),
+                },
+                ..RoleConfig::default()
+            },
+            ..Squad::default()
+        };
+
+        Self::start_full(|_, _| {}, squad, env!("CARGO_BIN_EXE_fake-docker")).await
+    }
+
     /// Like [`World::start`], with `before` called on the work folder and the repository once they exist and before
     /// the runner starts.
     async fn start_with(before: impl FnOnce(&Path, &Path)) -> Self {
+        let squad = Squad {
+            backend: RoleConfig {
+                model: Some("opus".to_owned()),
+                effort: Some(Effort::High),
+                ..RoleConfig::default()
+            },
+            ..Squad::default()
+        };
+
+        // No docker on purpose: these worlds expect a process-only runner.
+        Self::start_full(before, squad, "/no/such/docker").await
+    }
+
+    async fn start_full(before: impl FnOnce(&Path, &Path), squad: Squad, docker: &str) -> Self {
         let dir = TempDir::new().unwrap();
         let repo = dir.path().join("repo");
         let work_dir = dir.path().join("work");
@@ -66,15 +98,6 @@ impl World {
         std::fs::write(repo.join("README.md"), "# app\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "--quiet", "-m", "first"]);
-
-        let squad = Squad {
-            backend: RoleConfig {
-                model: Some("opus".to_owned()),
-                effort: Some(Effort::High),
-                ..RoleConfig::default()
-            },
-            ..Squad::default()
-        };
         let store = Store::open(&dir.path().join("kanban.sqlite3"), EventHub::new(), squad).unwrap();
         let live = store.subscribe_job_events();
 
@@ -95,6 +118,7 @@ impl World {
             daemon: DaemonUrl::parse(&format!("http://{addr}")).unwrap(),
             token: TokenSource::Value(TOKEN.to_owned()),
             claude: env!("CARGO_BIN_EXE_fake-claude").into(),
+            docker: docker.into(),
             work_dir: work_dir.clone(),
             floor: Floor::default(),
             // What a real runner would have: its own secrets next to what the agent needs.
@@ -242,6 +266,58 @@ async fn a_dispatched_job_ends_as_a_commit_with_both_trailers_on_the_ticket_bran
 }
 
 #[tokio::test]
+async fn a_docker_job_runs_in_a_container_with_the_worktree_mounted_and_is_cleaned_up_afterwards() {
+    let world = World::start_docker().await;
+    let job = world.dispatch("Add a login page", "With a form.").await;
+    let ticket = job.ticket_id;
+    let branch = format!("kanban/{ticket}");
+
+    let done = world.until_finished(job.id).await;
+
+    assert_eq!(done.state, JobState::Done, "{:?}", done.result);
+    assert_eq!(done.branch.as_deref(), Some(branch.as_str()));
+
+    // The agent ran inside the container, in the mounted worktree: the commit is on the ticket's branch.
+    let head = git(&world.repo, &["rev-parse", &branch]);
+
+    assert_eq!(done.head.as_deref(), Some(head.as_str()));
+
+    let message = git(&world.repo, &["log", "-1", "--format=%B", &branch]);
+
+    assert!(message.contains(&format!("Kanban-Ticket: #{ticket}")), "{message}");
+    assert!(message.contains(&format!("Kanban-Job: {}", job.key)), "{message}");
+
+    // The container got the role's model and the allowlisted environment, never the runner's secrets.
+    let messages = world.messages(job.id).await;
+    let argv = messages.iter().find(|text| text.starts_with("argv: ")).unwrap();
+
+    assert!(argv.contains("--model opus"), "{argv}");
+    assert!(argv.contains("--effort high"), "{argv}");
+
+    let env = messages.iter().find(|text| text.starts_with("env: ")).unwrap();
+
+    assert!(env.contains("PATH"), "{env}");
+    assert!(env.contains("ANTHROPIC_API_KEY"), "{env}");
+    assert!(env.contains("HOME"), "{env}");
+    assert!(!env.contains("HARNESS_KANBAN_TOKEN"), "{env}");
+    assert!(!env.contains("UNLISTED_SECRET"), "{env}");
+
+    // The container was removed after the job, and the per-job home folder went with it; the worktree was clean.
+    let log = std::fs::read_to_string(world.work_dir.join(".docker-log")).unwrap();
+    let name = format!("harness-kanban-job-{}", job.id);
+
+    assert!(log.contains(&format!("run {name}")), "{log}");
+    assert!(log.contains(&format!("rm -f {name}")), "{log}");
+    assert!(
+        std::fs::read_dir(world.work_dir.join(".homes"))
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(true),
+        "the per-job home folder should be gone"
+    );
+    assert!(world.worktrees().is_empty(), "{:?}", world.worktrees());
+}
+
+#[tokio::test]
 async fn the_agent_runs_with_the_roles_model_and_effort_and_without_the_runners_secrets() {
     let world = World::start().await;
     let job = world.dispatch("Check the environment", "").await;
@@ -313,6 +389,49 @@ async fn a_cancelled_job_leaves_no_process_behind_and_the_runner_takes_the_next_
 
     // Only the cancelled job's worktree could be left over, and it was clean.
     assert!(world.worktrees().is_empty(), "{:?}", world.worktrees());
+}
+
+#[tokio::test]
+async fn a_cancelled_docker_job_kills_the_agent_and_removes_the_container() {
+    let mut world = World::start_docker().await;
+    let job = world.dispatch("Sleep", "fake-claude: sleep").await;
+
+    let (event, state) = world
+        .live_event(job.id, |notice| {
+            notice.row.data["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("pids "))
+        })
+        .await;
+    let pids: Vec<u32> = event.row.data["text"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .skip(1)
+        .map(|pid| pid.parse().unwrap())
+        .collect();
+
+    assert_eq!(state, JobState::Running);
+    assert!(pids.iter().all(|pid| alive(*pid)));
+
+    world.store.cancel_job(Actor::User, job.id).await.unwrap();
+
+    // The agent's process group dies with the cancel.
+    let gone = timeout(Duration::from_secs(6), async {
+        while pids.iter().any(|pid| alive(*pid)) {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    assert!(gone.is_ok(), "a process of the cancelled job is still running");
+    assert_eq!(world.store.job(job.id).await.unwrap().state, JobState::Cancelled);
+
+    // The container the killed `docker run` client could not remove itself is removed by the runner.
+    let log = std::fs::read_to_string(world.work_dir.join(".docker-log")).unwrap();
+    let name = format!("harness-kanban-job-{}", job.id);
+
+    assert!(log.contains(&format!("rm -f {name}")), "{log}");
 }
 
 #[tokio::test]

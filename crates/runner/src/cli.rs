@@ -39,7 +39,10 @@ pub fn usage() -> String {
          Options of `run`:\n\
          \x20 --daemon <url>             the daemon, on this machine (default {DEFAULT_URL}, or {ENV_URL})\n\
          \x20 --token-file <path>        the file that holds the daemon's token (the token itself goes in HARNESS_KANBAN_TOKEN)\n\
-         \x20 --claude <path>            the claude program (default: claude)\n\
+         \x20 --claude <path>            the claude program (default: claude); inside a docker job its file name is\n\
+         \x20                             the command the job's image runs\n\
+         \x20 --docker <path>            the docker program, for runtime = \"docker\" jobs (default: docker);\n\
+         \x20                             docker is offered only when `docker version` answers\n\
          \x20 --work-dir <path>          where jobs make their worktrees (default: <data folder>/{APP_FOLDER}/work);\n\
          \x20                             one runner per folder: the folder is locked while this one runs\n\
          \x20 --allow-bypass             the safety floor: allow a job to ask for the bypassPermissions permission mode\n\
@@ -72,6 +75,7 @@ struct Flags {
     daemon: Option<String>,
     token_file: Option<PathBuf>,
     claude: Option<PathBuf>,
+    docker: Option<PathBuf>,
     work_dir: Option<PathBuf>,
     allow_bypass: bool,
 }
@@ -101,7 +105,10 @@ fn parse_run(args: Vec<OsString>, env: Vars) -> Result<Settings, UsageError> {
             continue;
         }
 
-        if !matches!(name, "--daemon" | "--token-file" | "--claude" | "--work-dir") {
+        if !matches!(
+            name,
+            "--daemon" | "--token-file" | "--claude" | "--docker" | "--work-dir"
+        ) {
             return Err(UsageError(format!("unknown option `{text}`")));
         }
 
@@ -127,6 +134,7 @@ fn store(flags: &mut Flags, name: &str, value: OsString) -> Result<(), UsageErro
         "--daemon" => flags.daemon = Some(text(value)?),
         "--token-file" => flags.token_file = Some(PathBuf::from(value)),
         "--claude" => flags.claude = Some(PathBuf::from(value)),
+        "--docker" => flags.docker = Some(PathBuf::from(value)),
         _ => flags.work_dir = Some(PathBuf::from(value)),
     }
 
@@ -169,6 +177,7 @@ fn settings(flags: Flags, env: Vars) -> Result<Settings, UsageError> {
         daemon,
         token,
         claude: flags.claude.unwrap_or_else(|| PathBuf::from("claude")),
+        docker: flags.docker.unwrap_or_else(|| PathBuf::from("docker")),
         work_dir,
         floor,
         env,
@@ -225,6 +234,7 @@ mod tests {
         assert_eq!(settings.daemon.runner_url(), "ws://localhost:9/runner");
         assert_eq!(settings.token, TokenSource::Value("tok".to_owned()));
         assert_eq!(settings.claude, PathBuf::from("claude"));
+        assert_eq!(settings.docker, PathBuf::from("docker"));
         // On Windows "/w" is not absolute, so the runner resolves it against the current folder.
         assert_eq!(
             settings.work_dir,
@@ -269,6 +279,7 @@ mod tests {
                 "/t",
                 "--claude",
                 "/bin/fake",
+                "--docker=/bin/fake-docker",
                 "--work-dir=/w",
                 "--allow-bypass",
             ],
@@ -278,6 +289,7 @@ mod tests {
 
         assert_eq!(settings.daemon.runner_url(), "ws://127.0.0.1:1/runner");
         assert_eq!(settings.claude, PathBuf::from("/bin/fake"));
+        assert_eq!(settings.docker, PathBuf::from("/bin/fake-docker"));
         assert_eq!(settings.floor, Floor { allow_bypass: true });
     }
 
