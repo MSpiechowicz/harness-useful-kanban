@@ -188,10 +188,16 @@ pub fn args_in(
 
     // The repository's CLAUDE.md, when the role asks for it: appended as prompt text, never loaded as settings, so
     // it cannot grant permissions or hooks. The file is looked for at its real path on the runner, but the flag
-    // names the path the agent sees (the same one, or `/work` inside a container).
+    // names the path the agent sees (the same one, or `/work` inside a container) — with forward slashes, whatever
+    // the host's separator is, since a container path is not a host path.
     if start.agent.claude_md && host.join("CLAUDE.md").is_file() {
+        let view = agent_worktree
+            .to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .to_owned();
+
         args.push("--append-system-prompt-file".to_owned());
-        args.push(agent_worktree.join("CLAUDE.md").to_string_lossy().into_owned());
+        args.push(format!("{view}/CLAUDE.md"));
     }
 
     Ok(args)

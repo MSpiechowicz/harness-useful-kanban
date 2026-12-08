@@ -559,13 +559,16 @@ pub async fn sweep_worktrees(work_dir: &Path, env: &Vars) -> Vec<PathBuf> {
     };
 
     for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
+        let canonical = entry.path().canonicalize().unwrap_or_else(|_| entry.path());
 
-        if !path.is_dir() || !is_job_worktree(&path, &work_dir) {
+        if !canonical.is_dir() || !is_job_worktree(&canonical, &work_dir) {
             continue;
         }
 
         // The worktree's own git folder, from its `.git` file, and the main repository through its `commondir`.
+        // Git gets the plain path, not the canonical verbatim one (`\\?\…` on Windows), which it refuses.
+        let path = plain(&canonical);
+
         let Some((admin, repo)) = worktree_repo(&path) else {
             continue;
         };
@@ -575,7 +578,7 @@ pub async fn sweep_worktrees(work_dir: &Path, env: &Vars) -> Vec<PathBuf> {
         }
 
         if git.remove(&repo, &path).await.is_ok() {
-            removed.push(path);
+            removed.push(canonical);
         }
     }
 
@@ -587,10 +590,11 @@ pub async fn sweep_worktrees(work_dir: &Path, env: &Vars) -> Vec<PathBuf> {
 fn worktree_repo(worktree: &Path) -> Option<(PathBuf, PathBuf)> {
     let dot_git = std::fs::read_to_string(worktree.join(".git")).ok()?;
     let admin = PathBuf::from(dot_git.trim().strip_prefix("gitdir:")?.trim());
-    let admin = admin.canonicalize().ok()?;
+    // Plain, not verbatim: git does not accept `\\?\…` as a --git-dir.
+    let admin = plain(&admin.canonicalize().ok()?);
 
     let common = std::fs::read_to_string(admin.join("commondir")).ok()?;
-    let common = admin.join(common.trim()).canonicalize().ok()?;
+    let common = plain(&admin.join(common.trim()).canonicalize().ok()?);
 
     // The main worktree holds the common git folder, unless the repository is bare and the folder is the repo.
     let repo = match common.file_name().and_then(|name| name.to_str()) {
