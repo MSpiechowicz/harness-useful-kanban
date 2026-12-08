@@ -117,7 +117,8 @@ not removed.
 
 The daemon serves MCP (Streamable HTTP, JSON responses, no sessions) at `http://127.0.0.1:4327/mcp`. It takes the same
 token as the API, as a bearer header; a session cookie is refused. The tools are `board_list`, `ticket_get`,
-`ticket_list` (filter by station), `ticket_create`, `ticket_move`, `activity_list` and `job_dispatch`, plus the PM's `ticket_spec` (write the spec and
+`ticket_list` (filter by station), `ticket_create`, `ticket_move`, `activity_list`, `job_dispatch`, `job_list` (page the
+jobs, filter by ticket or state) and `job_cancel` (cancel a queued, running or parked job), plus the PM's `ticket_spec` (write the spec and
 acceptance criteria, stored on the ticket), `ticket_route` (move the ticket to its next station) and `task_answer`
 (answer a worker's question into the ticket's decisions log), and the worker's `task_get` (a job and its ticket —
 the handoff packet), `task_update` (progress into the job's log), `task_ask` (ask, then end the turn) and `task_done`

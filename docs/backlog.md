@@ -81,7 +81,11 @@ Milestones follow [design.md](design.md) section 15.
       are not in the claim queue, and cancel like queued/running ones; the board listens for `job.parked` /
       `job.resumed`. The runner-side session save/restore behind resume is v2 (design 15); in v0 a resumed job
       simply runs again on its seat.
-- [ ] MCP `job_cancel` and `job_list` tools (JOBS)
+- [x] MCP `job_cancel` and `job_list` tools (JOBS). Delivered 2026-12-08: `job_list {ticket?, state?, before?, limit?}`
+      returns the same paged `{"items", "next_before"}` as REST `GET /api/jobs` (newest first, `state` enum in the
+      schema, limit ≤ 200, default 50) and `job_cancel {job}` cancels a queued/running/parked job as actor `mcp`
+      (already-cancelled is a no-op, done/failed refused) — 18 tools now. Still unscoped: one token gives every
+      caller full board rights (the per-job tokens item).
 - [ ] Card badge = newest job at the current station in any round; after a rework bounce the card shows the previous
       round's job until a new dispatch. Decide whether to filter by round once rounds increment (JOBS review)
 - [ ] Tests: two truly concurrent dispatches (one 201, one 409) and a rollback of a failed cancel-on-move (JOBS review)

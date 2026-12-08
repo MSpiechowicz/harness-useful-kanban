@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::VERSION;
-use crate::model::{ActivityPage, Job, JobEventRow, JobState};
+use crate::model::{ActivityPage, Job, JobEventRow, JobPage, JobState};
 use crate::project::Project;
-use crate::store::{ActivityQuery, Actor, JobOutcome, Store, StoreError};
+use crate::store::{ActivityQuery, Actor, JobOutcome, JobQuery, Store, StoreError};
 use crate::validate;
 
 /// Where the MCP server is mounted.
@@ -90,6 +90,26 @@ struct DispatchJob {
     ticket: i64,
     /// The role to run the job as. The station's default when left out; the frontend for dev, the scout for spec.
     role: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CancelJob {
+    /// The job's id.
+    job: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct JobFilter {
+    /// Only the jobs of this ticket. Every job when left out.
+    ticket: Option<i64>,
+    /// Only the jobs in this state.
+    #[schemars(schema_with = "job_state_schema")]
+    state: Option<String>,
+    /// The id of the last job of the previous page (its `next_before`): only older jobs come back.
+    before: Option<i64>,
+    /// How many jobs to return, newest first. 50 when left out.
+    #[schemars(range(min = 1, max = 200))]
+    limit: Option<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -215,6 +235,14 @@ fn station_schema(_: &mut SchemaGenerator) -> Schema {
     schemars::json_schema!({
         "type": "string",
         "enum": Station::ALL.map(Station::as_str),
+    })
+}
+
+/// The states a job can be in, as the schema of `state`.
+fn job_state_schema(_: &mut SchemaGenerator) -> Schema {
+    schemars::json_schema!({
+        "type": "string",
+        "enum": JobState::ALL.map(JobState::as_str),
     })
 }
 
@@ -403,6 +431,21 @@ impl Kanban {
     )]
     async fn job_dispatch(&self, Parameters(args): Parameters<DispatchJob>) -> Result<CallToolResult, ErrorData> {
         reply(self.dispatch(args).await)
+    }
+
+    #[tool(
+        description = "List jobs, newest first, optionally only one ticket's or one state's — the same page the REST `GET /api/jobs` returns. A page that has more after it carries `next_before`; pass it as `before` for the next page.",
+        annotations(read_only_hint = true)
+    )]
+    async fn job_list(&self, Parameters(args): Parameters<JobFilter>) -> Result<CallToolResult, ErrorData> {
+        reply(self.list_jobs(args).await)
+    }
+
+    #[tool(
+        description = "Cancel a queued, running or parked job, freeing its seat. A job cancelled already is returned as it is and logs nothing; one that is done or failed is refused."
+    )]
+    async fn job_cancel(&self, Parameters(args): Parameters<CancelJob>) -> Result<CallToolResult, ErrorData> {
+        reply(self.cancel_job(args).await)
     }
 
     #[tool(
@@ -639,6 +682,35 @@ impl Kanban {
                     head,
                 },
             )
+            .await
+            .map_err(|error| job_failure(error, args.job))
+    }
+
+    /// The jobs, newest first, of one ticket or one state or all — the same page the REST `GET /api/jobs` returns.
+    async fn list_jobs(&self, args: JobFilter) -> Result<JobPage, Failure> {
+        let state = args
+            .state
+            .as_deref()
+            .map(|name| {
+                name.parse::<JobState>()
+                    .map_err(|error| Failure::Rejected(error.to_string()))
+            })
+            .transpose()?;
+
+        let query = JobQuery {
+            before: args.before,
+            limit: validate::page_size(args.limit)?,
+            ticket: args.ticket,
+            state,
+        };
+
+        Ok(self.store.jobs(query).await?)
+    }
+
+    /// Cancels a queued, running or parked job as `mcp`; a missing job is the caller's to fix.
+    async fn cancel_job(&self, args: CancelJob) -> Result<Job, Failure> {
+        self.store
+            .cancel_job(Actor::Mcp, args.job)
             .await
             .map_err(|error| job_failure(error, args.job))
     }

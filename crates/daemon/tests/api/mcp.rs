@@ -319,7 +319,7 @@ async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has(
 }
 
 #[tokio::test]
-async fn the_server_offers_exactly_the_sixteen_board_tools() {
+async fn the_server_offers_exactly_the_eighteen_board_tools() {
     let daemon = Daemon::new();
 
     let reply = send(&daemon, "tools/list", json!({})).await;
@@ -332,7 +332,9 @@ async fn the_server_offers_exactly_the_sixteen_board_tools() {
         [
             "activity_list",
             "board_list",
+            "job_cancel",
             "job_dispatch",
+            "job_list",
             "secret_list",
             "secret_request",
             "task_answer",
@@ -360,6 +362,7 @@ async fn the_server_offers_exactly_the_sixteen_board_tools() {
     assert_eq!(by_name("task_get")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("secret_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("ticket_list")["annotations"]["readOnlyHint"], true);
+    assert_eq!(by_name("job_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("ticket_move")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_route")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_spec")["annotations"]["idempotentHint"], true);
@@ -478,6 +481,91 @@ async fn job_dispatch_picks_the_role_that_serves_the_station() {
     walk_to(&daemon5, 1, "security_review").await;
     let security = parsed(&call(&daemon5, "job_dispatch", json!({ "ticket": 1 })).await);
     assert_eq!(security["role"], "security_reviewer");
+}
+
+#[tokio::test]
+async fn job_list_pages_the_jobs_like_the_rest_route() {
+    let daemon = Daemon::new();
+    daemon.create("A").await;
+    daemon.create("B").await;
+    walk_to(&daemon, 1, "dev").await;
+    walk_to(&daemon, 2, "dev").await;
+    parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
+    parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 2 })).await);
+
+    // All jobs, newest first — the same page the REST route returns.
+    let all = parsed(&call(&daemon, "job_list", json!({})).await);
+    let ids: Vec<i64> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, [2, 1]);
+    assert_eq!(all["next_before"], Value::Null);
+
+    let rest = json_body(daemon.send(without_body(authed("GET", "/api/jobs"))).await).await;
+    assert_eq!(all, rest);
+
+    // Filter by ticket and by state; page with before/limit.
+    let one = parsed(&call(&daemon, "job_list", json!({ "ticket": 1 })).await);
+    assert_eq!(one["items"].as_array().unwrap().len(), 1);
+    assert_eq!(one["items"][0]["ticket_id"], 1);
+
+    let queued = parsed(&call(&daemon, "job_list", json!({ "state": "queued", "limit": 1 })).await);
+    assert_eq!(queued["items"].as_array().unwrap().len(), 1);
+    assert_eq!(queued["next_before"], 2);
+    let next = parsed(&call(&daemon, "job_list", json!({ "state": "queued", "before": 2 })).await);
+    assert_eq!(next["items"][0]["id"], 1);
+    assert_eq!(next["next_before"], Value::Null);
+
+    // An unknown state is refused listing the six; a bad limit is refused.
+    let bad = call(&daemon, "job_list", json!({ "state": "limbo" })).await;
+    assert!(text(&bad).starts_with("unknown job state `limbo`"), "{}", text(&bad));
+    assert_refused(
+        &call(&daemon, "job_list", json!({ "limit": 0 })).await,
+        "the limit must be at least 1",
+    );
+}
+
+#[tokio::test]
+async fn job_cancel_cancels_a_job_as_mcp_and_refuses_a_finished_one() {
+    let (daemon, job) = daemon_with_running_job().await;
+
+    let cancelled = parsed(&call(&daemon, "job_cancel", json!({ "job": job })).await);
+    assert_eq!(cancelled["state"], "cancelled");
+
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "job.cancelled");
+    assert_eq!(rows[0]["actor"], "mcp");
+
+    // Cancelling again is a no-op that logs nothing; a missing job is a tool error.
+    let before = activity_rows(&daemon).await;
+    let again = parsed(&call(&daemon, "job_cancel", json!({ "job": job })).await);
+    assert_eq!(again["state"], "cancelled");
+    assert_eq!(activity_rows(&daemon).await, before);
+    assert_refused(
+        &call(&daemon, "job_cancel", json!({ "job": 42 })).await,
+        "job 42 was not found",
+    );
+
+    // A finished job cannot be cancelled.
+    let (daemon2, job2) = daemon_with_running_job().await;
+    parsed(
+        &call(
+            &daemon2,
+            "task_done",
+            json!({ "job": job2, "summary": "x", "head": "0123456789abcdef0123456789abcdef01234567" }),
+        )
+        .await,
+    );
+    let refused = call(&daemon2, "job_cancel", json!({ "job": job2 })).await;
+    assert_eq!(refused["isError"], true);
+    assert!(
+        text(&refused).contains("is done and cannot be cancelled"),
+        "{}",
+        text(&refused)
+    );
 }
 
 #[tokio::test]
