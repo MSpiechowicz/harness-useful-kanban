@@ -91,7 +91,12 @@ Milestones follow [design.md](design.md) section 15.
       now `station = t.station AND round = t.round`, so a bounced card shows no badge until the new round is
       dispatched (the badge is the seat working on the card now, design 11); the previous round's job stays visible
       in the ticket's Jobs list.
-- [ ] Tests: two truly concurrent dispatches (one 201, one 409) and a rollback of a failed cancel-on-move (JOBS review)
+- [x] Tests: two truly concurrent dispatches (one 201, one 409) and a rollback of a failed cancel-on-move (JOBS review).
+      Delivered 2026-12-08: `two_concurrent_dispatches_on_one_ticket_yield_one_201_and_one_409` fires two
+      `POST /api/jobs` together (one 201, one 409, exactly one `job.queued` row and one hub event), and
+      `a_refused_move_rolls_back_the_cancel_of_the_open_job` moves a ticket with a running job past the round cap:
+      the 409 leaves the job running on its seat, the ticket unmoved and the log unchanged — the cancel and the
+      move commit in one transaction.
 - [ ] Board: the Jobs list keeps the previous ticket's jobs until the new load returns; no "load more" past 50 jobs
       (JOBS review)
 

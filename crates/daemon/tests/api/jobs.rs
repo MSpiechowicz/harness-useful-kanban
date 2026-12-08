@@ -191,6 +191,88 @@ async fn a_missing_ticket_a_station_without_a_role_and_an_open_job_are_refused()
 }
 
 #[tokio::test]
+async fn two_concurrent_dispatches_on_one_ticket_yield_one_201_and_one_409() {
+    let daemon = Daemon::new();
+    let ticket = ticket_at(&daemon, "dev").await;
+    let mut live = daemon.state.store.subscribe();
+
+    // Fired together; the store serializes them on its connection, so exactly one queues and the other is a 409.
+    let body = json!({ "ticket": ticket });
+    let (first, second) = tokio::join!(post(&daemon, "/api/jobs", &body), post(&daemon, "/api/jobs", &body),);
+
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::CREATED, StatusCode::CONFLICT]);
+
+    let conflict = if first.0 == StatusCode::CONFLICT {
+        first.1
+    } else {
+        second.1
+    };
+    assert!(
+        conflict["message"]
+            .as_str()
+            .unwrap()
+            .contains("already has the open job #1/dev/r1"),
+        "{conflict}"
+    );
+
+    let (_, jobs) = get(&daemon, "/api/jobs").await;
+    assert_eq!(jobs["items"].as_array().unwrap().len(), 1, "exactly one job was queued");
+    assert_eq!(
+        kinds(&daemon, ticket).await,
+        ["ticket.created", "ticket.moved", "job.queued"]
+    );
+
+    // The hub saw the one job.queued row and nothing else.
+    let event = timeout(Duration::from_secs(5), live.recv()).await.unwrap().unwrap();
+    assert_eq!(event.activity.kind, "job.queued");
+    assert!(live.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_refused_move_rolls_back_the_cancel_of_the_open_job() {
+    let daemon = Daemon::new();
+    let ticket = ticket_at(&daemon, "dev").await;
+
+    // Bounce test -> dev twice to reach the cap (round r3, stored 2).
+    move_to(&daemon, ticket, "test").await;
+    move_to(&daemon, ticket, "dev").await;
+    move_to(&daemon, ticket, "test").await;
+    move_to(&daemon, ticket, "dev").await;
+
+    // A running job at test; moving back to dev past the cap is refused.
+    dispatch(&daemon, ticket).await;
+    move_to(&daemon, ticket, "test").await;
+    let job2 = dispatch(&daemon, ticket).await["id"].as_i64().unwrap();
+    claim(&daemon.state.store).await.unwrap();
+    assert_eq!(get(&daemon, &format!("/api/jobs/{job2}")).await.1["state"], "running");
+
+    let rows_before = kinds(&daemon, ticket).await;
+    let (status, body) = post(
+        &daemon,
+        &format!("/api/tickets/{ticket}/move"),
+        &json!({ "station": "dev" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        body["message"].as_str().unwrap().contains("round 3 of at most 3"),
+        "{body}"
+    );
+
+    // The whole move rolled back: the open job is still running on its seat, nothing was logged, the ticket did not move.
+    let job = get(&daemon, &format!("/api/jobs/{job2}")).await.1;
+    assert_eq!(job["state"], "running");
+    assert_eq!(job["seat"], "tester-1");
+    assert_eq!(kinds(&daemon, ticket).await, rows_before);
+
+    let fetched = get(&daemon, &format!("/api/tickets/{ticket}")).await.1;
+    assert_eq!(fetched["station"], "test");
+    assert_eq!(fetched["round"], 2);
+}
+
+#[tokio::test]
 async fn the_database_allows_one_open_job_per_ticket() {
     let daemon = Daemon::new();
     let ticket = ticket_at(&daemon, "dev").await;
