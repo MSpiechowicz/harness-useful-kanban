@@ -9,6 +9,7 @@ mod job_events;
 mod job_tokens;
 mod jobs;
 mod preferences;
+mod prs;
 mod sessions;
 mod tickets;
 
@@ -22,6 +23,7 @@ use tokio::sync::broadcast;
 
 pub use activity::Actor;
 pub use job_events::{MAX_EVENT_BYTES, MAX_EVENTS_PER_JOB};
+pub use prs::PrRow;
 
 use crate::db::{self, DbError};
 use crate::events::EventHub;
@@ -340,6 +342,31 @@ impl Store {
     /// on the board merges. None when no job of the ticket finished with a branch.
     pub async fn mergeable_branch(&self, ticket_id: i64) -> Result<Option<(String, Option<String>)>, StoreError> {
         self.run(move |conn, _| jobs::mergeable_branch(conn, ticket_id)).await
+    }
+
+    /// Opens (or replaces) the ticket's PR row as `open`.
+    pub async fn open_pr(&self, ticket_id: i64, number: i64, url: &str, head: &str) -> Result<(), StoreError> {
+        let url = url.to_owned();
+        let head = head.to_owned();
+
+        self.run(move |conn, _| prs::open(conn, ticket_id, number, &url, &head, now_millis())).await
+    }
+
+    /// Sets the ticket's PR row to `state` (`merged` or `closed`).
+    pub async fn set_pr_state(&self, ticket_id: i64, state: &str) -> Result<(), StoreError> {
+        let state = state.to_owned();
+
+        self.run(move |conn, _| prs::set_state(conn, ticket_id, &state, now_millis())).await
+    }
+
+    /// The ticket's PR row, when it has one.
+    pub async fn pr(&self, ticket_id: i64) -> Result<Option<PrRow>, StoreError> {
+        self.run(move |conn, _| prs::get(conn, ticket_id)).await
+    }
+
+    /// Every open PR whose ticket sits at `station`, oldest first — the poller's worklist.
+    pub async fn prs_open_at(&self, station: Station) -> Result<Vec<PrRow>, StoreError> {
+        self.run(move |conn, _| prs::open_at_station(conn, station.as_str())).await
     }
 
     /// Appends a `kind` activity row for the ticket at its current station, logged as the daemon's doing (the

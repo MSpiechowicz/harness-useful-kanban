@@ -79,9 +79,10 @@ pub async fn show(State(state): State<AppState>, Path(id): Path<String>) -> Resu
 /// [`harness_useful_kanban_protocol::MAX_ROUNDS`] rounds; past the cap the move is a 409 and the PM re-plans or
 /// escalates.
 ///
-/// Moving to `merge` is the plain-git forge's approval (design 10): the daemon merges the ticket's newest finished
-/// branch into the remote's base branch and pushes, then the ticket lands in `done` — or back in `dev` when the
-/// merge conflicts. 409 before the ticket moves when there is no `[project] repo` or no finished branch to merge.
+/// Moving to `merge` or `awaiting_approval` runs the forge (design 10, see [`crate::forge::flow`]): the plain forge
+/// merges the ticket's newest finished branch into the remote's base branch and pushes, then the ticket lands in
+/// `done` — or back in `dev` when the merge conflicts; an API forge (github) opens a PR at `awaiting_approval` and
+/// merges it through the API once a reviewer approves. 409 before the ticket moves when the forge's pre-checks fail.
 pub async fn move_to(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -89,8 +90,8 @@ pub async fn move_to(
 ) -> Result<Json<Ticket>, ApiError> {
     let id = parse_id(&id)?;
 
-    if body.station == Station::Merge {
-        // Refuse before the ticket moves, so a failed approval does not leave it stranded in `merge`.
+    if body.station == Station::Merge && !crate::forge::flow::has_api_forge(&state) {
+        // The plain forge: refuse before the ticket moves, so a failed approval does not leave it stranded in `merge`.
         state.store.ticket(id).await?;
 
         if state.project.repo.is_none() {
@@ -106,62 +107,12 @@ pub async fn move_to(
         }
     }
 
-    let ticket = state.store.move_ticket(Actor::User, id, body.station).await?;
-
-    if body.station == Station::Merge {
-        return Ok(Json(approve_merge(state, id).await?));
-    }
+    let ticket = crate::forge::flow::move_with_forge(&state, Actor::User, id, body.station)
+        .await
+        .map_err(|error| match error {
+            crate::forge::flow::FlowError::Conflict(message) => ApiError::Conflict(message),
+            crate::forge::flow::FlowError::Store(store) => ApiError::from(store),
+        })?;
 
     Ok(Json(ticket))
-}
-
-/// Merges the ticket's branch and pushes it (one merge at a time), then moves the ticket to `done`, or back to
-/// `dev` with a `forge.merge_failed` row when git refused. Either way a `forge.*` row tells the story.
-async fn approve_merge(state: AppState, id: i64) -> Result<Ticket, ApiError> {
-    let Some((branch, head)) = state.store.mergeable_branch(id).await? else {
-        return Err(ApiError::Conflict(format!(
-            "#{id} has no finished job with a branch to merge"
-        )));
-    };
-
-    let _guard = state.forge_lock.lock().await;
-    let project = (*state.project).clone();
-
-    match crate::forge::merge_and_push(&project, &branch).await {
-        Ok(merged) => {
-            state
-                .store
-                .log_forge(
-                    id,
-                    "forge.merged",
-                    format!(
-                        "Merged {} ({}) into {} on {} as {}",
-                        merged.branch, merged.head, project.base_branch, project.remote, merged.commit
-                    ),
-                    serde_json::json!({
-                        "branch": merged.branch,
-                        "head": merged.head,
-                        "commit": merged.commit,
-                        "remote": project.remote,
-                        "base_branch": project.base_branch,
-                    }),
-                )
-                .await?;
-
-            Ok(state.store.move_ticket(Actor::User, id, Station::Done).await?)
-        }
-        Err(reason) => {
-            state
-                .store
-                .log_forge(
-                    id,
-                    "forge.merge_failed",
-                    format!("Merging {branch} into {} failed: {reason}", project.base_branch),
-                    serde_json::json!({ "branch": branch, "head": head, "error": reason }),
-                )
-                .await?;
-
-            Ok(state.store.move_ticket(Actor::User, id, Station::Dev).await?)
-        }
-    }
 }

@@ -40,7 +40,7 @@ describe('Projects settings', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
-        jsonResponse({ repo: null, base_ref: 'HEAD', remote: 'origin', base_branch: 'main', secrets: [], config_file: null }),
+        jsonResponse({ repo: null, base_ref: 'HEAD', remote: 'origin', base_branch: 'main', secrets: [], forge: 'plain', config_file: null }),
       ),
     );
 
@@ -48,6 +48,36 @@ describe('Projects settings', () => {
 
     expect(await screen.findByText(/none set/i)).toBeInTheDocument();
     expect(screen.getByText(/none declared/i)).toBeInTheDocument();
+    expect(screen.getByText(/plain git/i)).toBeInTheDocument();
+  });
+
+  it('shows the github forge settings, the token as a reference only', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({
+          repo: '/home/me/app',
+          base_ref: 'HEAD',
+          remote: 'origin',
+          base_branch: 'main',
+          secrets: [],
+          forge: 'github',
+          slug: 'me/app',
+          token: 'env://GITHUB_TOKEN',
+          api: 'https://github.example.com/api/v3',
+          reviewers: ['alice'],
+          config_file: '/home/me/config.toml',
+        }),
+      ),
+    );
+
+    render(Projects);
+
+    expect(await screen.findByText(/GitHub — me\/app/)).toBeInTheDocument();
+    expect(screen.getByText(/github\.example\.com/)).toBeInTheDocument();
+    expect(screen.getByText('env://GITHUB_TOKEN')).toBeInTheDocument();
+    expect(screen.getByText('alice')).toBeInTheDocument();
+    expect(screen.getByText(/opens a PR/i)).toBeInTheDocument();
   });
 });
 

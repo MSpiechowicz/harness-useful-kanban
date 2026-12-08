@@ -140,7 +140,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 14);
+    assert_eq!(db::supported_version(), 15);
 }
 
 #[test]
@@ -761,4 +761,54 @@ fn migration_fourteen_adds_env_to_the_squad_and_jobs_tables() {
     )
     .unwrap();
     assert!(conn.execute("UPDATE jobs SET env = 'nope' WHERE id = 1", []).is_err());
+}
+
+#[test]
+fn migration_fifteen_creates_the_prs_table_and_keeps_the_tickets() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+        include_str!("../../src/db/migrations/006_spec.sql"),
+        include_str!("../../src/db/migrations/007_stations.sql"),
+        include_str!("../../src/db/migrations/008_route.sql"),
+        include_str!("../../src/db/migrations/009_roles.sql"),
+        include_str!("../../src/db/migrations/010_squad.sql"),
+        include_str!("../../src/db/migrations/011_labels.sql"),
+        include_str!("../../src/db/migrations/012_limits.sql"),
+        include_str!("../../src/db/migrations/013_job_tokens.sql"),
+        include_str!("../../src/db/migrations/014_env.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'awaiting_approval', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 14).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    // The prs table is there with its state check, and the ticket survived.
+    conn.execute(
+        "INSERT INTO prs (ticket_id, number, url, head, state, created_at, updated_at)
+         VALUES (1, 7, 'https://github.com/o/r/pull/7', 'abc', 'open', 1, 1)",
+        [],
+    )
+    .unwrap();
+    assert!(conn.execute("UPDATE prs SET state = 'nope' WHERE ticket_id = 1", []).is_err());
+
+    let title: String = conn
+        .query_row("SELECT title FROM tickets WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(title, "T");
 }

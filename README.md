@@ -125,12 +125,33 @@ A ticket has one open job at a time, and moving the ticket cancels its open job.
 
 ### Approve on the board (plain-git forge)
 
-With no forge adapter, approval happens on the board: moving a ticket to **Merge** makes the daemon merge the ticket's
-newest finished job's branch (`kanban/<ticket>`) into the remote's `base_branch` and push it. The merge runs in a
-temporary worktree, so your own checkout is never touched, and one merge runs at a time. The ticket then lands in
-**Done** with a `forge.merged` row in its timeline; a conflict or a rejected push sends it back to **Dev** with a
-`forge.merge_failed` row. The move is refused with 409 when no `[project] repo` is set, or when no job of the ticket
-has finished with a branch.
+With `forge = "plain"` (the default), approval happens on the board: moving a ticket to **Merge** makes the daemon
+merge the ticket's newest finished job's branch (`kanban/<ticket>`) into the remote's `base_branch` and push it. The
+merge runs in a temporary worktree, so your own checkout is never touched, and one merge runs at a time. The ticket
+then lands in **Done** with a `forge.merged` row in its timeline; a conflict or a rejected push sends it back to
+**Dev** with a `forge.merge_failed` row. The move is refused with 409 when no `[project] repo` is set, or when no job
+of the ticket has finished with a branch.
+
+### Approve on GitHub (the GitHub forge)
+
+```toml
+[project]
+repo = "/home/me/app"          # the local clone the runners work in; `remote` points at GitHub
+forge = "github"
+slug = "me/app"                # owner/repo on the forge
+token = "env://GITHUB_TOKEN"   # a secret reference, never a value; v0 resolves env://NAME from the daemon's environment
+# api = "https://github.example.com/api/v3"   # GitHub Enterprise
+# reviewers = ["alice"]        # whose PR review approves; empty means any reviewer but the bot itself
+```
+
+Moving a ticket to **Awaiting approval** (on the board or with the PM's `ticket_move` over MCP) pushes the ticket's
+branch to `remote` and opens a pull request titled `#<id> <title>` with the description, spec and acceptance as its
+body; the card links the PR. Every 10 s the daemon reads the PR's reviews and checks: an approval from a configured
+reviewer on the current head commit with green checks merges the PR through the GitHub API (`forge.merged`, ticket to
+**Done**); "request changes" sends the ticket back to **Dev** in a new round with the reviewer's comments as findings
+(`forge.changes_requested`); a merge conflict is `forge.merge_failed` back to **Dev**. Moving to **Merge** by hand
+merges only an already-approved PR and is a 409 otherwise. Webhooks (so approval is seen at once) come later; polling
+is the fallback. The token's value never leaves the daemon: it is sent only as the API's `Authorization` header.
 
 ## Connect a runner
 

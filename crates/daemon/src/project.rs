@@ -47,6 +47,30 @@ pub enum ProjectError {
         "`project.secrets` must be at most {MAX_SECRETS} references, each 1 to {MAX_REF_CHARS} characters without whitespace, not starting with `-`"
     )]
     Secrets,
+
+    #[error("`project.forge` must be `plain` or `github`, not `{0}`")]
+    Forge(String),
+
+    #[error("`project.forge = \"github\"` needs `project.slug` as `owner/repo`")]
+    SlugMissing,
+
+    #[error("`project.slug` must be `owner/repo`: two parts of 1 to 100 characters of letters, digits and `. _ -`, not starting with `-`")]
+    Slug,
+
+    #[error("`project.forge = \"github\"` needs `project.token`, a secret reference like `env://GITHUB_TOKEN`")]
+    TokenMissing,
+
+    #[error("`project.token` must be a reference the daemon can take as one argument, 1 to {MAX_REF_CHARS} characters without whitespace, not starting with `-`")]
+    Token,
+
+    #[error("`project.api` must start with `http://` or `https://`, be at most {MAX_API_CHARS} characters and hold no whitespace")]
+    Api,
+
+    #[error("`project.reviewers` must be at most {MAX_REVIEWERS} logins of 1 to {MAX_REVIEWER_CHARS} characters without whitespace, not starting with `-`")]
+    Reviewers,
+
+    #[error("`project.slug`, `project.token`, `project.api` and `project.reviewers` need `project.forge = \"github\"`")]
+    GitHubKeysOnPlain,
 }
 
 /// The repository jobs work in, and where approved tickets are merged and pushed.
@@ -60,6 +84,8 @@ pub struct Project {
     pub base_branch: String,
     /// The secret references the project declares, names only (`op://…`, `vault://…#…`); values never live here.
     pub secrets: Vec<String>,
+    /// The forge an approved ticket goes through: plain git (the board merge) or an API adapter.
+    pub forge: ForgeKind,
 }
 
 impl Default for Project {
@@ -70,9 +96,45 @@ impl Default for Project {
             remote: DEFAULT_REMOTE.to_owned(),
             base_branch: DEFAULT_BASE_BRANCH.to_owned(),
             secrets: Vec::new(),
+            forge: ForgeKind::Plain,
         }
     }
 }
+
+/// The forge approval goes through (design 10).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ForgeKind {
+    /// No forge API: approving on the board makes the daemon merge and push itself.
+    #[default]
+    Plain,
+    /// The GitHub API (github.com or GitHub Enterprise through `api`).
+    GitHub(GitHubProject),
+}
+
+/// The `[project]` settings of the GitHub forge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubProject {
+    /// The forge repository as `owner/repo`.
+    pub slug: String,
+    /// The secret reference the forge token is resolved from, `env://NAME`; a reference, never a value (design 9).
+    pub token: String,
+    /// The API base, `https://api.github.com` unless GitHub Enterprise.
+    pub api: String,
+    /// The logins whose PR review approves a ticket; empty means any reviewer but the bot itself.
+    pub reviewers: Vec<String>,
+}
+
+/// The default GitHub API base.
+pub const DEFAULT_GITHUB_API: &str = "https://api.github.com";
+
+/// The most reviewer logins in `reviewers`.
+pub const MAX_REVIEWERS: usize = 32;
+
+/// The longest reviewer login, in characters.
+pub const MAX_REVIEWER_CHARS: usize = 64;
+
+/// The longest forge API URL, in characters.
+pub const MAX_API_CHARS: usize = 2_000;
 
 /// The `[project]` table as the file writes it.
 #[derive(Debug, Default, Deserialize)]
@@ -83,6 +145,11 @@ pub(crate) struct ProjectFile {
     remote: Option<String>,
     base_branch: Option<String>,
     secrets: Option<Vec<String>>,
+    forge: Option<String>,
+    slug: Option<String>,
+    token: Option<String>,
+    api: Option<String>,
+    reviewers: Option<Vec<String>>,
 }
 
 impl ProjectFile {
@@ -121,14 +188,95 @@ impl ProjectFile {
             return Err(ProjectError::Secrets);
         }
 
+        let forge = resolve_forge(self.forge, self.slug, self.token, self.api, self.reviewers)?;
+
         Ok(Project {
             repo: self.repo,
             base_ref,
             remote,
             base_branch,
             secrets,
+            forge,
         })
     }
+}
+
+/// Resolves the forge settings: `plain` takes none of the github keys, `github` needs `slug` and `token`.
+fn resolve_forge(
+    forge: Option<String>,
+    slug: Option<String>,
+    token: Option<String>,
+    api: Option<String>,
+    reviewers: Option<Vec<String>>,
+) -> Result<ForgeKind, ProjectError> {
+    let github_keys = slug.is_some() || token.is_some() || api.is_some() || reviewers.is_some();
+
+    match forge.as_deref() {
+        None | Some("plain") => {
+            if github_keys {
+                return Err(ProjectError::GitHubKeysOnPlain);
+            }
+
+            Ok(ForgeKind::Plain)
+        }
+        Some("github") => {
+            let slug = slug.ok_or(ProjectError::SlugMissing)?;
+
+            if !is_slug(&slug) {
+                return Err(ProjectError::Slug);
+            }
+
+            let token = token.ok_or(ProjectError::TokenMissing)?;
+
+            if !is_ref_name(&token) {
+                return Err(ProjectError::Token);
+            }
+
+            let api = match api {
+                None => DEFAULT_GITHUB_API.to_owned(),
+                Some(api)
+                    if (api.starts_with("http://") || api.starts_with("https://"))
+                        && api.chars().count() <= MAX_API_CHARS
+                        && !api.chars().any(|c| c.is_whitespace() || c.is_control()) =>
+                {
+                    api
+                }
+                Some(_) => return Err(ProjectError::Api),
+            };
+
+            let reviewers = reviewers.unwrap_or_default();
+
+            if reviewers.len() > MAX_REVIEWERS || reviewers.iter().any(|name| !is_ref_name(name) || name.chars().count() > MAX_REVIEWER_CHARS) {
+                return Err(ProjectError::Reviewers);
+            }
+
+            Ok(ForgeKind::GitHub(GitHubProject {
+                slug,
+                token,
+                api,
+                reviewers,
+            }))
+        }
+        Some(other) => Err(ProjectError::Forge(other.to_owned())),
+    }
+}
+
+/// True for an `owner/repo` slug.
+fn is_slug(slug: &str) -> bool {
+    let mut parts = slug.split('/');
+    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+
+    let part = |text: &str| {
+        (1..=100).contains(&text.chars().count())
+            && !text.starts_with('-')
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+
+    part(owner) && part(repo)
 }
 
 /// True for a ref a runner can pass to git as one argument: no blanks or control characters, not an option.

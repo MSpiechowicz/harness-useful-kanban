@@ -115,6 +115,8 @@ export interface TicketSummary {
   round: number;
   updated_at: string;
   job: JobBadge | null;
+  /** The ticket's pull request on a forge, once one is open (design 10); the card links it. */
+  pr?: { number: number; url: string } | null;
 }
 
 export interface Ticket extends TicketSummary {
@@ -225,6 +227,16 @@ export interface ProjectInfo {
   base_branch: string;
   /** The declared secret references, names only. */
   secrets: string[];
+  /** The forge approval goes through: `plain` or `github`. */
+  forge: string;
+  /** The github forge's `owner/repo`. */
+  slug?: string;
+  /** The forge token's secret reference; the value never leaves the daemon. */
+  token?: string;
+  /** The github API base (GitHub Enterprise), when set. */
+  api?: string;
+  /** The logins whose PR review approves a ticket; empty means any reviewer but the bot. */
+  reviewers?: string[];
   config_file: string | null;
 }
 

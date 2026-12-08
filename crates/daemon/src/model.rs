@@ -22,6 +22,16 @@ pub struct TicketSummary {
     /// The newest job at the ticket's current station in its current round, in any state; none before the first
     /// dispatch of the round (after a rework bounce, until the ticket is dispatched again).
     pub job: Option<JobBadge>,
+    /// The ticket's pull request on a forge, once one is open (design 10); the card links it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr: Option<PrBadge>,
+}
+
+/// What a card shows of a ticket's pull request.
+#[derive(Debug, Clone, Serialize)]
+pub struct PrBadge {
+    pub number: i64,
+    pub url: String,
 }
 
 /// What a card shows of a job.

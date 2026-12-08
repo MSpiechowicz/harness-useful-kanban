@@ -43,28 +43,18 @@ pub fn is_mcp_path(path: &str) -> bool {
 ///
 /// rmcp checks the `Host` and `Origin` headers itself, but only against its own allowlists. Both are switched off
 /// here: [`crate::auth::guard`] has already refused a foreign `Host` or `Origin` by the daemon's own rules.
-pub fn service(
-    store: Store,
-    project: Arc<Project>,
-    max_body: usize,
-) -> StreamableHttpService<Kanban, NeverSessionManager> {
-    service_with_scope(store, project, max_body, Scope::Master)
+pub fn service(state: AppState, max_body: usize) -> StreamableHttpService<Kanban, NeverSessionManager> {
+    service_with_scope(state, max_body, Scope::Master)
 }
 
-/// The MCP service for `store` with only `job_id`'s task tools (design 6), for a request that came in with the
-/// job's scoped token.
-pub fn scoped_service(
-    store: Store,
-    project: Arc<Project>,
-    max_body: usize,
-    job_id: i64,
-) -> StreamableHttpService<Kanban, NeverSessionManager> {
-    service_with_scope(store, project, max_body, Scope::Job(job_id))
+/// The MCP service with only `job_id`'s task tools (design 6), for a request that came in with the job's scoped
+/// token.
+pub fn scoped_service(state: AppState, max_body: usize, job_id: i64) -> StreamableHttpService<Kanban, NeverSessionManager> {
+    service_with_scope(state, max_body, Scope::Job(job_id))
 }
 
 fn service_with_scope(
-    store: Store,
-    project: Arc<Project>,
+    state: AppState,
     max_body: usize,
     scope: Scope,
 ) -> StreamableHttpService<Kanban, NeverSessionManager> {
@@ -78,8 +68,9 @@ fn service_with_scope(
     StreamableHttpService::new(
         move || {
             Ok(Kanban {
-                store: store.clone(),
-                project: project.clone(),
+                store: state.store.clone(),
+                project: state.project.clone(),
+                state: state.clone(),
                 scope,
             })
         },
@@ -94,8 +85,8 @@ pub async fn entry(state: AppState, scope: McpScope, max_body: usize, request: R
     use tower::ServiceExt as _;
 
     let service = match scope {
-        McpScope::Master => service(state.store.clone(), state.project.clone(), max_body),
-        McpScope::Job(job_id) => scoped_service(state.store.clone(), state.project.clone(), max_body, job_id),
+        McpScope::Master => service(state.clone(), max_body),
+        McpScope::Job(job_id) => scoped_service(state.clone(), max_body, job_id),
     };
 
     match service.oneshot(request).await {
@@ -118,6 +109,8 @@ enum Scope {
 pub struct Kanban {
     store: Store,
     project: Arc<Project>,
+    /// The whole state, for the forge flow on moves to `awaiting_approval` and `merge` (design 10).
+    state: AppState,
     scope: Scope,
 }
 
@@ -601,10 +594,14 @@ impl Kanban {
             )));
         }
 
-        self.store
-            .move_ticket(Actor::Mcp, args.id, station)
+        // The forge runs on `awaiting_approval` and `merge` too (design 10): an API forge opens the PR, the plain
+        // forge merges and pushes — the same as a move by hand on the board.
+        crate::forge::flow::move_with_forge(&self.state, Actor::Mcp, args.id, station)
             .await
-            .map_err(|error| ticket_failure(error, args.id))
+            .map_err(|error| match error {
+                crate::forge::flow::FlowError::Conflict(message) => Failure::Rejected(message),
+                crate::forge::flow::FlowError::Store(store) => ticket_failure(store, args.id),
+            })
     }
 
     /// Sets the ticket's route after validating it: the stations must be in train order, starting at the station

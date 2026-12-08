@@ -84,6 +84,16 @@
       <p class="font-mono text-xs text-fg-3">#{id}</p>
       {#if shown}
         <h2 class="mt-1 text-lg break-words">{shown.title}</h2>
+        {#if shown.pr}
+          <a
+            href={shown.pr.url}
+            target="_blank"
+            rel="noreferrer"
+            class="mt-1 inline-block font-mono text-xs text-accent-text underline-offset-2 hover:underline"
+          >
+            PR #{shown.pr.number}
+          </a>
+        {/if}
       {/if}
     </div>
 

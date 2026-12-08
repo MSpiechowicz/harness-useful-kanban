@@ -4,6 +4,7 @@ mod activity;
 mod auth;
 mod events;
 mod forge;
+mod forge_github;
 mod job_events;
 mod jobs;
 mod mcp;

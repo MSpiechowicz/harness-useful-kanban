@@ -6,6 +6,8 @@
 //! `--no-ff` and the result is pushed as `HEAD:refs/heads/<base_branch>`. Every git is killed when it takes too long,
 //! and hooks and fsmonitor are switched off: this is the user's own repository, but a merge must not run anything the
 //! repository asks for.
+//!
+//! This module also pushes a job's branch to the remote before a forge adapter opens a PR for it.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -207,6 +209,50 @@ pub async fn merge_and_push(project: &Project, branch: &str) -> Result<Merged, S
         head,
         commit,
     })
+}
+
+/// Pushes `branch` to the remote, so a forge adapter can open a PR for it. The branch is what the ticket's job
+/// committed in its worktree (the worktree is gone by then, but the branch stayed in the repository).
+pub async fn push_branch(project: &Project, branch: &str) -> Result<(), String> {
+    check_name("branch", branch)?;
+
+    let Some(repo) = project.repo.as_deref() else {
+        return Err("no [project] repo is configured".to_owned());
+    };
+
+    if !repo.is_absolute() || !repo.is_dir() {
+        return Err(format!(
+            "the repository {} is not a folder on this machine",
+            repo.display()
+        ));
+    }
+
+    let work = tempfile::tempdir().map_err(|error| format!("cannot make a temporary folder: {error}"))?;
+    let hooks_dir = work.path().join(".no-hooks");
+    tokio::fs::create_dir(&hooks_dir)
+        .await
+        .map_err(|error| format!("cannot make {}: {error}", hooks_dir.display()))?;
+
+    let git = Git {
+        repo: repo.to_owned(),
+        hooks_dir,
+    };
+
+    let pushed = git
+        .run(
+            None,
+            REMOTE_TIMEOUT,
+            &["push", &project.remote, &format!("refs/heads/{branch}:refs/heads/{branch}")],
+        )
+        .await?;
+
+    match pushed {
+        Some(_) => Ok(()),
+        None => Err(format!(
+            "the remote {} refused the push of {branch}",
+            project.remote
+        )),
+    }
 }
 
 /// How the forge runs git: a minimal environment, no prompts, hooks and fsmonitor off, in the project repository

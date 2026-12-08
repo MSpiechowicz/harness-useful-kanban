@@ -214,7 +214,19 @@ Milestones follow [design.md](design.md) section 15.
       environment (docker included), are masked (`***`) out of every event, summary and error the runner streams
       back, and an unresolvable reference fails the job before the agent starts. `secret_request` still logs the
       name only. Accepted limit, per the design: an agent can read its own container, so the protection is scope
-- [ ] Forge adapters: GitHub, Gitea/Forgejo, GitLab (WS, design 10)
+- [x] Forge adapter: GitHub (WS, design 10). Delivered 2026-12-08: `[project] forge = "github"` with `slug`,
+      `token` (a secret reference, `env://NAME` only on the daemon in v0), `api` (GH Enterprise) and `reviewers`;
+      migration 015 adds the `prs` table and the card links the PR. Moving a ticket to `awaiting_approval` pushes its
+      branch and opens the PR (REST and MCP moves both); a poller (10 s) merges it through the API once a configured
+      reviewer approves on the current head with green checks (`forge.merged`, ticket to `done`), and "request
+      changes" bounces it to `dev` in a new round with the reviewer's comments as findings (`forge.changes_requested`);
+      a forge-side conflict is `forge.merge_failed` back to `dev`. Moving to `merge` by hand merges only an approved
+      PR, else 409. Plan: [plan-v3-forge-github.md](plan-v3-forge-github.md). Webhooks are the fallback's counterpart
+      below.
+- [ ] Forge adapters: Gitea/Forgejo (Gitea API, covers Codeberg), GitLab (WS, design 10) — same `forge::Forge`
+      interface
+- [ ] Forge webhooks: `verify_webhook` plus a `/webhooks/<forge>` endpoint with signature verification, so approval
+      is seen at once instead of on the next poll (WS, design 10)
 - [ ] Team databases, multi-user sign-in (WS, design 12)
 - [ ] CLI container images (WS, design 14)
 - [ ] `release.yml`, `.releaserc.json`, `set-version.ts`, install scripts (WS, design 14)

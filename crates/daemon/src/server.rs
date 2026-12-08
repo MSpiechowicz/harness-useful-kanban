@@ -38,6 +38,9 @@ pub enum ServeError {
     #[error(transparent)]
     Database(#[from] DbError),
 
+    #[error("the forge token cannot be resolved: {0}")]
+    ForgeToken(String),
+
     #[error(transparent)]
     Store(#[from] StoreError),
 
@@ -80,11 +83,27 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         })?;
     tracing::info!("listening on http://{}", listener.local_addr()?);
 
+    // An API forge needs its token; resolve the reference once now, so a typo fails the start instead of the
+    // first approval (the adapters re-resolve per call).
+    if let crate::project::ForgeKind::GitHub(github) = &config.project.forge {
+        crate::secrets::resolve(&github.token, &|name| std::env::var(name).ok())
+            .map_err(ServeError::ForgeToken)?;
+    }
+
     let shutdown = Shutdown::new();
     let state = AppState::new(store, token, config.listen, shutdown.clone())
         .with_project(config.project.clone())
         .with_config_file(config.config_file.clone())
         .with_data_dir(config.data_dir.clone());
+
+    // Watch open PRs on an API forge until the daemon stops.
+    let poller = if crate::forge::flow::has_api_forge(&state) {
+        tracing::info!("polling the forge for PR approvals every 10 s");
+
+        Some(crate::forge::flow::spawn_poller(state.clone()))
+    } else {
+        None
+    };
 
     axum::serve(listener, crate::app(state))
         .with_graceful_shutdown(async move {
@@ -95,6 +114,10 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
             shutdown.trigger();
         })
         .await?;
+
+    if let Some(poller) = poller {
+        poller.abort();
+    }
 
     Ok(())
 }

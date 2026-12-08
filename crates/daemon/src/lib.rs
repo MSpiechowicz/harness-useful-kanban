@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod model;
 pub mod project;
 pub mod runner;
+pub mod secrets;
 pub mod server;
 pub mod squad;
 pub mod state;

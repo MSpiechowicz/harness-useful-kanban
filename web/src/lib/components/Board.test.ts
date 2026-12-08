@@ -145,3 +145,28 @@ describe('job badge', () => {
     expect(card(1).querySelector(`[data-job-state="${state}"]`)).not.toBeNull();
   });
 });
+
+describe('pr badge', () => {
+  it('shows the PR number on the card when the ticket has one, opening the PR on click', async () => {
+    board.stations = snapshot([
+      ticket(1, 'awaiting_approval', { pr: { number: 7, url: 'https://github.com/o/r/pull/7' } }),
+    ]).stations;
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    render(Board);
+
+    const link = card(1).querySelector('[role="link"]');
+    expect(link).not.toBeNull();
+    expect(link).toHaveTextContent('PR #7');
+
+    await fireEvent.click(link!);
+    expect(open).toHaveBeenCalledWith('https://github.com/o/r/pull/7', '_blank', 'noopener');
+  });
+
+  it('shows no PR badge when the ticket has none', () => {
+    board.stations = snapshot([ticket(1, 'dev')]).stations;
+    render(Board);
+
+    expect(card(1).querySelector('[role="link"]')).toBeNull();
+  });
+});

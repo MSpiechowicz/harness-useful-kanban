@@ -28,4 +28,26 @@
       <span class="sr-only">job {STATE_LABELS[ticket.job.state].toLowerCase()}</span>
     </span>
   {/if}
+  {#if ticket.pr}
+    <span class="mt-2 block text-xs">
+      <span
+        role="link"
+        tabindex="-1"
+        title="Open the pull request in a new tab"
+        class="cursor-pointer font-mono text-accent-text underline-offset-2 hover:underline"
+        onclick={(event) => {
+          event.stopPropagation();
+          window.open(ticket.pr!.url, '_blank', 'noopener');
+        }}
+        onkeydown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.stopPropagation();
+            window.open(ticket.pr!.url, '_blank', 'noopener');
+          }
+        }}
+      >
+        PR #{ticket.pr.number}
+      </span>
+    </span>
+  {/if}
 </a>

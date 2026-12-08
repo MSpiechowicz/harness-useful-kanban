@@ -7,23 +7,24 @@ use serde_json::json;
 use super::StoreError;
 use super::activity::{self, Actor, NewActivity};
 use super::jobs::{self, parsed};
-use crate::model::{ActivityEvent, Board, BoardStation, JobBadge, JobState, Ticket, TicketSummary, rfc3339};
+use crate::model::{ActivityEvent, Board, BoardStation, JobBadge, JobState, PrBadge, Ticket, TicketSummary, rfc3339};
 use crate::squad::Squad;
 
 /// The columns [`summary_from_row`] reads, from `tickets t` with [`SUMMARY_JOIN`]: the ticket, then the badge of its
-/// newest job at its current station in its current round.
+/// newest job at its current station in its current round, then its PR on a forge, when one is open.
 pub(super) const SUMMARY_COLUMNS: &str =
-    "t.id, t.title, t.station, t.round, t.updated_at, j.id, j.station, j.round, j.attempt, j.role, j.seat, j.state";
+    "t.id, t.title, t.station, t.round, t.updated_at, j.id, j.station, j.round, j.attempt, j.role, j.seat, j.state, p.number, p.url";
 
 /// How many columns [`SUMMARY_COLUMNS`] has.
-const SUMMARY_WIDTH: usize = 12;
+const SUMMARY_WIDTH: usize = 14;
 
 /// Joins the job whose badge a card shows: the newest at the ticket's current station in its current round, in any
 /// state. A ticket that moved to another station shows none, and so does one that bounced back to dev into a new
 /// round before a job of that round was dispatched — the badge is the seat working on the card now, not the last
-/// round's job.
+/// round's job. Also joins the ticket's PR row, for the link on the card.
 pub(super) const SUMMARY_JOIN: &str = "LEFT JOIN jobs j ON j.id =
-    (SELECT MAX(id) FROM jobs WHERE ticket_id = t.id AND station = t.station AND round = t.round)";
+    (SELECT MAX(id) FROM jobs WHERE ticket_id = t.id AND station = t.station AND round = t.round)
+    LEFT JOIN prs p ON p.ticket_id = t.id";
 
 /// What a mutation changed: the ticket afterwards, and the row it logged (none when nothing changed).
 pub(super) struct Created {
@@ -519,6 +520,17 @@ pub(super) fn summary_from_row(row: &Row<'_>, offset: usize) -> rusqlite::Result
         round: row.get(offset + 3)?,
         updated_at: rfc3339(row.get(offset + 4)?),
         job: badge_from_row(row, offset + 5, id)?,
+        pr: pr_from_row(row, offset + 12),
+    })
+}
+
+/// The PR columns of [`SUMMARY_COLUMNS`]: none when the ticket has no PR.
+fn pr_from_row(row: &Row<'_>, offset: usize) -> Option<PrBadge> {
+    let number: Option<i64> = row.get(offset).ok()?;
+
+    number.map(|number| PrBadge {
+        number,
+        url: row.get(offset + 1).unwrap_or_default(),
     })
 }
 
