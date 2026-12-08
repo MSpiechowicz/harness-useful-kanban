@@ -283,6 +283,20 @@ async fn a_refusal_ends_the_runner_with_the_daemons_message() {
     assert!(error.to_string().contains("Update the runner"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_work_folder_locked_by_another_runner_ends_this_one_before_it_connects() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let _held = harness_useful_runner::lock::acquire(work.path()).unwrap();
+
+    let (runner, _stop) = spawn_runner(settings(&mock, some_program(), &work));
+
+    let error = timeout(WAIT, runner).await.unwrap().unwrap().unwrap_err();
+    assert!(matches!(error, RunError::WorkDir(_)), "{error}");
+    assert!(error.to_string().contains("locked by another runner"), "{error}");
+}
+
 #[tokio::test]
 async fn a_rejected_token_ends_the_runner() {
     for status in [401, 403] {

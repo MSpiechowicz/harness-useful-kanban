@@ -26,6 +26,8 @@ const STDERR_WAIT: Duration = Duration::from_secs(2);
 #[derive(Debug)]
 pub struct Shared {
     pub work_dir: PathBuf,
+    /// The lock that keeps this the only runner on `work_dir`; held until the runner exits.
+    pub _lock: crate::lock::WorkDirLock,
     pub claude: PathBuf,
     pub floor: Floor,
     /// The environment the agent gets, already cut down to what it may see.

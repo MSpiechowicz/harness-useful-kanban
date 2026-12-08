@@ -108,8 +108,11 @@ Milestones follow [design.md](design.md) section 15.
 - [ ] The Bash git allowlist is convenience, not containment: the agent's own `git add`/`git commit` still run the
       repo's filters and hooks, and Edit/Write/Bash limits are Claude's permission checks, not a sandbox. Real
       containment needs the docker/sandbox runtime (RUNNER review)
-- [ ] Two runners sharing one work-dir can race on `.pids`, `release_branch` and `worktree prune`; lock the work-dir
-      per runner (RUNNER review)
+- [x] Two runners sharing one work-dir can race on `.pids`, `release_branch` and `worktree prune`; lock the work-dir
+      per runner (RUNNER review). Delivered 2026-12-08: the runner takes an exclusive non-blocking `flock` on
+      `<work-dir>/.lock` at start (`lock::acquire`, held in `Shared` for the process's life, so SIGKILL releases it);
+      a second runner on the same folder exits with `RunError::WorkDir` naming the holder's pid from the file. Off
+      Unix there is no `flock` and the folder is not locked. (nix gained the `fs` feature.)
 - [ ] Aborted jobs leave their worktree until the same branch runs again; at runner start, after `pids::sweep`,
       remove clean `job-*` worktrees this runner does not hold (RUNNER review)
 - [ ] Repos with real submodules never get job worktrees auto-removed (kept with the nested-repo reason) (RUNNER review)

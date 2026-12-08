@@ -40,7 +40,8 @@ pub fn usage() -> String {
          \x20 --daemon <url>             the daemon, on this machine (default {DEFAULT_URL}, or {ENV_URL})\n\
          \x20 --token-file <path>        the file that holds the daemon's token (the token itself goes in HARNESS_KANBAN_TOKEN)\n\
          \x20 --claude <path>            the claude program (default: claude)\n\
-         \x20 --work-dir <path>          where jobs make their worktrees (default: <data folder>/{APP_FOLDER}/work)\n\
+         \x20 --work-dir <path>          where jobs make their worktrees (default: <data folder>/{APP_FOLDER}/work);\n\
+         \x20                             one runner per folder: the folder is locked while this one runs\n\
          \x20 --allow-bypass             the safety floor: allow a job to ask for the bypassPermissions permission mode\n\
          \n\
          What an agent may do beyond the safe defaults is configured per role on the daemon's board\n\

@@ -77,8 +77,12 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
     let token = settings.token.load()?;
     let url = settings.daemon.runner_url();
 
+    // One runner per work folder: the lock is held until this process exits, so a killed runner never blocks the next.
+    let lock = crate::lock::acquire(&settings.work_dir).map_err(RunError::WorkDir)?;
+
     let shared = Arc::new(Shared {
         work_dir: settings.work_dir,
+        _lock: lock,
         claude: settings.claude,
         floor: settings.floor,
         env: child_env(&settings.env),

@@ -12,6 +12,7 @@ pub mod env;
 pub mod git;
 mod job;
 pub mod lines;
+pub mod lock;
 pub mod pids;
 pub mod process;
 pub mod stream;
@@ -54,6 +55,10 @@ pub enum RunError {
 
     #[error(transparent)]
     Token(#[from] TokenError),
+
+    /// The work folder is not ours: another runner holds its lock, or it cannot be made.
+    #[error("{0}")]
+    WorkDir(String),
 }
 
 /// Serves the daemon until `shutdown` completes (then `Ok`) or the daemon refuses this runner (then the error). A lost
