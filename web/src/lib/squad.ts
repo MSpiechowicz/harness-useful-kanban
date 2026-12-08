@@ -9,6 +9,7 @@ import type {
   RuntimeKind,
   SquadPayload,
 } from '$lib/api/types';
+import { ROLE_LABELS } from '$lib/jobs';
 
 /** Every role in flow order, as `GET /api/squad` lists them. */
 export const ROLE_IDS: Role[] = [
@@ -100,9 +101,9 @@ export function draftsFrom(status: { roles: RoleStatus[] }): Record<Role, RoleDr
   return drafts;
 }
 
-/** The `NAME = reference` lines of an env map, sorted by name. */
-export function formatEnv(env: Record<string, string>): string {
-  return Object.entries(env)
+/** The `NAME = reference` lines of an env map, sorted by name. The daemon omits an empty map, so `undefined` is none. */
+export function formatEnv(env: Record<string, string> | undefined): string {
+  return Object.entries(env ?? {})
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([name, reference]) => `${name} = ${reference}`)
     .join('\n');
@@ -159,11 +160,11 @@ function parsePositiveInteger(text: string, field: string, max: number): number 
 
 /** Builds the `PUT /api/squad` body for one role from its draft; throws a human-readable error when a field is off. */
 export function payloadFromDraft(role: Role, draft: RoleDraft): RolePayload {
-  const seats = parsePositiveInteger(String(draft.seats), `The ${role} seats`, 16);
-  const timeout_secs = parsePositiveInteger(String(draft.timeout_secs), `The ${role} timeout (seconds)`, 86_400);
+  const seats = parsePositiveInteger(String(draft.seats), `The ${ROLE_LABELS[role]} seats`, 16);
+  const timeout_secs = parsePositiveInteger(String(draft.timeout_secs), `The ${ROLE_LABELS[role]} timeout in seconds`, 86_400);
 
   if (draft.runtime === 'docker' && !draft.image.trim()) {
-    throw new Error(`The ${role} runtime is docker, so it needs an image.`);
+    throw new Error(`The ${ROLE_LABELS[role]} runtime is docker, so it needs an image.`);
   }
 
   let max_cost_usd: number | undefined;
@@ -172,7 +173,7 @@ export function payloadFromDraft(role: Role, draft: RoleDraft): RolePayload {
     max_cost_usd = Number(draft.max_cost_usd);
 
     if (!Number.isFinite(max_cost_usd) || max_cost_usd <= 0 || max_cost_usd > 1_000_000) {
-      throw new Error(`The ${role} cost budget must be more than 0 and at most 1000000 USD.`);
+      throw new Error(`The ${ROLE_LABELS[role]} cost budget must be more than 0 and at most 1000000 US dollars.`);
     }
   }
 
@@ -214,7 +215,7 @@ export function squadPayload(status: { roles: RoleStatus[] }, drafts: Record<Rol
     const draft = drafts[role];
 
     if (!draft) {
-      throw new Error(`The ${role} role has no form.`);
+      throw new Error(`The ${ROLE_LABELS[role]} role has no form.`);
     }
 
     const rolePayload = payloadFromDraft(role, draft);

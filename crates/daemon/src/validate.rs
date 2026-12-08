@@ -1,5 +1,11 @@
 //! The input rules the REST API and the MCP tools share. Each returns the one-line message a caller is shown.
 
+use std::collections::BTreeMap;
+
+use harness_useful_kanban_protocol::Station;
+
+use crate::model::{COLUMN_COLORS, COLUMN_ICONS, ColumnStyle};
+
 /// The longest ticket title, in characters.
 pub const MAX_TITLE_CHARS: usize = 200;
 
@@ -40,6 +46,44 @@ pub fn ticket_text(field: &str, text: &str) -> Result<(), String> {
         return Err(format!(
             "the {field} must be at most {MAX_DESCRIPTION_CHARS} characters"
         ));
+    }
+
+    Ok(())
+}
+
+/// A comment's text without its surrounding whitespace, which must be 1 to [`MAX_DESCRIPTION_CHARS`] characters.
+pub fn comment_body(body: &str) -> Result<&str, String> {
+    let body = body.trim();
+
+    if body.is_empty() || body.chars().count() > MAX_DESCRIPTION_CHARS {
+        return Err(format!("the comment must be 1 to {MAX_DESCRIPTION_CHARS} characters"));
+    }
+
+    Ok(body)
+}
+
+/// The column styles of a preferences update: every key a station id, every icon and colour on its allowlist.
+pub fn column_styles(columns: &BTreeMap<String, ColumnStyle>) -> Result<(), String> {
+    for (station, style) in columns {
+        if station.parse::<Station>().is_err() {
+            return Err(format!("`{station}` is not a station"));
+        }
+
+        if !COLUMN_ICONS.contains(&style.icon.as_str()) {
+            return Err(format!(
+                "`{}` is not a column icon; the icons are {}",
+                style.icon,
+                COLUMN_ICONS.join(", ")
+            ));
+        }
+
+        if !COLUMN_COLORS.contains(&style.color.as_str()) {
+            return Err(format!(
+                "`{}` is not a column colour; the colours are {}",
+                style.color,
+                COLUMN_COLORS.join(", ")
+            ));
+        }
     }
 
     Ok(())

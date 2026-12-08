@@ -1,5 +1,20 @@
 import type { JobEventData, JobEventRow, JobState, Role, StationId } from '$lib/api/types';
 
+/** The board's name of each station, in words. */
+export const STATION_LABELS: Record<StationId, string> = {
+  backlog: 'Backlog',
+  spec: 'Spec',
+  design: 'Design',
+  dev: 'Development',
+  test: 'Test',
+  review: 'Review',
+  security_review: 'Security review',
+  awaiting_approval: 'Awaiting approval',
+  merge: 'Merge',
+  done: 'Done',
+  cancelled: 'Cancelled',
+};
+
 /** The role that works a station by default; the other stations (backlog, awaiting approval, merge, done, cancelled) have none. */
 const STATION_ROLES: Partial<Record<StationId, Role>> = {
   spec: 'planner',
@@ -11,7 +26,7 @@ const STATION_ROLES: Partial<Record<StationId, Role>> = {
 };
 
 export const ROLE_LABELS: Record<Role, string> = {
-  pm: 'PM',
+  pm: 'Project Manager',
   scout: 'Scout',
   planner: 'Planner',
   designer: 'Designer',

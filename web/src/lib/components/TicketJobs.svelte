@@ -3,11 +3,14 @@
 
   import { api } from '$lib/api/client';
   import type { Job, JobBadge, StationId } from '$lib/api/types';
+  import { jobStateIcon } from '$lib/columnStyle';
   import { formatTime } from '$lib/format';
   import { isOpen, ROLE_LABELS, roleForStation, STATE_LABELS } from '$lib/jobs';
+  import { formatRelative } from '$lib/timeline';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
+  import ColumnIcon from './ColumnIcon.svelte';
   import JobLog from './JobLog.svelte';
-  import JobStateDot from './JobStateDot.svelte';
 
   let {
     ticketId,
@@ -116,14 +119,26 @@
   function cancel(job: Job): Promise<void> {
     return run(() => api.cancelJob(job.id), 'Could not cancel the job.');
   }
+
+  // Whether a job's row is open is decided once, when the row first shows: open while the job is in flight. After
+  // that the user owns it, so a job that finishes does not fold away under someone reading its log.
+  const openAtFirstSight = new Map<number, boolean>();
+
+  function startsOpen(job: Job): boolean {
+    if (!openAtFirstSight.has(job.id)) {
+      openAtFirstSight.set(job.id, isOpen(job.state));
+    }
+
+    return openAtFirstSight.get(job.id)!;
+  }
 </script>
 
 <section aria-labelledby="jobs-heading">
-  <div class="flex items-center justify-between gap-3">
-    <h3 id="jobs-heading" class="text-sm text-fg-2">Jobs</h3>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <h2 id="jobs-heading" class="text-xs font-semibold text-fg-2">Jobs</h2>
 
     {#if canDispatch && role}
-      <button type="button" class="btn" disabled={busy} onclick={dispatch}>Dispatch to {ROLE_LABELS[role]}</button>
+      <button type="button" class="btn btn-sm" disabled={busy} onclick={dispatch}>Dispatch to {ROLE_LABELS[role]}</button>
     {/if}
   </div>
 
@@ -132,61 +147,99 @@
   {/if}
 
   {#if jobs.length > 0}
-    <ul class="mt-3 flex flex-col gap-2">
+    <!-- One line per job; the details and the log open on click. A job still in flight starts open, to watch it. -->
+    <ul class="mt-3 flex flex-col overflow-hidden rounded-md border border-line bg-surface-1">
       {#each jobs as job (job.id)}
-        <li class="rounded-md border border-line bg-surface-2 p-3" data-job-id={job.id}>
-          <div class="flex items-center justify-between gap-2">
-            <span class="font-mono text-xs text-fg">{job.key}</span>
+        {@const lastAt = job.finished_at ?? job.started_at ?? job.created_at}
 
-            <span class="flex items-center gap-2 text-xs text-fg-2">
-              <JobStateDot state={job.state} />
-              {STATE_LABELS[job.state]}
-            </span>
-          </div>
-
-          <p class="mt-1 text-xs text-fg-3">
-            {ROLE_LABELS[job.role]}{job.seat ? ` · ${job.seat}` : ''} · {job.harness}{job.model ? ` · ${job.model}` : ''}
-          </p>
-
-          <p class="text-xs text-fg-3">
-            {#if job.effort}Effort {job.effort} · {/if}Runtime {job.runtime}{job.image ? ` ${job.image}` : ''}
-            {#if job.branch}
-              · Branch <span class="font-mono">{job.branch}</span>
-            {/if}
-            {#if job.head}
-              · Head <span class="font-mono" title={job.head}>{job.head.slice(0, 7)}</span>
-            {/if}
-          </p>
-
-          <p class="text-xs text-fg-3">
-            Queued <time datetime={job.created_at}>{formatTime(job.created_at)}</time>
-            {#if job.started_at}
-              · Started <time datetime={job.started_at}>{formatTime(job.started_at)}</time>
-            {/if}
-            {#if job.finished_at}
-              · Finished <time datetime={job.finished_at}>{formatTime(job.finished_at)}</time>
-            {/if}
-          </p>
-
-          {#if job.result}
-            <p class="mt-2 text-sm break-words whitespace-pre-wrap text-fg">{job.result}</p>
-          {/if}
-
-          {#if job.state !== 'queued'}
-            <JobLog {job} />
-          {/if}
-
-          {#if isOpen(job.state)}
-            <button
-              type="button"
-              class="btn btn-ghost mt-2"
-              disabled={busy}
-              aria-label="Cancel job {job.key}"
-              onclick={() => void cancel(job)}
+        <li class="border-line not-last:border-b" data-job-id={job.id}>
+          <details class="group" open={startsOpen(job)}>
+            <summary
+              class="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden"
             >
-              Cancel
-            </button>
-          {/if}
+              <ColumnIcon {...jobStateIcon(job.state)} size={16} label={STATE_LABELS[job.state]} />
+
+              <span class="min-w-0 flex-1">
+                <span class="block truncate font-mono text-xs text-fg">{job.key}</span>
+                <span class="block truncate text-xs text-fg-3">
+                  {ROLE_LABELS[job.role]} · {STATE_LABELS[job.state]} ·
+                  <time datetime={lastAt} title={formatTime(lastAt)}>{formatRelative(lastAt)}</time>
+                </span>
+              </span>
+
+              <ChevronRight size={16} class="shrink-0 text-fg-3 transition-transform group-open:rotate-90" aria-hidden="true" />
+            </summary>
+
+            <div class="flex flex-col gap-3 border-t border-line bg-surface-2 px-3 py-3 [overflow-wrap:anywhere]">
+              <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+                <dt class="text-fg-3">Agent</dt>
+                <dd class="text-fg-2">{job.harness}{job.model ? ` · ${job.model}` : ''}</dd>
+
+                {#if job.effort}
+                  <dt class="text-fg-3">Effort</dt>
+                  <dd class="text-fg-2">{job.effort}</dd>
+                {/if}
+
+                {#if job.seat}
+                  <dt class="text-fg-3">Seat</dt>
+                  <dd class="text-fg-2">{job.seat}</dd>
+                {/if}
+
+                <dt class="text-fg-3">Runtime</dt>
+                <dd class="text-fg-2">{job.runtime}</dd>
+
+                {#if job.image}
+                  <dt class="text-fg-3">Image</dt>
+                  <dd class="font-mono text-fg-2">{job.image}</dd>
+                {/if}
+
+                {#if job.branch}
+                  <dt class="text-fg-3">Branch</dt>
+                  <dd class="font-mono text-fg-2">{job.branch}</dd>
+                {/if}
+
+                {#if job.head}
+                  <dt class="text-fg-3">Head</dt>
+                  <dd class="font-mono text-fg-2" title={job.head}>{job.head.slice(0, 7)}</dd>
+                {/if}
+
+                <dt class="text-fg-3">Queued</dt>
+                <dd class="text-fg-2"><time datetime={job.created_at}>{formatTime(job.created_at)}</time></dd>
+
+                {#if job.started_at}
+                  <dt class="text-fg-3">Started</dt>
+                  <dd class="text-fg-2"><time datetime={job.started_at}>{formatTime(job.started_at)}</time></dd>
+                {/if}
+
+                {#if job.finished_at}
+                  <dt class="text-fg-3">Finished</dt>
+                  <dd class="text-fg-2"><time datetime={job.finished_at}>{formatTime(job.finished_at)}</time></dd>
+                {/if}
+              </dl>
+
+              {#if job.result}
+                <p class="rounded-sm border border-line bg-surface-1 px-2.5 py-2 text-xs break-words whitespace-pre-wrap text-fg">{job.result}</p>
+              {/if}
+
+              {#if job.state !== 'queued'}
+                <JobLog {job} />
+              {/if}
+
+              {#if isOpen(job.state)}
+                <div>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={busy}
+                    aria-label="Cancel job {job.key}"
+                    onclick={() => void cancel(job)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              {/if}
+            </div>
+          </details>
         </li>
       {/each}
     </ul>
@@ -195,7 +248,7 @@
   {/if}
 
   {#if nextBefore !== null}
-    <button type="button" class="btn btn-ghost mt-2" disabled={busy || loadingMore} onclick={() => void loadMore()}>
+    <button type="button" class="btn btn-ghost btn-sm mt-2" disabled={busy || loadingMore} onclick={() => void loadMore()}>
       Load more
     </button>
   {/if}

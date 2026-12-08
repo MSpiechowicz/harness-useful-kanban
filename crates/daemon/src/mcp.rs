@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::VERSION;
 use crate::auth::McpScope;
-use crate::model::{ActivityPage, Job, JobEventRow, JobPage, JobState};
+use crate::model::{ActivityPage, Comment, Job, JobEventRow, JobPage, JobState};
 use crate::project::Project;
 use crate::state::AppState;
 use crate::store::{ActivityQuery, Actor, JobOutcome, JobQuery, Store, StoreError};
@@ -229,6 +229,22 @@ struct TaskDone {
     summary: String,
     /// The commit the job's branch points at. Left out to read it from the project repository.
     head: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TicketComment {
+    /// The ticket's id.
+    id: i64,
+    /// The comment, Markdown, 1 to 20000 characters.
+    body: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TaskComment {
+    /// The job's id; the comment goes on its ticket.
+    job: i64,
+    /// The comment, Markdown, 1 to 20000 characters.
+    body: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -455,6 +471,20 @@ impl Kanban {
     }
 
     #[tool(
+        description = "Comment on a ticket (any ticket; the board token only). The comment is Markdown, 1 to 20000 characters; it shows in the ticket's timeline on the board and lands in the activity log as `comment.created`."
+    )]
+    async fn ticket_comment(&self, Parameters(args): Parameters<TicketComment>) -> Result<CallToolResult, ErrorData> {
+        reply(self.comment_on_ticket(args).await)
+    }
+
+    #[tool(
+        description = "Comment on the ticket of a running job, as that job: a note for the people and agents following the ticket (a finding, a decision, a hand-off). The comment is Markdown, 1 to 20000 characters; it shows in the ticket's timeline and lands in the activity log as `comment.created`."
+    )]
+    async fn task_comment(&self, Parameters(args): Parameters<TaskComment>) -> Result<CallToolResult, ErrorData> {
+        reply(self.comment_on_task(args).await)
+    }
+
+    #[tool(
         description = "List the secret references the project declares and which role's jobs get which environment variable from which reference — names and references only, never values.",
         annotations(read_only_hint = true)
     )]
@@ -506,7 +536,7 @@ impl Kanban {
         match self.scope {
             Scope::Master => Ok(()),
             Scope::Job(id) => Err(Failure::Rejected(format!(
-                "this token is scoped to job #{id}: only its task_get, task_update, task_ask and task_done (with job = {id}) may be called, not `{tool}`"
+                "this token is scoped to job #{id}: only its task_get, task_update, task_ask, task_comment and task_done (with job = {id}) may be called, not `{tool}`"
             ))),
         }
     }
@@ -757,6 +787,37 @@ impl Kanban {
             .await
             .map_err(Failure::from)?
             .ok_or_else(|| Failure::Rejected(format!("{}'s log is full", job.key)))
+    }
+
+    /// Comments on any ticket as `mcp`; a missing ticket is the caller's to fix.
+    async fn comment_on_ticket(&self, args: TicketComment) -> Result<Comment, Failure> {
+        self.require_master("ticket_comment")?;
+
+        let body = validate::comment_body(&args.body)?;
+
+        self.store
+            .add_comment(Actor::Mcp, args.id, None, body.to_owned())
+            .await
+            .map_err(|error| ticket_failure(error, args.id))
+    }
+
+    /// Comments on the ticket of a running job, as that job. The store checks again, inside its transaction, that the
+    /// job still runs and may comment, so a job that finishes after the read here cannot post.
+    async fn comment_on_task(&self, args: TaskComment) -> Result<Comment, Failure> {
+        let actor = self.require_job("task_comment", args.job)?;
+
+        let body = validate::comment_body(&args.body)?;
+
+        let job = self
+            .store
+            .job(args.job)
+            .await
+            .map_err(|error| job_failure(error, args.job))?;
+
+        self.store
+            .add_comment(actor, job.ticket_id, Some(job.id), body.to_owned())
+            .await
+            .map_err(|error| ticket_failure(error, job.ticket_id))
     }
 
     /// Finishes a running job as done, with the head given or read from the project repository's branch.

@@ -11,6 +11,7 @@
 
   --color-line: var(--border);
   --color-line-strong: var(--border-strong);
+  --color-timeline-line: var(--timeline-line);
   --color-hover: var(--hover-wash);
   --color-press: var(--press-wash);
 
@@ -28,6 +29,28 @@
   --color-danger: var(--danger);
   --color-danger-wash: var(--danger-wash);
 
+  /* The current tone (set by a .tone-<colour> class) and the eight fixed ones. */
+  --color-tone: var(--tone);
+  --color-tone-wash: var(--tone-wash);
+  --color-tone-gray: var(--tone-gray);
+  --color-tone-gray-wash: var(--tone-gray-wash);
+  --color-tone-blue: var(--tone-blue);
+  --color-tone-blue-wash: var(--tone-blue-wash);
+  --color-tone-green: var(--tone-green);
+  --color-tone-green-wash: var(--tone-green-wash);
+  --color-tone-yellow: var(--tone-yellow);
+  --color-tone-yellow-wash: var(--tone-yellow-wash);
+  --color-tone-orange: var(--tone-orange);
+  --color-tone-orange-wash: var(--tone-orange-wash);
+  --color-tone-red: var(--tone-red);
+  --color-tone-red-wash: var(--tone-red-wash);
+  --color-tone-pink: var(--tone-pink);
+  --color-tone-pink-wash: var(--tone-pink-wash);
+  --color-tone-purple: var(--tone-purple);
+  --color-tone-purple-wash: var(--tone-purple-wash);
+  --color-tone-teal: var(--tone-teal);
+  --color-tone-teal-wash: var(--tone-teal-wash);
+
   --font-sans: var(--font-ui);
   --font-mono: var(--font-code);
 
@@ -39,6 +62,7 @@
   --text-xl: 20px;
 
   --spacing-control: var(--control-h);
+  --spacing-control-sm: var(--control-h-sm);
   --spacing-top-bar: var(--top-bar-h);
   --spacing-gutter: var(--gutter);
 
@@ -101,7 +125,8 @@
   }
 
   button:not(:disabled),
-  select {
+  [role="option"],
+  [role="menuitem"] {
     cursor: pointer;
   }
 
@@ -111,11 +136,22 @@
   }
 }
 
-/* The shared look of repeated elements: every button, icon button, field and card uses these. */
+/*
+ * The shared look of repeated elements: every button, icon button, field and card uses these.
+ *
+ * Inline padding is symmetric everywhere: the same inset on the left and the right of a button, field, Select
+ * trigger, card or option row. Icons sit inside it with a small negative margin, because a glyph has about 2px of
+ * empty space inside its box; that is what makes the icon's edge, not its box, line up with the text's.
+ */
 @layer components {
   .btn {
-    @apply inline-flex h-control items-center justify-center gap-2 rounded-sm border border-line-strong bg-surface-2 px-4 text-sm font-medium text-fg;
+    @apply inline-flex h-control items-center justify-center gap-2 rounded-sm border border-line-strong bg-surface-2 px-3 text-sm font-medium whitespace-nowrap text-fg;
     transition: background-color var(--dur-fast) var(--ease-out);
+  }
+
+  .btn > svg {
+    @apply shrink-0;
+    margin-inline: -2px;
   }
 
   .btn:hover:not(:disabled) {
@@ -143,12 +179,30 @@
     @apply bg-hover text-fg;
   }
 
+  /* The compact button for dense rows; same padding on both sides. */
+  .btn-sm {
+    @apply h-control-sm gap-1.5 px-2.5 text-xs;
+  }
+
+  /* A square button holding one icon. */
   .btn-icon {
     @apply w-control px-0;
   }
 
+  .btn-icon > svg {
+    margin-inline: 0;
+  }
+
+  .btn-icon.btn-sm {
+    @apply w-control-sm px-0;
+  }
+
   .field {
     @apply h-control w-full rounded-sm border border-line-strong bg-surface-1 px-3 text-sm text-fg;
+  }
+
+  .field:disabled {
+    @apply opacity-50;
   }
 
   textarea.field {
@@ -163,12 +217,43 @@
     @apply border-danger;
   }
 
+  .field-sm {
+    @apply h-control-sm px-2.5 text-xs;
+  }
+
+  /* The Select's button: the value at the left, the chevron at the right, the same inset on both sides. */
+  .field-trigger {
+    @apply flex items-center justify-between gap-2 text-left;
+    transition: background-color var(--dur-fast) var(--ease-out);
+  }
+
+  .field-trigger:hover:not(:disabled) {
+    @apply bg-surface-2;
+  }
+
+  .field-trigger[aria-expanded="true"] {
+    @apply border-accent;
+  }
+
+  .trigger-label {
+    flex: 1 1 0%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .trigger-chevron {
+    @apply shrink-0 text-fg-3;
+    margin-inline-end: -2px;
+  }
+
   .label {
     @apply mb-1 block text-xs font-medium text-fg-2;
   }
 
   .card {
-    @apply block rounded-md border border-line bg-surface-2 p-3 shadow-raised;
+    @apply block rounded-md border border-line bg-surface-2 p-3.5 shadow-raised;
     transition: background-color var(--dur-fast) var(--ease-out);
   }
 
@@ -182,8 +267,175 @@
 }
 
 @layer components {
-  /* A labelled choice in a group of radio buttons (Settings). */
-  .choice {
-    @apply flex items-start gap-3 rounded-md border border-line bg-surface-1 p-3 has-checked:border-accent has-checked:bg-accent-wash;
+  /*
+   * Tones: `.tone-<colour>` sets the current tone and colours the text with it; `.chip` and `bg-tone-wash` pick it
+   * up. Colours come from the tokens, so they are readable in both themes.
+   */
+  .tone-gray {
+    --tone: var(--tone-gray);
+    --tone-wash: var(--tone-gray-wash);
+    color: var(--tone);
+  }
+
+  .tone-blue {
+    --tone: var(--tone-blue);
+    --tone-wash: var(--tone-blue-wash);
+    color: var(--tone);
+  }
+
+  .tone-green {
+    --tone: var(--tone-green);
+    --tone-wash: var(--tone-green-wash);
+    color: var(--tone);
+  }
+
+  .tone-yellow {
+    --tone: var(--tone-yellow);
+    --tone-wash: var(--tone-yellow-wash);
+    color: var(--tone);
+  }
+
+  .tone-orange {
+    --tone: var(--tone-orange);
+    --tone-wash: var(--tone-orange-wash);
+    color: var(--tone);
+  }
+
+  .tone-red {
+    --tone: var(--tone-red);
+    --tone-wash: var(--tone-red-wash);
+    color: var(--tone);
+  }
+
+  .tone-pink {
+    --tone: var(--tone-pink);
+    --tone-wash: var(--tone-pink-wash);
+    color: var(--tone);
+  }
+
+  .tone-purple {
+    --tone: var(--tone-purple);
+    --tone-wash: var(--tone-purple-wash);
+    color: var(--tone);
+  }
+
+  .tone-teal {
+    --tone: var(--tone-teal);
+    --tone-wash: var(--tone-teal-wash);
+    color: var(--tone);
+  }
+
+  /* The count pill of a column header. */
+  .counter {
+    @apply inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-press px-1.5 text-xs font-medium text-fg-2 tabular-nums;
+  }
+
+  /* A small rounded label (round, PR, status). With a `.tone-<colour>` it is tinted in that tone. */
+  .chip {
+    @apply inline-flex h-5 items-center gap-1 rounded-full border px-2 text-xs font-medium whitespace-nowrap;
+    border-color: color-mix(in srgb, var(--tone, var(--border-strong)) 32%, transparent);
+    background-color: var(--tone-wash, transparent);
+    color: var(--tone, var(--text-2));
+  }
+
+  .chip > svg {
+    @apply shrink-0;
+    margin-inline-start: -2px;
+  }
+
+  /* The larger chip: a status pill in a page header. */
+  .chip-md {
+    @apply h-6 gap-1.5 px-2.5 text-sm;
+  }
+
+  /* Popups: the Select's list and the "…" menu. */
+  .popover {
+    @apply z-30 overflow-y-auto rounded-md border border-line-strong bg-surface-2 p-1 shadow-pop;
+  }
+
+  .listbox {
+    @apply outline-none;
+  }
+
+  .option {
+    @apply flex items-start gap-2 rounded-sm px-2.5 py-1.5 text-sm text-fg;
+  }
+
+  .option[data-active] {
+    @apply bg-surface-3;
+  }
+
+  .option[aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-50;
+  }
+
+  .option-icon {
+    @apply mt-0.5 flex shrink-0;
+  }
+
+  .option-check {
+    @apply mt-0.5 size-4 shrink-0 text-accent-text;
+  }
+
+  .menu {
+    min-width: 11rem;
+  }
+
+  .menuitem {
+    @apply flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-sm text-fg;
+  }
+
+  .menuitem > svg {
+    @apply shrink-0 text-fg-2;
+  }
+
+  .menuitem:hover,
+  .menuitem:focus-visible {
+    @apply bg-surface-3 outline-none;
+  }
+
+  .menuitem[aria-disabled="true"] {
+    @apply cursor-not-allowed opacity-50;
+  }
+
+  .menuitem-danger,
+  .menuitem-danger > svg {
+    @apply text-danger;
+  }
+
+  .menu-separator {
+    @apply -mx-1 my-1 h-px bg-line;
+  }
+
+  /*
+   * A compact segmented control: a row of `.segment`s, each a label around a visually hidden radio (or a button
+   * with `aria-pressed="true"` when on).
+   */
+  .segmented {
+    @apply inline-flex items-center gap-0.5 rounded-sm border border-line-strong bg-surface-1 p-0.5;
+  }
+
+  .segment {
+    @apply inline-flex h-7 items-center justify-center gap-1.5 rounded-[6px] px-3 text-sm font-medium text-fg-2;
+    transition: background-color var(--dur-fast) var(--ease-out);
+  }
+
+  .segment:hover {
+    @apply bg-hover text-fg;
+  }
+
+  .segment:has(:checked),
+  .segment[aria-pressed="true"] {
+    @apply bg-surface-3 text-fg;
+  }
+
+  .segment:has(:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .segment > svg {
+    @apply shrink-0;
+    margin-inline: -2px;
   }
 }

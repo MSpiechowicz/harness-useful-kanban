@@ -5,6 +5,7 @@ use std::time::Duration;
 use axum::http::header::{ACCEPT, ALLOW, AUTHORIZATION, COOKIE, HOST, WWW_AUTHENTICATE};
 use axum::http::request::Builder;
 use axum::http::{Request, StatusCode};
+use harness_useful_kanban::store::{Actor, MAX_COMMENTS_PER_JOB, StoreError};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -319,7 +320,7 @@ async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has(
 }
 
 #[tokio::test]
-async fn the_server_offers_exactly_the_eighteen_board_tools() {
+async fn the_server_offers_exactly_the_twenty_board_tools() {
     let daemon = Daemon::new();
 
     let reply = send(&daemon, "tools/list", json!({})).await;
@@ -339,9 +340,11 @@ async fn the_server_offers_exactly_the_eighteen_board_tools() {
             "secret_request",
             "task_answer",
             "task_ask",
+            "task_comment",
             "task_done",
             "task_get",
             "task_update",
+            "ticket_comment",
             "ticket_create",
             "ticket_get",
             "ticket_list",
@@ -1711,6 +1714,7 @@ async fn a_job_token_calls_only_its_own_jobs_task_tools() {
         ("job_list", json!({})),
         ("job_cancel", json!({ "job": other })),
         ("activity_list", json!({})),
+        ("ticket_comment", json!({ "id": 1, "body": "no" })),
     ];
 
     for (tool, arguments) in board_wide {
@@ -1726,6 +1730,158 @@ async fn a_job_token_calls_only_its_own_jobs_task_tools() {
 
     // The board token still reaches all of them.
     parsed(&call(&daemon, "board_list", json!({})).await);
+}
+
+#[tokio::test]
+async fn ticket_comment_comments_on_any_ticket_as_mcp() {
+    let daemon = Daemon::new();
+    daemon.create("Login form").await;
+
+    let comment = parsed(&call(&daemon, "ticket_comment", json!({ "id": 1, "body": "  Heads up  " })).await);
+
+    assert_eq!(comment["id"], 1);
+    assert_eq!(comment["ticket_id"], 1);
+    assert_eq!(comment["actor"], "mcp");
+    assert_eq!(comment["job_id"], Value::Null);
+    assert_eq!(comment["body"], "Heads up");
+
+    // The REST API reads it back, and the log has the row.
+    let listed = json_body(
+        daemon
+            .send(without_body(authed("GET", "/api/tickets/1/comments")))
+            .await,
+    )
+    .await;
+    assert_eq!(listed["items"][0], comment);
+
+    let rows = activity_rows(&daemon).await;
+    assert_eq!(rows[0]["kind"], "comment.created");
+    assert_eq!(rows[0]["actor"], "mcp");
+    assert_eq!(rows[0]["data"], json!({ "comment_id": 1 }));
+
+    assert_refused(
+        &call(&daemon, "ticket_comment", json!({ "id": 1, "body": "   " })).await,
+        "the comment must be 1 to 20000 characters",
+    );
+    assert_refused(
+        &call(&daemon, "ticket_comment", json!({ "id": 9, "body": "Hi" })).await,
+        "ticket 9 was not found",
+    );
+}
+
+#[tokio::test]
+async fn task_comment_comments_on_the_jobs_ticket_as_the_job_and_only_while_it_runs() {
+    let (daemon, id, token) = daemon_with_scoped_token().await;
+
+    let comment = parsed(
+        &call_as(
+            &daemon,
+            &token,
+            "task_comment",
+            json!({ "job": id, "body": "Found it" }),
+        )
+        .await,
+    );
+
+    assert_eq!(comment["ticket_id"], 1);
+    assert_eq!(comment["actor"], format!("job#{id}"));
+    assert_eq!(comment["job_id"], id);
+    assert_eq!(comment["body"], "Found it");
+
+    let rows = activity_rows(&daemon).await;
+    let logged = rows.iter().find(|row| row["kind"] == "comment.created").unwrap();
+    assert_eq!(logged["ticket_id"], 1);
+    assert_eq!(logged["data"], json!({ "comment_id": comment["id"] }));
+
+    // Another job's id is refused for this token.
+    let other = id + 1;
+    assert_refused(
+        &call_as(&daemon, &token, "task_comment", json!({ "job": other, "body": "no" })).await,
+        &format!("this token is scoped to job #{id} and cannot call `task_comment` on job #{other}"),
+    );
+
+    assert_refused(
+        &call_as(&daemon, &token, "task_comment", json!({ "job": id, "body": "  " })).await,
+        "the comment must be 1 to 20000 characters",
+    );
+
+    // The board token may comment through a running job too.
+    parsed(&call(&daemon, "task_comment", json!({ "job": id, "body": "From the PM" })).await);
+
+    // A job that is parked no longer runs: its token still opens /mcp, but the comment is refused.
+    call_as(
+        &daemon,
+        &token,
+        "task_ask",
+        json!({ "job": id, "question": "Which DB?" }),
+    )
+    .await;
+    let refused = call_as(&daemon, &token, "task_comment", json!({ "job": id, "body": "Late" })).await;
+    assert_eq!(refused["isError"], true);
+    assert!(text(&refused).ends_with("is parked, not running"), "{}", text(&refused));
+
+    let listed = json_body(
+        daemon
+            .send(without_body(authed("GET", "/api/tickets/1/comments")))
+            .await,
+    )
+    .await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn task_comment_stops_at_the_per_job_cap_and_keeps_the_earlier_comments() {
+    let (daemon, id, token) = daemon_with_scoped_token().await;
+
+    for number in 0..MAX_COMMENTS_PER_JOB {
+        daemon
+            .state
+            .store
+            .add_comment(Actor::Job(id), 1, Some(id), format!("Note {number}"))
+            .await
+            .unwrap();
+    }
+
+    let refused = call_as(
+        &daemon,
+        &token,
+        "task_comment",
+        json!({ "job": id, "body": "One more" }),
+    )
+    .await;
+    assert_eq!(refused["isError"], true);
+    assert!(
+        text(&refused).ends_with(&format!("{MAX_COMMENTS_PER_JOB} comments, the most a job may")),
+        "{}",
+        text(&refused)
+    );
+
+    // Comments of the board's people are not counted against the job.
+    parsed(&call(&daemon, "ticket_comment", json!({ "id": 1, "body": "From the PM" })).await);
+
+    let comments = daemon.state.store.comments(1, None, 1000).await.unwrap().items;
+    assert_eq!(comments[0].body, "Note 0");
+    assert_eq!(comments.len() as i64, MAX_COMMENTS_PER_JOB + 1);
+}
+
+#[tokio::test]
+async fn the_store_refuses_a_comment_for_a_job_that_is_not_running() {
+    let (daemon, id, _token) = daemon_with_scoped_token().await;
+
+    daemon.state.store.cancel_job(Actor::User, id).await.unwrap();
+
+    let refused = daemon
+        .state
+        .store
+        .add_comment(Actor::Job(id), 1, Some(id), "Late".to_owned())
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&refused, StoreError::Conflict(message) if message.ends_with("is cancelled, not running")),
+        "{refused:?}"
+    );
+    assert!(daemon.state.store.comments(1, None, 10).await.unwrap().items.is_empty());
 }
 
 #[tokio::test]

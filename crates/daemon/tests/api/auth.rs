@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::support::{Daemon, TOKEN, authed, json_body, request, with_json, without_body};
 
 /// Every route of the API with a method that exists on it.
-const ROUTES: [(&str, &str); 11] = [
+const ROUTES: [(&str, &str); 13] = [
     ("DELETE", "/api/session"),
     ("GET", "/api/version"),
     ("GET", "/api/board"),
@@ -16,6 +16,8 @@ const ROUTES: [(&str, &str); 11] = [
     ("GET", "/api/tickets/1"),
     ("POST", "/api/tickets/1/move"),
     ("GET", "/api/tickets/1/activity"),
+    ("GET", "/api/tickets/1/comments"),
+    ("POST", "/api/tickets/1/comments"),
     ("GET", "/api/activity"),
     ("GET", "/api/preferences"),
     ("GET", "/api/events"),
@@ -201,6 +203,21 @@ async fn a_cookie_signed_in_change_needs_the_csrf_header() {
     assert_eq!(daemon.send(create(None)).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(daemon.send(create(Some("0"))).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(daemon.send(create(Some("1"))).await.status(), StatusCode::CREATED);
+
+    // A comment is a change like any other.
+    let comment = |header: bool| {
+        let mut builder =
+            request("POST", "/api/tickets/1/comments").header(COOKIE, format!("harness_kanban={session}"));
+
+        if header {
+            builder = builder.header("x-harness-kanban", "1");
+        }
+
+        with_json(builder, &json!({ "body": "From the browser" }))
+    };
+
+    assert_eq!(daemon.send(comment(false)).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(daemon.send(comment(true)).await.status(), StatusCode::CREATED);
 
     // Reading needs no header, and neither does a program sending the bearer token.
     let read = request("GET", "/api/board").header(COOKIE, format!("harness_kanban={session}"));

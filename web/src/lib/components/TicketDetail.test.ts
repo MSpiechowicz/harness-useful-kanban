@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { Job, StationId } from '$lib/api/types';
+import type { Activity, Comment, Job, StationId, Ticket } from '$lib/api/types';
 import { board } from '$lib/stores/board.svelte';
-import { badge, job, jsonResponse, snapshot, ticket } from '$lib/testing/fixtures';
+import { activity, badge, comment, job, jsonResponse, snapshot, ticket } from '$lib/testing/fixtures';
 
 import TicketDetail from './TicketDetail.svelte';
 
@@ -13,7 +13,7 @@ interface Daemon {
   cancel?: () => Response;
 }
 
-/** A daemon that answers the detail's four reads and records the writes. */
+/** A daemon that answers the page's reads and records the writes. */
 function stubDaemon(station: StationId, daemon: Daemon) {
   const current = ticket(1, station, { job: daemon.jobs[0] ? badge(daemon.jobs[0]) : null });
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
@@ -22,6 +22,9 @@ function stubDaemon(station: StationId, daemon: Daemon) {
     }
     if (path.endsWith('/cancel')) {
       return daemon.cancel?.() ?? jsonResponse(job(1, { state: 'cancelled' }));
+    }
+    if (path.includes('/comments')) {
+      return jsonResponse({ items: [], next_after: null });
     }
     if (path.includes('/events')) {
       return jsonResponse({ items: [], next_after: null });
@@ -33,7 +36,7 @@ function stubDaemon(station: StationId, daemon: Daemon) {
       return jsonResponse({ items: [], next_before: null });
     }
 
-    return jsonResponse({ ...current, description: '', created_at: current.updated_at });
+    return jsonResponse({ ...current, description: '', spec: '', acceptance: '', route: [], created_at: current.updated_at });
   });
 
   vi.stubGlobal('fetch', fetchMock);
@@ -50,7 +53,7 @@ afterEach(() => {
 });
 
 function open() {
-  return render(TicketDetail, { id: 1, onClose: () => {} });
+  return render(TicketDetail, { id: 1, onBack: () => {} });
 }
 
 describe('TicketDetail jobs', () => {
@@ -180,3 +183,245 @@ function snapshotActivity() {
     data: {},
   };
 }
+
+/** What the daemon holds for ticket 1, for the page-level tests. Activity is oldest first here; the wire is newest first. */
+interface Page {
+  ticket?: Partial<Ticket>;
+  activity: Activity[];
+  /** Rows older than `activity`, oldest first; the newest page then has a `next_before`. */
+  older?: Activity[];
+  comments: Comment[];
+  post?: (body: string) => Response;
+}
+
+function stubPage(page: Page, summary = ticket(1, 'dev', { round: 2, pr: { number: 7, url: 'https://forge.example/pr/7' } })) {
+  const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+    const url = new URL(path, 'http://daemon');
+
+    if (url.pathname === '/api/tickets/1/comments' && init?.method === 'POST') {
+      const body = (JSON.parse(String(init.body)) as { body: string }).body;
+
+      return page.post?.(body) ?? jsonResponse(comment(99, { body }), 201);
+    }
+    if (url.pathname === '/api/tickets/1/comments') {
+      const after = Number(url.searchParams.get('after') ?? 0);
+
+      return jsonResponse({ items: page.comments.filter((item) => item.id > after), next_after: null });
+    }
+    if (url.pathname === '/api/tickets/1/activity') {
+      if (url.searchParams.has('before')) {
+        return jsonResponse({ items: [...(page.older ?? [])].reverse(), next_before: null });
+      }
+
+      const next = page.older?.[0]?.id ?? null;
+
+      return jsonResponse({ items: [...page.activity].reverse(), next_before: next });
+    }
+    if (url.pathname === '/api/jobs') {
+      return jsonResponse({ items: [], next_before: null });
+    }
+
+    return jsonResponse({
+      ...summary,
+      description: 'The **login** page is slow.',
+      spec: 'Cache the session.\n\n<script>alert(1)</script>',
+      acceptance: '- [ ] under 100ms',
+      route: ['dev', 'review'],
+      created_at: '2026-12-07T09:00:00Z',
+      ...page.ticket,
+    });
+  });
+
+  vi.stubGlobal('fetch', fetchMock);
+  board.stations = snapshot([summary]).stations;
+
+  return fetchMock;
+}
+
+const COMMENT_ROW = (id: number, commentId: number): Activity =>
+  activity(id, { kind: 'comment.created', summary: 'Commented on #1', data: { comment_id: commentId } });
+
+describe('TicketDetail page', () => {
+  it('shows the title, id, status pill, pull request and the text sections as markdown', async () => {
+    stubPage({ activity: [], comments: [] });
+    open();
+
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('Ticket 1 #1');
+    expect(screen.getByText('Dev')).toHaveClass('chip');
+    expect(screen.getAllByRole('link', { name: /PR #7/ })[0]).toHaveAttribute('href', 'https://forge.example/pr/7');
+
+    expect((await screen.findByText('login')).tagName).toBe('STRONG');
+    expect(screen.getByRole('heading', { name: 'Spec' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Acceptance' })).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Not done' })).toBeDisabled();
+    expect(screen.getByRole('heading', { name: 'Route' })).toBeInTheDocument();
+  });
+
+  it('shows a pull request address that is not a web address as text, not as a link', async () => {
+    stubPage({ activity: [], comments: [] }, ticket(1, 'dev', { pr: { number: 7, url: 'javascript:alert(1)' } }));
+    open();
+
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('Ticket 1 #1');
+    expect(screen.getAllByText(/#7/)).not.toHaveLength(0);
+    expect(screen.queryByRole('link', { name: /#7/ })).toBeNull();
+    expect(document.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
+
+  it('shows script text in the spec as text, not as markup', async () => {
+    stubPage({ activity: [], comments: [] });
+    const { container } = open();
+
+    expect(await screen.findByText('<script>alert(1)</script>')).toBeInTheDocument();
+    expect(container.querySelector('script')).toBeNull();
+  });
+
+  it('draws a comment row as a comment with its markdown body, and other events as one line', async () => {
+    stubPage({
+      activity: [activity(1, { summary: 'Created #1' }), COMMENT_ROW(2, 7)],
+      comments: [comment(7, { actor: 'job#42', body: 'Found a **race**.' })],
+    });
+    open();
+
+    const box = await screen.findByRole('article', { name: 'Comment by Job #42' });
+
+    expect(within(box).getByText('race').tagName).toBe('STRONG');
+    expect(screen.getByText('Created #1')).toBeInTheDocument();
+  });
+
+  it('lists the activity oldest first and loads older rows above on request', async () => {
+    stubPage({
+      activity: [activity(5, { summary: 'Fifth' }), activity(6, { summary: 'Sixth' })],
+      older: [activity(3, { summary: 'Third' })],
+      comments: [],
+    });
+    open();
+
+    await screen.findByText('Sixth');
+    await fireEvent.click(screen.getByRole('button', { name: 'Show older' }));
+    await screen.findByText('Third');
+
+    const order = screen.getAllByRole('listitem').map((item) => item.getAttribute('data-activity-id'));
+
+    expect(order.filter(Boolean)).toEqual(['3', '5', '6']);
+    expect(screen.queryByRole('button', { name: 'Show older' })).not.toBeInTheDocument();
+  });
+
+  it('posts a comment with the CSRF header and shows it at once', async () => {
+    const page: Page = { activity: [], comments: [] };
+    const fetchMock = stubPage(page);
+
+    page.post = (body) => {
+      const created = comment(8, { body });
+
+      page.comments.push(created);
+      page.activity.push(COMMENT_ROW(3, 8));
+
+      return jsonResponse(created, 201);
+    };
+
+    open();
+    const field = await screen.findByRole('textbox', { name: 'Add a comment' });
+    const submit = screen.getByRole('button', { name: 'Comment' });
+
+    expect(submit).toBeDisabled();
+
+    await fireEvent.input(field, { target: { value: 'Looks `good`' } });
+    await fireEvent.click(submit);
+
+    const box = await screen.findByRole('article', { name: 'Comment by You' });
+
+    expect(within(box).getByText('good').tagName).toBe('CODE');
+    expect(field).toHaveValue('');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/tickets/1/comments',
+      expect.objectContaining({
+        method: 'POST',
+        body: '{"body":"Looks `good`"}',
+        headers: expect.objectContaining({ 'X-Harness-Kanban': '1' }),
+      }),
+    );
+  });
+
+  it('submits with Ctrl+Enter and keeps the text when the daemon refuses', async () => {
+    stubPage({
+      activity: [],
+      comments: [],
+      post: () => jsonResponse({ error: 'invalid', message: 'comment is too long' }, 400),
+    });
+    open();
+
+    const field = await screen.findByRole('textbox', { name: 'Add a comment' });
+
+    await fireEvent.input(field, { target: { value: 'hello' } });
+    await fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('comment is too long');
+    expect(field).toHaveValue('hello');
+  });
+
+  it('previews the comment as markdown without running markup', async () => {
+    stubPage({ activity: [], comments: [] });
+    const { container } = open();
+
+    const field = await screen.findByRole('textbox', { name: 'Add a comment' });
+
+    await fireEvent.input(field, { target: { value: '**bold** <img src=x onerror=alert(1)> [x](javascript:alert(1))' } });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Preview' }));
+
+    const panel = screen.getByRole('tabpanel', { name: 'Preview' });
+
+    expect(within(panel).getByText('bold').tagName).toBe('STRONG');
+    expect(panel).toHaveTextContent('<img src=x onerror=alert(1)>');
+    expect(container.querySelector('img')).toBeNull();
+    expect(within(panel).queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Preview' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('adds a live comment event for this ticket and ignores one for another', async () => {
+    const page: Page = { activity: [], comments: [] };
+
+    stubPage(page);
+    open();
+    await screen.findByRole('heading', { level: 1 });
+
+    page.comments.push(comment(11, { actor: 'mcp', body: 'From the PM' }));
+    board.apply({ activity: COMMENT_ROW(20, 11), ticket: ticket(1, 'dev') });
+
+    expect(await screen.findByText('From the PM')).toBeInTheDocument();
+
+    board.apply({ activity: activity(21, { ticket_id: 2, summary: 'Elsewhere' }), ticket: null });
+    expect(screen.queryByText('Elsewhere')).not.toBeInTheDocument();
+  });
+
+  it('does not list the same event twice when it arrives live and on reload', async () => {
+    const page: Page = { activity: [activity(1, { summary: 'Created #1' })], comments: [] };
+
+    stubPage(page);
+    open();
+    await screen.findByText('Created #1');
+
+    const row = activity(2, { summary: 'Moved #1' });
+
+    page.activity.push(row);
+    board.apply({ activity: row, ticket: ticket(1, 'dev') });
+    await screen.findByText('Moved #1');
+    board.status = 'reconnecting';
+    board.status = 'live';
+
+    await waitFor(() => expect(screen.getAllByText('Moved #1')).toHaveLength(1));
+  });
+
+  it('reads the activity again when the stream comes back', async () => {
+    const page: Page = { activity: [activity(1, { summary: 'Created #1' })], comments: [] };
+
+    stubPage(page);
+    board.status = 'reconnecting';
+    open();
+    await screen.findByText('Created #1');
+
+    page.activity.push(activity(2, { summary: 'Missed while offline' }));
+    board.status = 'live';
+
+    expect(await screen.findByText('Missed while offline')).toBeInTheDocument();
+  });
+});

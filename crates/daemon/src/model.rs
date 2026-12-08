@@ -311,10 +311,86 @@ impl Theme {
     }
 }
 
-/// The settings the server keeps for the board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The icons a column may show, by name; the frontend's icon set mirrors this list.
+pub const COLUMN_ICONS: [&str; 22] = [
+    "circle",
+    "circle-dashed",
+    "circle-dot",
+    "circle-dot-dashed",
+    "circle-check",
+    "circle-check-big",
+    "circle-x",
+    "circle-slash",
+    "circle-pause",
+    "circle-play",
+    "circle-stop",
+    "circle-ellipsis",
+    "circle-question-mark",
+    "git-pull-request",
+    "git-merge",
+    "eye",
+    "shield-check",
+    "flask-conical",
+    "code",
+    "pencil-ruler",
+    "inbox",
+    "archive",
+];
+
+/// The colours a column may take, by name; the frontend's palette mirrors this list.
+pub const COLUMN_COLORS: [&str; 9] = [
+    "gray", "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple",
+];
+
+/// How one board column looks: an icon and a colour, each from its allowlist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnStyle {
+    pub icon: String,
+    pub color: String,
+}
+
+impl ColumnStyle {
+    /// True when the icon and the colour are both on their allowlists.
+    pub fn is_valid(&self) -> bool {
+        COLUMN_ICONS.contains(&self.icon.as_str()) && COLUMN_COLORS.contains(&self.color.as_str())
+    }
+}
+
+/// The settings the server keeps for the board. `columns` holds only the overrides of the default column styles,
+/// by station id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Preferences {
     pub theme: Theme,
+    pub columns: BTreeMap<String, ColumnStyle>,
+}
+
+/// The body of `PUT /api/preferences`: the theme, and optionally the column styles. Without `columns` the stored
+/// ones stay; with them they replace the whole map.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PreferencesUpdate {
+    pub theme: Theme,
+    #[serde(default)]
+    pub columns: Option<BTreeMap<String, ColumnStyle>>,
+}
+
+/// A comment on a ticket, from the user (`user`), an agent (`mcp`) or a job's agent (`job#<id>`).
+#[derive(Debug, Clone, Serialize)]
+pub struct Comment {
+    pub id: i64,
+    pub ticket_id: i64,
+    pub at: String,
+    pub actor: String,
+    pub job_id: Option<i64>,
+    /// Markdown.
+    pub body: String,
+}
+
+/// One page of a ticket's comments, oldest first.
+#[derive(Debug, Serialize)]
+pub struct CommentPage {
+    pub items: Vec<Comment>,
+    /// Pass it as `after` to get the next page; `None` on the last page.
+    pub next_after: Option<i64>,
 }
 
 /// Formats unix milliseconds as an RFC 3339 UTC string with millisecond precision.

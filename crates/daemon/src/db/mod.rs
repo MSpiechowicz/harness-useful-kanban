@@ -13,7 +13,7 @@ use rusqlite::{Connection, TransactionBehavior};
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The migrations in order; the schema version is the number of them applied.
-const MIGRATIONS: [&str; 15] = [
+const MIGRATIONS: [&str; 16] = [
     include_str!("migrations/001_init.sql"),
     include_str!("migrations/002_sessions.sql"),
     include_str!("migrations/003_jobs.sql"),
@@ -29,6 +29,7 @@ const MIGRATIONS: [&str; 15] = [
     include_str!("migrations/013_job_tokens.sql"),
     include_str!("migrations/014_env.sql"),
     include_str!("migrations/015_prs.sql"),
+    include_str!("migrations/016_comments.sql"),
 ];
 
 /// Why the database could not be opened.

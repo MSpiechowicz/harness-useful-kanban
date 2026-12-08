@@ -10,6 +10,8 @@
 
   /* The one height of every control: buttons, icon buttons, fields. */
   --control-h: 36px;
+  /* The compact height for dense rows (the count pill's neighbours, menu buttons). */
+  --control-h-sm: 28px;
 
   /* Canvas and layered surfaces (each step is one elevation higher). */
   --canvas: #0f0f11;
@@ -21,6 +23,8 @@
   /* Hairlines and interaction washes. */
   --border: rgb(255 255 255 / 0.08);
   --border-strong: rgb(255 255 255 / 0.14);
+  /* The timeline's line: opaque (border-strong over the canvas), so its overlapping pieces never darken. */
+  --timeline-line: #313133;
   --highlight: rgb(255 255 255 / 0.04);
   --hover-wash: rgb(255 255 255 / 0.05);
   --press-wash: rgb(255 255 255 / 0.08);
@@ -42,6 +46,30 @@
   --danger: #f87171;
   --danger-wash: rgb(248 113 113 / 0.12);
 
+  /*
+   * Status tones: eight hues for column icons, status pills and chips. `--tone-<c>` is the readable foreground,
+   * `--tone-<c>-wash` the tinted background behind it; the light palette darkens the foregrounds to keep contrast
+   * on pale surfaces.
+   */
+  --tone-gray: #9198a1;
+  --tone-blue: #5ea8ff;
+  --tone-green: #3fb950;
+  --tone-yellow: #d9a42c;
+  --tone-orange: #e8833a;
+  --tone-red: #f87171;
+  --tone-pink: #e56fb0;
+  --tone-purple: #b48cf7;
+  --tone-teal: #2dd4bf;
+  --tone-gray-wash: rgb(145 152 161 / 0.16);
+  --tone-blue-wash: rgb(94 168 255 / 0.15);
+  --tone-green-wash: rgb(63 185 80 / 0.15);
+  --tone-yellow-wash: rgb(217 164 44 / 0.15);
+  --tone-orange-wash: rgb(232 131 58 / 0.15);
+  --tone-red-wash: rgb(248 113 113 / 0.15);
+  --tone-pink-wash: rgb(229 111 176 / 0.15);
+  --tone-purple-wash: rgb(180 140 247 / 0.16);
+  --tone-teal-wash: rgb(45 212 191 / 0.16);
+
   /* Elevation: quiet shadows, no coloured glow. */
   --elev-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 0 var(--highlight) inset;
   --elev-3: 0 20px 48px rgb(0 0 0 / 0.5), 0 1px 0 var(--highlight) inset;
@@ -55,9 +83,10 @@
   --gutter: 24px;
   --column-min: 248px;
   --column-max: 340px;
-  --side-panel: 448px;
   --dialog-w: 520px;
   --page-narrow: 720px;
+  --page-wide: 1200px;
+  --ticket-sidebar: 296px;
 
   /* Motion. */
   --dur-fast: 120ms;
@@ -76,6 +105,7 @@
 
   --border: rgb(24 24 27 / 0.1);
   --border-strong: rgb(24 24 27 / 0.18);
+  --timeline-line: #cfcfd1;
   --highlight: rgb(255 255 255 / 0.9);
   --hover-wash: rgb(24 24 27 / 0.04);
   --press-wash: rgb(24 24 27 / 0.08);
@@ -91,6 +121,25 @@
 
   --danger: #c42626;
   --danger-wash: rgb(220 38 38 / 0.08);
+
+  --tone-gray: #59636e;
+  --tone-blue: #0b5fcc;
+  --tone-green: #1a7f37;
+  --tone-yellow: #8a5d00;
+  --tone-orange: #b24a00;
+  --tone-red: #c42626;
+  --tone-pink: #b3317f;
+  --tone-purple: #7a45d6;
+  --tone-teal: #0f8a7e;
+  --tone-gray-wash: rgb(89 99 110 / 0.12);
+  --tone-blue-wash: rgb(11 95 204 / 0.1);
+  --tone-green-wash: rgb(26 127 55 / 0.11);
+  --tone-yellow-wash: rgb(138 93 0 / 0.12);
+  --tone-orange-wash: rgb(178 74 0 / 0.11);
+  --tone-red-wash: rgb(196 38 38 / 0.1);
+  --tone-pink-wash: rgb(179 49 127 / 0.1);
+  --tone-purple-wash: rgb(122 69 214 / 0.1);
+  --tone-teal-wash: rgb(15 138 126 / 0.1);
 
   --elev-1: 0 1px 2px rgb(24 24 27 / 0.06), 0 0 0 1px var(--border);
   --elev-3: 0 20px 48px rgb(24 24 27 / 0.16), 0 0 0 1px var(--border);

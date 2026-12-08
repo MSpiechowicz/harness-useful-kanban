@@ -5,6 +5,7 @@
 //! stream sees rows in id order and never sees one that is not committed.
 
 mod activity;
+mod comments;
 mod job_events;
 mod job_tokens;
 mod jobs;
@@ -22,14 +23,15 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 pub use activity::Actor;
+pub use comments::MAX_COMMENTS_PER_JOB;
 pub use job_events::{MAX_EVENT_BYTES, MAX_EVENTS_PER_JOB};
 pub use prs::PrRow;
 
 use crate::db::{self, DbError};
 use crate::events::EventHub;
 use crate::model::{
-    Activity, ActivityEvent, ActivityPage, Board, Job, JobEventNotice, JobEventPage, JobEventRow, JobPage, JobState,
-    Preferences, SquadStatus, Theme, Ticket, TicketSummary, now_millis,
+    Activity, ActivityEvent, ActivityPage, Board, Comment, CommentPage, Job, JobEventNotice, JobEventPage, JobEventRow,
+    JobPage, JobState, Preferences, PreferencesUpdate, SquadStatus, Ticket, TicketSummary, now_millis,
 };
 use crate::squad::Squad;
 use crate::store::activity::NewActivity;
@@ -604,6 +606,32 @@ impl Store {
         .await
     }
 
+    /// Adds a comment to the ticket, logged as `actor`'s doing (`comment.created`); `job_id` is the job whose agent
+    /// wrote it. A missing ticket is [`StoreError::NotFound`]; a job that is not running, not of the ticket, or at
+    /// [`MAX_COMMENTS_PER_JOB`] is [`StoreError::Conflict`].
+    pub async fn add_comment(
+        &self,
+        actor: Actor,
+        ticket: i64,
+        job_id: Option<i64>,
+        body: String,
+    ) -> Result<Comment, StoreError> {
+        self.run(move |conn, hub| {
+            let created = comments::create(conn, actor, ticket, job_id, &body, now_millis())?;
+            hub.publish(created.event);
+
+            Ok(created.comment)
+        })
+        .await
+    }
+
+    /// A page of the ticket's comments, oldest first, after `after`, or [`StoreError::NotFound`] when the ticket does
+    /// not exist.
+    pub async fn comments(&self, ticket: i64, after: Option<i64>, limit: usize) -> Result<CommentPage, StoreError> {
+        self.run(move |conn, _| comments::page(conn, ticket, after, limit))
+            .await
+    }
+
     /// The rows after `after`, oldest first, each with its ticket as it is now.
     pub async fn replay(&self, after: i64) -> Result<Replay, StoreError> {
         self.run(move |conn, _| activity::replay(conn, after)).await
@@ -613,8 +641,10 @@ impl Store {
         self.run(|conn, _| preferences::get(conn)).await
     }
 
-    pub async fn set_theme(&self, theme: Theme) -> Result<Preferences, StoreError> {
-        self.run(move |conn, _| preferences::set_theme(conn, theme)).await
+    /// Stores the theme and, when the update has them, the column styles (replacing the whole map); returns what is
+    /// stored.
+    pub async fn set_preferences(&self, update: PreferencesUpdate) -> Result<Preferences, StoreError> {
+        self.run(move |conn, _| preferences::set(conn, update)).await
     }
 
     /// Stores a session (by the hash of its id) that lasts until `expires_at`, and prunes the expired ones.

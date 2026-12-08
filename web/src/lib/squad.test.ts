@@ -125,6 +125,21 @@ describe('payloadFromDraft', () => {
   });
 });
 
+describe('draftsFrom', () => {
+  it('reads a role the daemon sent without env, as it does when the role has no secret references', () => {
+    const drafts = draftsFrom(squadStatus());
+
+    expect(drafts.backend.env).toBe('');
+    expect(squadPayload(squadStatus(), drafts).backend.env).toEqual({});
+  });
+
+  it('lists the secret references of a role that has some, sorted by name', () => {
+    const status = squadStatus({ roles: [roleStatus('backend', { env: { B: 'env://B', A: 'env://A' } })] });
+
+    expect(draftsFrom(status).backend.env).toBe('A = env://A\nB = env://B');
+  });
+});
+
 describe('squadPayload', () => {
   it('builds all nine roles and carries the mcp servers over from the status', () => {
     const status = squadStatus();

@@ -43,4 +43,19 @@ describe('NewTicketForm', () => {
     });
     expect(board.find(7)).toBeDefined();
   });
+
+  it('is a dialog that opens on the title field and closes with Escape or Cancel', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    const onClose = vi.fn();
+    render(NewTicketForm, { onClose });
+
+    expect(screen.getByRole('dialog', { name: 'New ticket' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Title')).toHaveFocus();
+
+    await fireEvent.keyDown(screen.getByLabelText('Title'), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
 });

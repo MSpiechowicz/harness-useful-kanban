@@ -64,11 +64,14 @@ export function applyEvent(state: BoardState, event: StreamEvent): BoardState {
   return { stations, cursor: event.activity.id };
 }
 
+export type ActivityListener = (event: StreamEvent) => void;
+
 class BoardStore {
   stations = $state.raw<BoardStation[]>([]);
   cursor = $state(0);
   loaded = $state(false);
   status = $state<StreamStatus>('connecting');
+  private listeners = new Set<ActivityListener>();
 
   find(id: number): TicketSummary | undefined {
     return findTicket(this.stations, id);
@@ -82,11 +85,27 @@ class BoardStore {
     this.loaded = true;
   }
 
+  /** Calls `listener` with every new activity event of the stream (a replay or duplicate is skipped); returns a function that stops it. */
+  onActivity(listener: ActivityListener): () => void {
+    this.listeners.add(listener);
+
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
   apply(event: StreamEvent): void {
+    const fresh = event.activity.id > this.cursor;
     const next = applyEvent({ stations: this.stations, cursor: this.cursor }, event);
 
     this.stations = next.stations;
     this.cursor = next.cursor;
+
+    if (fresh) {
+      for (const listener of [...this.listeners]) {
+        listener(event);
+      }
+    }
   }
 
   /** Shows a ticket the user just created or moved without waiting for its event. */

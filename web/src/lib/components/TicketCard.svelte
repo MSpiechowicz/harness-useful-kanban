@@ -1,53 +1,85 @@
 <script lang="ts">
+  import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
+
   import type { TicketSummary } from '$lib/api/types';
+  import { ticketStateIcon } from '$lib/columnStyle';
   import { ROLE_LABELS, STATE_LABELS } from '$lib/jobs';
+  import { safeWebHref } from '$lib/markdown';
   import { ticketHref } from '$lib/stores/route.svelte';
 
-  import JobStateDot from './JobStateDot.svelte';
+  import ColumnIcon from './ColumnIcon.svelte';
 
-  let { ticket, tabbable, stationLabel }: { ticket: TicketSummary; tabbable: boolean; stationLabel?: string } = $props();
+  interface Props {
+    ticket: TicketSummary;
+    tabbable: boolean;
+    stationLabel?: string;
+  }
+
+  let { ticket, tabbable, stationLabel }: Props = $props();
+
+  // The ticket's own state, never the column's icon: the column header already says where it sits.
+  const style = $derived(ticketStateIcon(ticket.station, ticket.job));
+
+  // The forge sends the pull request address: the chip opens it only when it is a web address.
+  const prHref = $derived(ticket.pr ? safeWebHref(ticket.pr.url) : null);
+
+  // The PR chip sits inside the card's link: it opens the pull request and leaves the ticket page alone.
+  function openPullRequest(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    window.open(prHref!, '_blank', 'noopener');
+  }
 </script>
 
 <a class="card" href={ticketHref(ticket.id)} data-ticket-id={ticket.id} tabindex={tabbable ? 0 : -1}>
-  <span class="flex items-center justify-between text-xs text-fg-3">
+  <span class="flex items-center gap-2 text-xs text-fg-3">
+    <ColumnIcon {...style} />
     <span class="font-mono">#{ticket.id}</span>
-    <span class="flex items-center gap-1">
-      {#if stationLabel}
-        <span class="rounded-sm border border-line px-1 text-[10px] text-fg-3">{stationLabel}</span>
-      {/if}
-      {#if ticket.round > 0}
-        <span>Round {ticket.round}</span>
-      {/if}
-    </span>
+    {#if stationLabel}
+      <span class="chip">{stationLabel}</span>
+    {/if}
   </span>
-  <span class="mt-1 line-clamp-3 block text-sm text-fg">{ticket.title}</span>
-  {#if ticket.job}
-    <span class="mt-2 flex items-center gap-2 text-xs text-fg-2" data-job-state={ticket.job.state}>
-      <JobStateDot state={ticket.job.state} />
-      <span>{ROLE_LABELS[ticket.job.role]}</span>
-      <span class="sr-only">job {STATE_LABELS[ticket.job.state].toLowerCase()}</span>
-    </span>
-  {/if}
-  {#if ticket.pr}
-    <span class="mt-2 block text-xs">
-      <span
-        role="link"
-        tabindex="-1"
-        title="Open the pull request in a new tab"
-        class="cursor-pointer font-mono text-accent-text underline-offset-2 hover:underline"
-        onclick={(event) => {
-          event.stopPropagation();
-          window.open(ticket.pr!.url, '_blank', 'noopener');
-        }}
-        onkeydown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.stopPropagation();
-            window.open(ticket.pr!.url, '_blank', 'noopener');
-          }
-        }}
-      >
-        PR #{ticket.pr.number}
-      </span>
+
+  <span class="mt-2 line-clamp-3 block text-sm font-medium text-fg">{ticket.title}</span>
+
+  {#if ticket.job || ticket.round > 0 || ticket.pr}
+    <span class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-fg-2">
+      {#if ticket.job}
+        <span class="flex items-center gap-1.5" data-job-state={ticket.job.state}>
+          <span>{ROLE_LABELS[ticket.job.role]}</span>
+          <span aria-hidden="true">·</span>
+          <span><span class="sr-only">job{' '}</span>{STATE_LABELS[ticket.job.state]}</span>
+        </span>
+      {/if}
+
+      {#if ticket.round > 0}
+        <span class="chip">Round {ticket.round}</span>
+      {/if}
+
+      {#if ticket.pr}
+        {#if prHref}
+          <span
+            role="link"
+            tabindex="-1"
+            title="Open the pull request in a new tab"
+            class="chip cursor-pointer hover:bg-hover"
+            onclick={openPullRequest}
+            onkeydown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                openPullRequest(event);
+              }
+            }}
+          >
+            <GitPullRequest size={12} aria-hidden="true" />
+            #{ticket.pr.number}
+          </span>
+        {:else}
+          <span class="chip">
+            <GitPullRequest size={12} aria-hidden="true" />
+            #{ticket.pr.number}
+          </span>
+        {/if}
+      {/if}
     </span>
   {/if}
 </a>

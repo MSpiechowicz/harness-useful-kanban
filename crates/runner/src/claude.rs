@@ -229,7 +229,7 @@ pub fn board_note(start: &JobStart, board_url: &str) -> String {
     format!(
         "\nThe board's MCP server is at {board_url}/mcp. This job's scoped token is in the ${JOB_TOKEN_ENV} \
          environment variable — send it as `Authorization: Bearer ${JOB_TOKEN_ENV}` with every call. \
-         The token may only call this job's task_get, task_update, task_ask and task_done (pass job = {}).\n",
+         The token may only call this job's task_get, task_update, task_ask, task_comment and task_done (pass job = {}).\n",
         start.job_id
     )
 }

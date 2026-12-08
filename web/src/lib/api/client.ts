@@ -2,11 +2,14 @@ import type {
   ActivityPage,
   ApiErrorBody,
   BoardSnapshot,
+  Comment,
+  CommentPage,
   DataInfo,
   Job,
   JobEventPage,
   JobPage,
   Preferences,
+  PreferencesUpdate,
   ProjectInfo,
   SquadPayload,
   SquadStatus,
@@ -65,6 +68,17 @@ export class ApiClient {
     const query = before === undefined ? '' : `?before=${before}`;
 
     return this.request('GET', `/api/tickets/${id}/activity${query}`);
+  }
+
+  /** A ticket's comments, oldest first; `after` is the id of the last comment already held. */
+  comments(id: number, after?: number): Promise<CommentPage> {
+    const query = after === undefined ? '' : `?after=${after}`;
+
+    return this.request('GET', `/api/tickets/${id}/comments${query}`);
+  }
+
+  addComment(id: number, body: string): Promise<Comment> {
+    return this.request('POST', `/api/tickets/${id}/comments`, { body: { body } });
   }
 
   /** A ticket's jobs, newest first. */
@@ -131,7 +145,7 @@ export class ApiClient {
     return this.request('GET', '/api/preferences');
   }
 
-  setPreferences(preferences: Preferences): Promise<Preferences> {
+  setPreferences(preferences: PreferencesUpdate): Promise<Preferences> {
     return this.request('PUT', '/api/preferences', { body: preferences });
   }
 

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { board } from '$lib/stores/board.svelte';
+import { router } from '$lib/stores/route.svelte';
 import { session } from '$lib/stores/session.svelte';
 import { jsonResponse, snapshot, ticket } from '$lib/testing/fixtures';
 
@@ -25,7 +26,27 @@ function stubDaemon(boardStatus: number): void {
           : jsonResponse({ error: 'unauthorized', message: 'no' }, boardStatus);
       }
 
-      return jsonResponse({ theme: 'system' });
+      if (path === '/api/tickets/1') {
+        return jsonResponse({
+          ...ticket(1),
+          description: 'Slow login',
+          spec: '',
+          acceptance: '',
+          route: [],
+          created_at: '2026-12-07T09:00:00Z',
+        });
+      }
+      if (path.includes('/activity')) {
+        return jsonResponse({ items: [], next_before: null });
+      }
+      if (path.includes('/comments')) {
+        return jsonResponse({ items: [], next_after: null });
+      }
+      if (path.startsWith('/api/jobs')) {
+        return jsonResponse({ items: [], next_before: null });
+      }
+
+      return jsonResponse({ theme: 'system', columns: {} });
     }),
   );
 }
@@ -34,7 +55,10 @@ beforeEach(() => {
   session.state = 'unknown';
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // The router follows the hash through an event, so let it settle before the next test sets its own.
+  window.location.hash = '';
+  await new Promise((resolve) => setTimeout(resolve, 10));
   board.reset();
   vi.unstubAllGlobals();
 });
@@ -64,5 +88,86 @@ describe('AppShell', () => {
     await fireEvent.keyDown(search, { key: 'n' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     search.remove();
+  });
+
+  describe('ticket page', () => {
+    async function openTicket(): Promise<void> {
+      stubDaemon(200);
+      window.location.hash = '#/tickets/1';
+      await waitFor(() => expect(router.route).toEqual({ name: 'ticket', id: 1 }));
+      render(AppShell);
+      await screen.findByRole('heading', { level: 1, name: /Ticket 1/ });
+    }
+
+    it('replaces the board instead of overlaying it', async () => {
+      await openTicket();
+
+      expect(document.querySelector('[data-ticket-id]')).toBeNull();
+      expect(screen.getByRole('link', { name: 'Board' })).toBeInTheDocument();
+    });
+
+    it('returns to the board with Escape and focuses the ticket card', async () => {
+      await openTicket();
+
+      await fireEvent.keyDown(window, { key: 'Escape' });
+
+      await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-ticket-id="1"]')));
+      expect(screen.queryByRole('heading', { level: 1, name: /Ticket 1/ })).not.toBeInTheDocument();
+    });
+
+    it('takes focus when it opens, so keyboard and screen-reader users land on it', async () => {
+      await openTicket();
+
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('article', { name: 'Ticket #1' })));
+    });
+
+    it('leaves n to a Select that uses it for typeahead', async () => {
+      await openTicket();
+
+      const trigger = screen.getByRole('combobox', { name: 'Move to' });
+
+      trigger.focus();
+      await fireEvent.keyDown(trigger, { key: 'n' });
+
+      expect(screen.queryByRole('dialog', { name: 'New ticket' })).not.toBeInTheDocument();
+    });
+
+    it('still returns with Escape from a closed Select', async () => {
+      await openTicket();
+
+      const trigger = screen.getByRole('combobox', { name: 'Move to' });
+
+      trigger.focus();
+      await fireEvent.keyDown(trigger, { key: 'Escape' });
+
+      await waitFor(() => expect(document.querySelector('[data-ticket-id="1"]')).not.toBeNull());
+    });
+
+    it('returns to the board from the breadcrumb', async () => {
+      await openTicket();
+
+      await fireEvent.click(screen.getByRole('link', { name: 'Board' }));
+
+      await waitFor(() => expect(document.querySelector('[data-ticket-id="1"]')).not.toBeNull());
+    });
+
+    it('keeps the page when Escape is used while typing or was already handled', async () => {
+      await openTicket();
+
+      const field = await screen.findByRole('textbox', { name: 'Add a comment' });
+
+      await fireEvent.keyDown(field, { key: 'Escape' });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(screen.getByRole('heading', { level: 1, name: /Ticket 1/ })).toBeInTheDocument();
+
+      const handled = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+
+      handled.preventDefault();
+      window.dispatchEvent(handled);
+      // Leaving the page goes through a hashchange event, so give a wrong navigation time to show.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      expect(screen.getByRole('heading', { level: 1, name: /Ticket 1/ })).toBeInTheDocument();
+    });
   });
 });

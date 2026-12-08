@@ -2,6 +2,11 @@
   import { api } from '$lib/api/client';
   import type { DataInfo } from '$lib/api/types';
 
+  import CopyValue from '../ui/CopyValue.svelte';
+  import SettingRow from './SettingRow.svelte';
+  import SettingsGroup from './SettingsGroup.svelte';
+  import SettingsHeader from './SettingsHeader.svelte';
+
   let data = $state<DataInfo | null>(null);
   let error = $state<string | null>(null);
 
@@ -20,35 +25,37 @@
   }
 </script>
 
-<section aria-labelledby="data-heading">
-  <h1 id="data-heading" class="text-xl">Data</h1>
-  <p class="mt-1 text-sm text-fg-3">Where the daemon keeps its files.</p>
+<section aria-labelledby="data-heading" class="flex flex-col gap-6">
+  <SettingsHeader id="data-heading" title="Data" description="Where the daemon keeps its files." />
 
   {#if error}
-    <p role="alert" class="notice-error mt-4">{error}</p>
+    <p role="alert" class="notice-error">{error}</p>
   {:else if data === null}
-    <p class="mt-6 text-sm text-fg-3">Loading…</p>
+    <p class="text-sm text-fg-3">Loading…</p>
   {:else}
-    <dl class="card mt-6 flex flex-col gap-3">
-      <div>
-        <dt class="label">Data directory</dt>
-        <dd class="font-mono text-sm text-fg">{data.data_dir}</dd>
-      </div>
-      <div>
-        <dt class="label">Database (tickets, jobs, the squad, the activity log)</dt>
-        <dd class="font-mono text-sm text-fg">{data.database}</dd>
-      </div>
-      <div>
-        <dt class="label">Token file</dt>
-        <dd class="font-mono text-sm text-fg">{data.token_file}</dd>
-      </div>
-      <div>
-        <dt class="label">Config file</dt>
-        <dd class="font-mono text-sm text-fg">{data.config_file ?? 'none — the defaults apply'}</dd>
-      </div>
-    </dl>
+    <SettingsGroup>
+      <SettingRow label="Data directory" description="Holds all the files below." control={false} layout="value">
+        <CopyValue value={data.data_dir} label="data directory" />
+      </SettingRow>
 
-    <p class="mt-4 text-xs text-fg-3">
+      <SettingRow label="Database" description="Tickets, jobs and activity." control={false} layout="value">
+        <CopyValue value={data.database} label="database path" />
+      </SettingRow>
+
+      <SettingRow label="Token file" description="The sign-in token, owner-only." control={false} layout="value">
+        <CopyValue value={data.token_file} label="token file path" />
+      </SettingRow>
+
+      <SettingRow label="Config file" description="Optional overrides." control={false} layout="value">
+        {#if data.config_file}
+          <CopyValue value={data.config_file} label="config file path" />
+        {:else}
+          <span class="text-sm text-fg-3">none — the defaults apply</span>
+        {/if}
+      </SettingRow>
+    </SettingsGroup>
+
+    <p class="text-xs text-fg-3">
       The token file is 0600 on Unix; <code class="font-mono">harness-useful-kanban token</code> prints the token.
       The activity log is append-only — retention and export are not available yet.
     </p>

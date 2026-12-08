@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { jsonResponse } from '$lib/testing/fixtures';
@@ -35,6 +35,23 @@ describe('Projects settings', () => {
     expect(screen.getByText('op://Dev/app-db/url')).toBeInTheDocument();
     expect(screen.getByText('/home/me/.config/harness/config.toml')).toBeInTheDocument();
     expect(screen.getByText(/edit it there and restart/i)).toBeInTheDocument();
+  });
+
+  it('copies the repository path', async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({ repo: '/home/me/app', base_ref: 'HEAD', remote: 'origin', base_branch: 'main', secrets: [], forge: 'plain', config_file: null }),
+      ),
+    );
+
+    render(Projects);
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Copy repository path' }));
+
+    expect(writeText).toHaveBeenCalledWith('/home/me/app');
   });
 
   it('shows the defaults when no repo is set', async () => {
@@ -74,7 +91,7 @@ describe('Projects settings', () => {
 
     render(Projects);
 
-    await screen.findByText((content, element) => element?.tagName === 'DD' && content.includes('GitHub') && content.includes('me/app'));
+    await screen.findByText(/GitHub — me\/app/);
     expect(screen.getByText(/github\.example\.com/)).toBeInTheDocument();
     expect(screen.getByText('env://GITHUB_TOKEN')).toBeInTheDocument();
     expect(screen.getByText('alice')).toBeInTheDocument();
@@ -103,7 +120,7 @@ describe('Projects settings', () => {
 
     render(Projects);
 
-    await screen.findByText((content, element) => element?.tagName === 'DD' && content.includes('Gitea') && content.includes('me/app'));
+    await screen.findByText(/Gitea — me\/app/);
     expect(screen.getByText(/codeberg\.org\/api\/v1/)).toBeInTheDocument();
     expect(screen.getByText('env://GITEA_TOKEN')).toBeInTheDocument();
     expect(screen.getByText(/any reviewer but the bot/i)).toBeInTheDocument();

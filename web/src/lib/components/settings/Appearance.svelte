@@ -1,39 +1,49 @@
 <script lang="ts">
+  import Monitor from '@lucide/svelte/icons/monitor';
+  import Moon from '@lucide/svelte/icons/moon';
+  import Sun from '@lucide/svelte/icons/sun';
+
   import type { ThemePref } from '$lib/api/types';
   import { preferences } from '$lib/stores/preferences.svelte';
 
-  const OPTIONS: { value: ThemePref; label: string; hint: string }[] = [
-    { value: 'system', label: 'System', hint: 'Follow the operating system.' },
-    { value: 'light', label: 'Light', hint: 'Always use the light theme.' },
-    { value: 'dark', label: 'Dark', hint: 'Always use the dark theme.' },
+  import SettingRow from './SettingRow.svelte';
+  import SettingsGroup from './SettingsGroup.svelte';
+  import SettingsHeader from './SettingsHeader.svelte';
+
+  const OPTIONS: { value: ThemePref; label: string; icon: typeof Sun }[] = [
+    { value: 'system', label: 'System', icon: Monitor },
+    { value: 'light', label: 'Light', icon: Sun },
+    { value: 'dark', label: 'Dark', icon: Moon },
   ];
 </script>
 
-<section aria-labelledby="appearance-heading">
-  <h1 id="appearance-heading" class="text-xl">Appearance</h1>
+<section aria-labelledby="appearance-heading" class="flex flex-col gap-6">
+  <SettingsHeader id="appearance-heading" title="Appearance" description="How the board looks on this machine." />
 
-  <fieldset class="mt-6 flex flex-col gap-2">
-    <legend class="label">Theme</legend>
-
-    {#each OPTIONS as option (option.value)}
-      <label class="choice">
-        <input
-          type="radio"
-          name="theme"
-          class="mt-0.5 accent-accent-fill"
-          value={option.value}
-          checked={preferences.theme === option.value}
-          onchange={() => void preferences.setTheme(option.value)}
-        />
-        <span>
-          <span class="block text-sm text-fg">{option.label}</span>
-          <span class="block text-xs text-fg-3">{option.hint}</span>
-        </span>
-      </label>
-    {/each}
-  </fieldset>
+  <SettingsGroup>
+    <SettingRow label="Theme" description="System follows your computer." control={false} layout="value">
+      {#snippet children({ labelId })}
+        <div role="radiogroup" aria-labelledby={labelId} class="segmented">
+          {#each OPTIONS as option (option.value)}
+            <label class="segment">
+              <input
+                type="radio"
+                name="theme"
+                class="sr-only"
+                value={option.value}
+                checked={preferences.theme === option.value}
+                onchange={() => void preferences.setTheme(option.value)}
+              />
+              <option.icon size={14} aria-hidden="true" />
+              {option.label}
+            </label>
+          {/each}
+        </div>
+      {/snippet}
+    </SettingRow>
+  </SettingsGroup>
 
   {#if preferences.error}
-    <p role="alert" class="notice-error mt-4">{preferences.error}</p>
+    <p role="alert" class="notice-error">{preferences.error}</p>
   {/if}
 </section>

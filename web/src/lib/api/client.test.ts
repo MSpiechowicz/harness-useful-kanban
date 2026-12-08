@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { job, jsonResponse, snapshot } from '$lib/testing/fixtures';
+import { comment, job, jsonResponse, preferences, snapshot } from '$lib/testing/fixtures';
 import { session } from '$lib/stores/session.svelte';
 
 import { api, UnauthorizedError } from './client';
@@ -90,5 +90,42 @@ describe('api client', () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'conflict', message: 'job already open' }, 409)));
 
     await expect(api.dispatchJob(1)).rejects.toMatchObject({ status: 409, code: 'conflict', message: 'job already open' });
+  });
+
+  it('reads a ticket\'s comments, after the last one held', async () => {
+    const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) => jsonResponse({ items: [comment(8)], next_after: null }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api.comments(1);
+    const page = await api.comments(1, 7);
+
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/api/tickets/1/comments', '/api/tickets/1/comments?after=7']);
+    expect(page.items[0].id).toBe(8);
+  });
+
+  it('posts a comment with the CSRF header', async () => {
+    const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) => jsonResponse(comment(9, { body: 'Looks good' }), 201));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const created = await api.addComment(1, 'Looks good');
+    const [path, init] = fetchMock.mock.calls[0];
+
+    expect(path).toBe('/api/tickets/1/comments');
+    expect(init!.method).toBe('POST');
+    expect(init!.headers).toHaveProperty('X-Harness-Kanban', '1');
+    expect(JSON.parse(init!.body as string)).toEqual({ body: 'Looks good' });
+    expect(created.id).toBe(9);
+  });
+
+  it('saves the theme alone, or with the column styles', async () => {
+    const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) => jsonResponse(preferences()));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api.setPreferences({ theme: 'light' });
+    await api.setPreferences({ theme: 'light', columns: { dev: { icon: 'eye', color: 'blue' } } });
+
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(init!.body as string));
+
+    expect(bodies).toEqual([{ theme: 'light' }, { theme: 'light', columns: { dev: { icon: 'eye', color: 'blue' } } }]);
   });
 });

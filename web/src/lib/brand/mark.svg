@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="88.888" height="79.276" viewBox="16.112 16.724 88.888 79.276">
+  <defs>
+    <linearGradient id="hl-mark" gradientUnits="userSpaceOnUse" x1="0" y1="94" x2="0" y2="20"><stop offset="0" stop-color="#FDE047"/><stop offset="1" stop-color="#FB923C"/></linearGradient>
+  </defs>
+  <g fill="url(#hl-mark)">
+    <path d="M18 20 H33 V50 H58 V20 H73 V64 H33 V94 H18 Z" transform="rotate(7.000 33 94)"/>
+    <path d="M58 64 H73 V94 H58 Z" transform="rotate(90 73 94)"/>
+  </g>
+</svg>

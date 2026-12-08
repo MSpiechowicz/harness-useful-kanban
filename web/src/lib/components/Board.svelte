@@ -1,6 +1,11 @@
 <script lang="ts">
+  import Search from '@lucide/svelte/icons/search';
+  import X from '@lucide/svelte/icons/x';
+
+  import { filterViews, parseFilter } from '$lib/boardFilter';
   import { groupStations } from '$lib/columns';
   import { board } from '$lib/stores/board.svelte';
+  import { boardFilter } from '$lib/stores/boardFilter.svelte';
 
   import { nextTicketId } from './boardNavigation';
   import StationColumn from './StationColumn.svelte';
@@ -8,12 +13,17 @@
   let root: HTMLElement | undefined = $state();
   let focusedId: number | null = $state(null);
 
-  const views = $derived(groupStations(board.stations));
+  let filterField: HTMLInputElement | undefined = $state();
+
+  const filtering = $derived(parseFilter(boardFilter.query).length > 0);
+  const views = $derived(filterViews(groupStations(board.stations), boardFilter.query));
   const columns = $derived(views.map((view) => view.tickets.map((ticket) => ticket.id)));
+  const matching = $derived(columns.reduce((sum, ids) => sum + ids.length, 0));
 
   // Roving tabindex: one card is in the tab order, the one last focused or else the first on the board.
   const tabbableId = $derived.by(() => {
-    if (focusedId !== null && board.find(focusedId)) {
+    // The last focused card counts only while the filter shows it, so the board stays reachable with Tab.
+    if (focusedId !== null && columns.some((ids) => ids.includes(focusedId!))) {
       return focusedId;
     }
 
@@ -26,6 +36,18 @@
     if (card) {
       focusedId = Number(card.dataset.ticketId);
     }
+  }
+
+  function onFilterKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && boardFilter.query !== '') {
+      event.preventDefault();
+      boardFilter.query = '';
+    }
+  }
+
+  function clearFilter(): void {
+    boardFilter.query = '';
+    filterField?.focus();
   }
 
   function onKeydown(event: KeyboardEvent): void {
@@ -47,16 +69,49 @@
 </script>
 
 {#if board.loaded}
-  <!-- The key and focus handlers sit on the container and only react to events from the cards inside it. -->
-  <div
-    bind:this={root}
-    role="presentation"
-    class="flex h-full gap-4 overflow-x-auto px-gutter pt-4 pb-gutter"
-    onfocusin={onFocusIn}
-    onkeydown={onKeydown}
-  >
-    {#each views as view (view.column.id)}
-      <StationColumn {view} {tabbableId} />
-    {/each}
+  <div class="flex h-full flex-col">
+    <div role="search" class="px-gutter pt-3">
+      <div class="relative">
+        <Search size={16} class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-3" aria-hidden="true" />
+        <input
+          bind:this={filterField}
+          bind:value={boardFilter.query}
+          type="search"
+          class="field pr-9 pl-9 [&::-webkit-search-cancel-button]:hidden"
+          placeholder="Filter by keyword or by field (status:, role:, state:, has:pr)"
+          aria-label="Filter tickets"
+          autocomplete="off"
+          spellcheck="false"
+          onkeydown={onFilterKeydown}
+        />
+        {#if boardFilter.query !== ''}
+          <button
+            type="button"
+            class="absolute top-1/2 right-1.5 flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-fg-3 hover:bg-hover hover:text-fg"
+            aria-label="Clear the filter"
+            onclick={clearFilter}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        {/if}
+      </div>
+
+      <p role="status" class="sr-only">
+        {#if filtering}{matching} {matching === 1 ? 'ticket matches' : 'tickets match'} the filter{/if}
+      </p>
+    </div>
+
+    <!-- The key and focus handlers sit on the container and only react to events from the cards inside it. -->
+    <div
+      bind:this={root}
+      role="presentation"
+      class="flex min-h-0 flex-1 gap-3 overflow-x-auto px-gutter pt-3 pb-gutter"
+      onfocusin={onFocusIn}
+      onkeydown={onKeydown}
+    >
+      {#each views as view (view.column.id)}
+        <StationColumn {view} {tabbableId} total={filtering ? view.total : undefined} />
+      {/each}
+    </div>
   </div>
 {/if}

@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use axum::http::header::LOCATION;
+use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
 use crate::support::{Daemon, authed, json_body, with_json, without_body};
@@ -377,32 +378,279 @@ async fn tickets_list_oldest_first_and_filter_by_station() {
     assert_eq!(tested["items"][0]["title"], "B");
 }
 
+async fn preferences(daemon: &Daemon) -> Value {
+    json_body(daemon.send(without_body(authed("GET", "/api/preferences"))).await).await
+}
+
+async fn put_preferences(daemon: &Daemon, body: &Value) -> axum::http::Response<axum::body::Body> {
+    daemon.send(with_json(authed("PUT", "/api/preferences"), body)).await
+}
+
 #[tokio::test]
 async fn the_theme_defaults_to_system_and_is_kept() {
     let daemon = Daemon::new();
 
-    let initial = json_body(daemon.send(without_body(authed("GET", "/api/preferences"))).await).await;
-    assert_eq!(initial, json!({ "theme": "system" }));
+    assert_eq!(preferences(&daemon).await, json!({ "theme": "system", "columns": {} }));
 
-    let saved = daemon
-        .send(with_json(
-            authed("PUT", "/api/preferences"),
-            &json!({ "theme": "dark" }),
-        ))
-        .await;
+    let saved = put_preferences(&daemon, &json!({ "theme": "dark" })).await;
     assert_eq!(saved.status(), StatusCode::OK);
-    assert_eq!(json_body(saved).await, json!({ "theme": "dark" }));
+    assert_eq!(json_body(saved).await, json!({ "theme": "dark", "columns": {} }));
+    assert_eq!(preferences(&daemon).await, json!({ "theme": "dark", "columns": {} }));
 
-    let again = json_body(daemon.send(without_body(authed("GET", "/api/preferences"))).await).await;
-    assert_eq!(again, json!({ "theme": "dark" }));
+    let invalid = put_preferences(&daemon, &json!({ "theme": "neon" })).await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+}
 
-    let invalid = daemon
+#[tokio::test]
+async fn column_styles_are_kept_replaced_and_survive_a_theme_only_update() {
+    let daemon = Daemon::new();
+    let styles = json!({
+        "dev": { "icon": "circle-dot", "color": "yellow" },
+        "done": { "icon": "circle-check", "color": "green" },
+    });
+
+    let saved = put_preferences(&daemon, &json!({ "theme": "light", "columns": styles })).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(json_body(saved).await, json!({ "theme": "light", "columns": styles }));
+    assert_eq!(
+        preferences(&daemon).await,
+        json!({ "theme": "light", "columns": styles })
+    );
+
+    // A theme-only update keeps the columns.
+    put_preferences(&daemon, &json!({ "theme": "dark" })).await;
+    assert_eq!(
+        preferences(&daemon).await,
+        json!({ "theme": "dark", "columns": styles })
+    );
+
+    // Columns, when present, replace the whole map; an empty map resets every column.
+    let replaced = json!({ "review": { "icon": "eye", "color": "blue" } });
+    put_preferences(&daemon, &json!({ "theme": "dark", "columns": replaced })).await;
+    assert_eq!(
+        preferences(&daemon).await,
+        json!({ "theme": "dark", "columns": replaced })
+    );
+
+    put_preferences(&daemon, &json!({ "theme": "dark", "columns": {} })).await;
+    assert_eq!(preferences(&daemon).await, json!({ "theme": "dark", "columns": {} }));
+}
+
+#[tokio::test]
+async fn a_bad_column_style_is_refused_and_changes_nothing() {
+    let daemon = Daemon::new();
+    let good = json!({ "dev": { "icon": "code", "color": "blue" } });
+
+    put_preferences(&daemon, &json!({ "theme": "dark", "columns": good })).await;
+
+    let bad = [
+        json!({ "nowhere": { "icon": "code", "color": "blue" } }),
+        json!({ "dev": { "icon": "skull", "color": "blue" } }),
+        json!({ "dev": { "icon": "code", "color": "chartreuse" } }),
+        json!({ "dev": { "icon": "code" } }),
+    ];
+
+    for columns in bad {
+        let response = put_preferences(&daemon, &json!({ "theme": "light", "columns": columns })).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{columns}");
+    }
+
+    assert_eq!(preferences(&daemon).await, json!({ "theme": "dark", "columns": good }));
+}
+
+#[tokio::test]
+async fn a_stored_column_style_that_is_no_longer_valid_is_dropped_on_read() {
+    let daemon = Daemon::new();
+    let good = json!({ "dev": { "icon": "code", "color": "blue" } });
+
+    put_preferences(&daemon, &json!({ "theme": "dark", "columns": good })).await;
+
+    let conn = rusqlite::Connection::open(daemon.dir.path().join("kanban.sqlite3")).unwrap();
+    conn.execute(
+        "UPDATE preferences SET value = ?1 WHERE key = 'columns'",
+        [r#"{"dev":{"icon":"code","color":"blue"},"test":{"icon":"gone","color":"blue"},"nowhere":{"icon":"code","color":"blue"}}"#],
+    )
+    .unwrap();
+
+    assert_eq!(preferences(&daemon).await, json!({ "theme": "dark", "columns": good }));
+}
+
+async fn post_comment(daemon: &Daemon, ticket: i64, body: &Value) -> axum::http::Response<axum::body::Body> {
+    daemon
         .send(with_json(
-            authed("PUT", "/api/preferences"),
-            &json!({ "theme": "neon" }),
+            authed("POST", &format!("/api/tickets/{ticket}/comments")),
+            body,
+        ))
+        .await
+}
+
+async fn comments(daemon: &Daemon, uri: &str) -> Value {
+    json_body(daemon.send(without_body(authed("GET", uri))).await).await
+}
+
+#[tokio::test]
+async fn comments_are_stored_and_listed_oldest_first_in_pages() {
+    let daemon = Daemon::new();
+    daemon.create("Login form").await;
+    daemon.create("Other").await;
+
+    assert_eq!(
+        comments(&daemon, "/api/tickets/1/comments").await,
+        json!({ "items": [], "next_after": null })
+    );
+
+    let first = post_comment(&daemon, 1, &json!({ "body": "  First *note*  " })).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+
+    let first = json_body(first).await;
+    assert_eq!(first["id"], 1);
+    assert_eq!(first["ticket_id"], 1);
+    assert_eq!(first["actor"], "user");
+    assert_eq!(first["job_id"], Value::Null);
+    assert_eq!(first["body"], "First *note*");
+    assert!(first["at"].as_str().unwrap().ends_with('Z'));
+
+    post_comment(&daemon, 1, &json!({ "body": "Second" })).await;
+    post_comment(&daemon, 2, &json!({ "body": "On the other ticket" })).await;
+    post_comment(&daemon, 1, &json!({ "body": "Third" })).await;
+
+    let all = comments(&daemon, "/api/tickets/1/comments").await;
+    let bodies: Vec<&str> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|comment| comment["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(bodies, ["First *note*", "Second", "Third"]);
+    assert_eq!(all["next_after"], Value::Null);
+
+    let page = comments(&daemon, "/api/tickets/1/comments?limit=2").await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page["next_after"], 2);
+
+    let rest = comments(&daemon, "/api/tickets/1/comments?after=2&limit=2").await;
+    assert_eq!(rest["items"].as_array().unwrap().len(), 1);
+    assert_eq!(rest["items"][0]["body"], "Third");
+    assert_eq!(rest["next_after"], Value::Null);
+
+    let zero = daemon
+        .send(without_body(authed("GET", "/api/tickets/1/comments?limit=0")))
+        .await;
+    assert_eq!(zero.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn an_empty_or_too_long_comment_and_a_missing_ticket_are_refused() {
+    let daemon = Daemon::new();
+    daemon.create("Login form").await;
+
+    for body in ["", "   \n\t "] {
+        let response = post_comment(&daemon, 1, &json!({ "body": body })).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body:?}");
+    }
+
+    let too_long = post_comment(&daemon, 1, &json!({ "body": "x".repeat(20_001) })).await;
+    assert_eq!(too_long.status(), StatusCode::BAD_REQUEST);
+
+    let longest = post_comment(&daemon, 1, &json!({ "body": "x".repeat(20_000) })).await;
+    assert_eq!(longest.status(), StatusCode::CREATED);
+
+    let missing_field = post_comment(&daemon, 1, &json!({})).await;
+    assert_eq!(missing_field.status(), StatusCode::BAD_REQUEST);
+
+    assert_eq!(
+        post_comment(&daemon, 9, &json!({ "body": "Hi" })).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let missing = daemon
+        .send(without_body(authed("GET", "/api/tickets/9/comments")))
+        .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // Only the one valid comment was stored.
+    assert_eq!(
+        comments(&daemon, "/api/tickets/1/comments").await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_comment_is_logged_without_its_body_and_leaves_the_ticket_untouched() {
+    let daemon = Daemon::new();
+    daemon.create("Login form").await;
+    daemon
+        .send(with_json(
+            authed("POST", "/api/tickets/1/move"),
+            &json!({ "station": "dev" }),
         ))
         .await;
-    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+    let before = json_body(daemon.send(without_body(authed("GET", "/api/tickets/1"))).await).await;
+
+    post_comment(&daemon, 1, &json!({ "body": "A secret-free note" })).await;
+
+    let after = json_body(daemon.send(without_body(authed("GET", "/api/tickets/1"))).await).await;
+    assert_eq!(after, before, "a comment does not bump the ticket's updated_at");
+
+    let activity = json_body(
+        daemon
+            .send(without_body(authed("GET", "/api/tickets/1/activity")))
+            .await,
+    )
+    .await;
+    let row = &activity["items"][0];
+
+    assert_eq!(row["kind"], "comment.created");
+    assert_eq!(row["actor"], "user");
+    assert_eq!(row["ticket_id"], 1);
+    assert_eq!(row["station"], "dev");
+    assert_eq!(row["round"], 0);
+    assert_eq!(row["summary"], "Commented on #1");
+    assert_eq!(row["data"], json!({ "comment_id": 1 }));
+    assert!(!row.to_string().contains("secret-free"));
+}
+
+#[tokio::test]
+async fn a_new_comment_reaches_the_event_stream_as_comment_created_with_its_ticket() {
+    let daemon = Daemon::new();
+    daemon.create("Login form").await;
+
+    let stream = daemon.send(without_body(authed("GET", "/api/events"))).await;
+    assert_eq!(stream.status(), StatusCode::OK);
+    let mut body = stream.into_body();
+
+    post_comment(&daemon, 1, &json!({ "body": "Seen live" })).await;
+
+    let mut received = String::new();
+    let block = loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
+            .await
+            .expect("the stream went quiet")
+            .expect("the stream ended")
+            .unwrap();
+        received.push_str(std::str::from_utf8(&frame.into_data().unwrap()).unwrap());
+
+        if let Some(block) = received
+            .split("\n\n")
+            .find(|block| block.contains("event: comment.created"))
+        {
+            break block.to_owned();
+        }
+    };
+
+    let data = block.lines().find_map(|line| line.strip_prefix("data:")).unwrap();
+    let event: Value = serde_json::from_str(data.trim()).unwrap();
+
+    assert_eq!(event["activity"]["kind"], "comment.created");
+    assert_eq!(event["activity"]["data"], json!({ "comment_id": 1 }));
+    assert_eq!(event["ticket"]["id"], 1);
+    assert_eq!(event["ticket"]["title"], "Login form");
 }
 
 #[tokio::test]

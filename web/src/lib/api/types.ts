@@ -158,8 +158,39 @@ export interface BoardSnapshot {
   cursor: number;
 }
 
+/** The icon and colour a column is drawn with; the allowlists live in `$lib/columnStyle` (and mirror the daemon's). */
+export interface ColumnStyle {
+  icon: string;
+  color: string;
+}
+
+/** `GET /api/preferences`: the theme and the per-column overrides (only columns the user changed are present). */
 export interface Preferences {
   theme: ThemePref;
+  columns: Record<string, ColumnStyle>;
+}
+
+/** The `PUT /api/preferences` body: `columns` left out keeps the stored ones, present replaces the whole map. */
+export interface PreferencesUpdate {
+  theme: ThemePref;
+  columns?: Record<string, ColumnStyle>;
+}
+
+/** One comment on a ticket. `actor` is `user`, `mcp` or `job#<id>`; `job_id` is set for the latter. */
+export interface Comment {
+  id: number;
+  ticket_id: number;
+  at: string;
+  actor: string;
+  job_id: number | null;
+  /** Markdown. */
+  body: string;
+}
+
+/** Comments oldest first; `next_after` is the id to ask `after` with for the next page, null on the last. */
+export interface CommentPage {
+  items: Comment[];
+  next_after: number | null;
 }
 
 /** What bounds a role's jobs: wall-clock timeout, optionally a cost budget in USD. */
@@ -189,8 +220,8 @@ export interface RoleStatus {
   /** Runner labels this role's jobs need. */
   requires: string[];
   limits: Limits;
-  /** Secret references the role's jobs get, as environment variable name to reference (never values). */
-  env: Record<string, string>;
+  /** Secret references the role's jobs get, as environment variable name to reference (never values). Omitted on the wire when there are none. */
+  env?: Record<string, string>;
   seats: SeatStatus[];
   /** Jobs of this role waiting in the queue. */
   queued: number;
@@ -291,6 +322,10 @@ export interface JobEventNotice extends JobEventRow {
 export const ACTIVITY_KINDS = [
   'ticket.created',
   'ticket.moved',
+  'ticket.spec',
+  'ticket.routed',
+  'task.answered',
+  'comment.created',
   'job.queued',
   'job.started',
   'job.parked',
@@ -298,6 +333,13 @@ export const ACTIVITY_KINDS = [
   'job.done',
   'job.failed',
   'job.cancelled',
+  'secret.requested',
+  'squad.updated',
+  'forge.pr_opened',
+  'forge.pr_failed',
+  'forge.merged',
+  'forge.merge_failed',
+  'forge.changes_requested',
 ] as const;
 
 export interface ApiErrorBody {

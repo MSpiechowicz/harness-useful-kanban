@@ -25,15 +25,24 @@ function stubDaemon(squad: unknown, putStatus = 200, putBody: unknown = null) {
   return fetchMock;
 }
 
-async function backendSection() {
-  const heading = await screen.findByRole('heading', { name: 'backend' });
-  const section = heading.closest('section');
+/** Opens a role in the editor from the list of roles. */
+async function openRole(name: string) {
+  const roles = await screen.findByRole('list', { name: 'Roles' });
 
-  if (!section) {
-    throw new Error('no backend section');
-  }
+  await fireEvent.click(within(roles).getByRole('button', { name: new RegExp(`^${name}\\b`) }));
 
-  return within(section);
+  return within(screen.getByRole('heading', { level: 2, name }).closest('section')!);
+}
+
+async function chooseRuntime(editor: ReturnType<typeof within>, option: string) {
+  await fireEvent.click(editor.getByRole('combobox', { name: 'Runtime' }));
+  await fireEvent.click(await screen.findByRole('option', { name: option }));
+}
+
+function putBody(fetchMock: ReturnType<typeof stubDaemon>) {
+  const put = fetchMock.mock.calls.find(([path, init]) => path === '/api/squad' && init?.method === 'PUT');
+
+  return put ? JSON.parse(String(put[1]!.body)) : undefined;
 }
 
 afterEach(() => {
@@ -41,62 +50,80 @@ afterEach(() => {
 });
 
 describe('Squad settings', () => {
-  it('loads the squad and shows every role with its seats and queue', async () => {
-    stubDaemon(
-      squadStatus({
-        roles: undefined,
-      }),
-    );
+  it('lists every role by its full name on one screen and edits the first one beside the list', async () => {
+    stubDaemon(squadStatus());
 
     render(Squad);
 
-    const backend = await backendSection();
+    const roles = within(await screen.findByRole('list', { name: 'Roles' }));
 
-    expect(backend.getByText(/2 seats|1 seat/)).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'pm' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'security_reviewer' })).toBeInTheDocument();
+    expect(roles.getAllByRole('button')).toHaveLength(9);
+    expect(roles.getByRole('button', { name: /^Project Manager/ })).toHaveAttribute('aria-current', 'true');
+    expect(roles.getByRole('button', { name: /^Security reviewer/ })).toHaveTextContent('claude · 1 seat');
+    expect(screen.queryByText('pm')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'Project Manager' })).toBeInTheDocument();
   });
 
-  it('saves the whole squad as a PUT body with the edited seats', async () => {
-    const status = squadStatus();
-    status.roles = status.roles.map((role) => (role.role === 'backend' ? roleStatus('backend', { seats: [{ id: 'backend-1', job: null }, { id: 'backend-2', job: null }] }) : role));
-    const fetchMock = stubDaemon(status);
+  it('describes the selected role with its stations by name and its seats', async () => {
+    stubDaemon(squadStatus());
 
     render(Squad);
 
-    const backend = await backendSection();
+    const editor = await openRole('Reviewer');
+
+    expect(editor.getByText(/Works Review/)).toHaveTextContent('1 seat, all free');
+  });
+
+  it('saves only the selected role, keeps the other roles as the daemon has them, and marks unsaved roles', async () => {
+    const fetchMock = stubDaemon(squadStatus());
+
+    render(Squad);
+
+    const tester = await openRole('Tester');
+    await fireEvent.input(tester.getByLabelText('Seats'), { target: { value: '4' } });
+
+    const backend = await openRole('Backend');
     await fireEvent.input(backend.getByLabelText('Seats'), { target: { value: '3' } });
 
-    await fireEvent.click(screen.getByRole('button', { name: /save squad/i }));
+    const roles = within(screen.getByRole('list', { name: 'Roles' }));
+    expect(roles.getByRole('button', { name: /^Tester/ })).toHaveTextContent('unsaved changes');
 
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/saved/i));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Backend' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved the Backend'));
 
-    const put = fetchMock.mock.calls.find(([path, init]) => path === '/api/squad' && init?.method === 'PUT');
-    expect(put).toBeDefined();
-
-    const body = JSON.parse(String(put![1]!.body));
+    const body = putBody(fetchMock);
     expect(Object.keys(body)).toHaveLength(9);
     expect(body.backend.seats).toBe(3);
     expect(body.backend.runtime).toEqual({ kind: 'process' });
-    expect(body.backend.limits).toEqual({ timeout_secs: 1800 });
+    expect(body.tester.seats).toBe(1);
+    expect(roles.getByRole('button', { name: /^Tester/ })).toHaveTextContent('unsaved changes');
   });
 
-  it('sends a docker runtime with its image', async () => {
-    const status = squadStatus();
-    const fetchMock = stubDaemon(status);
+  it('discards the changes of the selected role', async () => {
+    stubDaemon(squadStatus());
 
     render(Squad);
 
-    const backend = await backendSection();
-    await fireEvent.change(backend.getByLabelText('Runtime'), { target: { value: 'docker' } });
+    const backend = await openRole('Backend');
+    const seats = backend.getByLabelText('Seats');
+    await fireEvent.input(seats, { target: { value: '3' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+
+    expect(seats).toHaveValue(1);
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeDisabled();
+  });
+
+  it('sends a docker runtime with its image', async () => {
+    const fetchMock = stubDaemon(squadStatus());
+
+    render(Squad);
+
+    const backend = await openRole('Backend');
+    await chooseRuntime(backend, 'docker');
     await fireEvent.input(await backend.findByLabelText('Container image'), { target: { value: 'rust:1' } });
-    await fireEvent.click(screen.getByRole('button', { name: /save squad/i }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Backend' }));
 
-    await waitFor(() => expect(screen.getByRole('status')).toBeInTheDocument());
-
-    const put = fetchMock.mock.calls.find(([path, init]) => path === '/api/squad' && init?.method === 'PUT');
-    const body = JSON.parse(String(put![1]!.body));
-    expect(body.backend.runtime).toEqual({ kind: 'docker', image: 'rust:1' });
+    await waitFor(() => expect(putBody(fetchMock)?.backend.runtime).toEqual({ kind: 'docker', image: 'rust:1' }));
   });
 
   it('shows the daemon message when the save is refused', async () => {
@@ -104,34 +131,102 @@ describe('Squad settings', () => {
 
     render(Squad);
 
-    await backendSection();
-    await fireEvent.click(screen.getByRole('button', { name: /save squad/i }));
+    await openRole('Backend');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Backend' }));
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('squad.backend.seats'));
   });
 
-  it('refuses to save a docker runtime without an image, before any request', async () => {
+  it('refuses to save a docker runtime without an image, before any request, naming the role in full', async () => {
     const fetchMock = stubDaemon(squadStatus());
 
     render(Squad);
 
-    const backend = await backendSection();
-    await fireEvent.change(backend.getByLabelText('Runtime'), { target: { value: 'docker' } });
-    await fireEvent.click(screen.getByRole('button', { name: /save squad/i }));
+    const manager = await openRole('Project Manager');
+    await chooseRuntime(manager, 'docker');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Project Manager' }));
 
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/image/i));
-    expect(fetchMock.mock.calls.some(([path, init]) => init?.method === 'PUT')).toBe(false);
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The Project Manager runtime is docker'));
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
   });
 
-  it('re-imports the [squad] tables from the config file', async () => {
+  it('keeps the agent settings on their own tab', async () => {
+    stubDaemon(squadStatus());
+
+    render(Squad);
+
+    const backend = await openRole('Backend');
+    expect(backend.queryByLabelText('Permission mode')).not.toBeInTheDocument();
+
+    await fireEvent.click(backend.getByRole('tab', { name: 'Agent' }));
+
+    expect(backend.getByLabelText('Permission mode')).toBeInTheDocument();
+    expect(backend.queryByLabelText('Seats')).not.toBeInTheDocument();
+  });
+
+  it('waits for unsaved changes before importing, since an import replaces every role', async () => {
+    stubDaemon(squadStatus());
+
+    render(Squad);
+
+    const backend = await openRole('Backend');
+    const importButton = screen.getByRole('button', { name: /import from config file/i });
+    expect(importButton).toBeEnabled();
+
+    await fireEvent.input(backend.getByLabelText('Seats'), { target: { value: '3' } });
+    expect(importButton).toBeDisabled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(importButton).toBeEnabled();
+  });
+
+  it('keeps a change another page made to a different role, by saving on top of the daemon\'s current squad', async () => {
+    const loaded = squadStatus();
+    const changed = squadStatus();
+    changed.roles = changed.roles.map((role) => (role.role === 'tester' ? { ...role, model: 'opus' } : role));
+    let reads = 0;
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/squad' && init?.method === 'PUT') {
+        return jsonResponse(changed);
+      }
+
+      reads += 1;
+
+      return jsonResponse(reads === 1 ? loaded : changed);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(Squad);
+
+    const backend = await openRole('Backend');
+    await fireEvent.input(backend.getByLabelText('Seats'), { target: { value: '2' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Backend' }));
+
+    await waitFor(() => expect(putBody(fetchMock as never)?.tester.model).toBe('opus'));
+    expect(putBody(fetchMock as never).backend.seats).toBe(2);
+  });
+
+  it('names the role in full when a number is off', async () => {
+    stubDaemon(squadStatus());
+
+    render(Squad);
+
+    const reviewer = await openRole('Security reviewer');
+    await fireEvent.input(reviewer.getByLabelText('Seats'), { target: { value: '99' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Security reviewer' }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The Security reviewer seats must be'));
+  });
+
+  it('imports the [squad] tables from the config file again', async () => {
     const fetchMock = stubDaemon(squadStatus());
 
     render(Squad);
 
-    await backendSection();
+    await openRole('Backend');
     await fireEvent.click(screen.getByRole('button', { name: /import from config file/i }));
 
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/re-imported/i));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/imported/i));
     expect(fetchMock.mock.calls.some(([path, init]) => path === '/api/squad/import' && init?.method === 'POST')).toBe(true);
   });
 });

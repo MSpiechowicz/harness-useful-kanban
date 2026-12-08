@@ -3,9 +3,11 @@ import {
   type Activity,
   type AgentConfig,
   type BoardSnapshot,
+  type Comment,
   type Job,
   type JobBadge,
   type JobEventRow,
+  type Preferences,
   type Role,
   type RoleStatus,
   type SquadStatus,
@@ -54,6 +56,24 @@ export function activity(id: number, overrides: Partial<Activity> = {}): Activit
     data: {},
     ...overrides,
   };
+}
+
+/** A comment on ticket 1 by the user. */
+export function comment(id: number, overrides: Partial<Comment> = {}): Comment {
+  return {
+    id,
+    ticket_id: 1,
+    at: '2026-12-07T10:02:00Z',
+    actor: 'user',
+    job_id: null,
+    body: `Comment ${id}`,
+    ...overrides,
+  };
+}
+
+/** `GET /api/preferences` on a fresh install: the system theme and no restyled columns. */
+export function preferences(overrides: Partial<Preferences> = {}): Preferences {
+  return { theme: 'system', columns: {}, ...overrides };
 }
 
 /** A job on ticket 1 at the dev station, queued unless overridden. */
@@ -135,7 +155,6 @@ export function roleStatus(role: Role, overrides: Partial<RoleStatus> = {}): Rol
     agent: AGENT_DEFAULTS,
     requires: [],
     limits: { timeout_secs: 1800 },
-    env: {},
     seats: [{ id: `${role}-1`, job: null }],
     queued: 0,
     ...overrides,

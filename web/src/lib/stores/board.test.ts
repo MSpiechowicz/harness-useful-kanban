@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { activity, badge, job, snapshot, ticket } from '$lib/testing/fixtures';
 
-import { applyEvent, type BoardState } from './board.svelte';
+import { applyEvent, board, type BoardState } from './board.svelte';
 
 function stationOf(state: BoardState, id: string) {
   return state.stations.find((station) => station.id === id)!;
@@ -80,5 +80,34 @@ describe('applyEvent', () => {
       ticket: ticket(1, 'test', { updated_at: '2026-12-07T10:03:00Z' }),
     });
     expect(stationOf(afterMove, 'test').tickets[0].job).toBeNull();
+  });
+});
+
+describe('board.onActivity', () => {
+  afterEach(() => board.reset());
+
+  it('tells a listener about each new event once and stops after unsubscribe', () => {
+    const listener = vi.fn();
+    const stop = board.onActivity(listener);
+    const first = { activity: activity(1), ticket: ticket(1) };
+
+    board.apply(first);
+    board.apply(first);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(first);
+
+    stop();
+    board.apply({ activity: activity(2), ticket: ticket(1) });
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('reaches a listener even when the event has no ticket', () => {
+    const listener = vi.fn();
+    const stop = board.onActivity(listener);
+
+    board.apply({ activity: activity(3, { ticket_id: null }), ticket: null });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    stop();
   });
 });

@@ -3,6 +3,7 @@
   import Trash2 from '@lucide/svelte/icons/trash-2';
 
   import { api } from '$lib/api/client';
+  import { ROLE_LABELS } from '$lib/jobs';
   import type { McpServer, Role, SquadStatus } from '$lib/api/types';
   import {
     ROLE_IDS,
@@ -15,6 +16,11 @@
     type ServerDraft,
   } from '$lib/squad';
 
+  import Select, { type SelectOption } from '../ui/Select.svelte';
+  import SettingRow from './SettingRow.svelte';
+  import SettingsGroup from './SettingsGroup.svelte';
+  import SettingsHeader from './SettingsHeader.svelte';
+
   let status = $state<SquadStatus | null>(null);
   let drafts = $state({} as Record<Role, RoleDraft>);
   let selected = $state<Role>('backend');
@@ -22,6 +28,12 @@
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
   let busy = $state(false);
+
+  const ROLE_OPTIONS: SelectOption[] = ROLE_IDS.map((role) => ({ value: role, label: ROLE_LABELS[role] }));
+  const TYPE_OPTIONS: SelectOption[] = [
+    { value: 'stdio', label: 'stdio (a command)' },
+    { value: 'http', label: 'http (a URL)' },
+  ];
 
   $effect(() => {
     if (status === null) {
@@ -92,7 +104,7 @@
       payload[selected].agent.mcp_servers = mcpServers;
 
       status = await api.setSquad(payload);
-      notice = `Saved. The ${selected} role's agent loads exactly these servers (--strict-mcp-config).`;
+      notice = `Saved. The ${ROLE_LABELS[selected]} role's agent loads exactly these servers (--strict-mcp-config).`;
     } catch (saveError) {
       error = saveError instanceof Error ? saveError.message : 'Could not save the MCP servers.';
     } finally {
@@ -101,108 +113,123 @@
   }
 </script>
 
-<section aria-labelledby="mcp-heading">
-  <div class="flex flex-wrap items-start justify-between gap-3">
-    <div>
-      <h1 id="mcp-heading" class="text-xl">MCP servers</h1>
-      <p class="mt-1 text-sm text-fg-3">
-        The MCP servers each role's agent loads, by name. Jobs run with --strict-mcp-config, so the user's own servers
-        stay unloaded; agents cannot add or change servers themselves. Credentials are secret references (design 9).
-      </p>
-    </div>
-
-    <button type="button" class="btn btn-primary" disabled={busy || status === null} onclick={() => void save()}>
-      {busy ? 'Saving…' : 'Save'}
-    </button>
-  </div>
+<section aria-labelledby="mcp-heading" class="flex flex-col gap-6">
+  <SettingsHeader
+    id="mcp-heading"
+    title="MCP servers"
+    description="The MCP servers each role's agent loads, by name."
+  >
+    {#snippet actions()}
+      <button type="button" class="btn btn-primary" disabled={busy || status === null} onclick={() => void save()}>
+        {busy ? 'Saving…' : 'Save'}
+      </button>
+    {/snippet}
+  </SettingsHeader>
 
   {#if error}
-    <p role="alert" class="notice-error mt-4">{error}</p>
+    <p role="alert" class="notice-error">{error}</p>
   {/if}
 
   {#if notice}
-    <p role="status" class="mt-4 rounded-sm bg-accent-wash px-3 py-2 text-sm text-fg">{notice}</p>
+    <p role="status" class="rounded-sm bg-accent-wash px-3 py-2 text-sm text-fg">{notice}</p>
   {/if}
 
   {#if status === null}
-    <p class="mt-6 text-sm text-fg-3">Loading…</p>
+    <p class="text-sm text-fg-3">Loading…</p>
   {:else}
-    <label class="mt-6 block max-w-xs">
-      <span class="label">Role</span>
-      <select class="field" value={selected} onchange={(event) => selectRole((event.currentTarget as HTMLSelectElement).value as Role)}>
-        {#each ROLE_IDS as role (role)}
-          <option value={role}>{role}</option>
-        {/each}
-      </select>
-    </label>
+    <SettingsGroup>
+      <SettingRow label="Role" description="Whose servers to edit.">
+        {#snippet children({ id, labelId })}
+          <Select
+            {id}
+            labelledby={labelId}
+            options={ROLE_OPTIONS}
+            value={selected}
+            onchange={(value) => selectRole(value as Role)}
+          />
+        {/snippet}
+      </SettingRow>
+    </SettingsGroup>
 
-    <div class="mt-4 flex flex-col gap-4">
-      {#each servers as server, index (index)}
-        <section class="card flex flex-col gap-4" aria-label="MCP server {index + 1}">
-          <div class="flex items-start justify-between gap-3">
-            <div class="grid flex-1 grid-cols-1 gap-4 sm:grid-cols-2">
-              <label class="block">
-                <span class="label">Name</span>
-                <input class="field" type="text" placeholder="memory" bind:value={server.name} />
-              </label>
+    {#each servers as server, index (index)}
+      <SettingsGroup title={server.name || 'New server'} label="MCP server {index + 1}">
+        {#snippet actions()}
+          <button
+            type="button"
+            class="btn btn-ghost btn-icon"
+            aria-label="Remove server {index + 1}"
+            onclick={() => removeServer(index)}
+          >
+            <Trash2 size={16} aria-hidden="true" />
+          </button>
+        {/snippet}
 
-              <label class="block">
-                <span class="label">Type</span>
-                <select
-                  class="field"
-                  value={server.type}
-                  onchange={(event) => (server.type = event.currentTarget.value as ServerDraft['type'])}
-                >
-                  <option value="stdio">stdio (a command)</option>
-                  <option value="http">http (a URL)</option>
-                </select>
-              </label>
-            </div>
+        <SettingRow label="Name">
+          {#snippet children({ id })}
+            <input {id} class="field" type="text" placeholder="memory" bind:value={server.name} />
+          {/snippet}
+        </SettingRow>
 
-            <button
-              type="button"
-              class="btn btn-ghost btn-icon mt-5"
-              aria-label="Remove server {index + 1}"
-              onclick={() => removeServer(index)}
-            >
-              <Trash2 size={16} aria-hidden="true" />
-            </button>
-          </div>
+        <SettingRow label="Type">
+          {#snippet children({ id, labelId })}
+            <Select
+              {id}
+              labelledby={labelId}
+              options={TYPE_OPTIONS}
+              value={server.type}
+              onchange={(value) => (server.type = value as ServerDraft['type'])}
+            />
+          {/snippet}
+        </SettingRow>
 
-          {#if server.type === 'stdio'}
-            <label class="block">
-              <span class="label">Command</span>
-              <input class="field font-mono text-sm" type="text" placeholder="harness-memory" bind:value={server.command} />
-            </label>
+        {#if server.type === 'stdio'}
+          <SettingRow label="Command">
+            {#snippet children({ id })}
+              <input {id} class="field font-mono text-sm" type="text" placeholder="harness-memory" bind:value={server.command} />
+            {/snippet}
+          </SettingRow>
 
-            <label class="block">
-              <span class="label">Arguments (comma-separated)</span>
-              <input class="field font-mono text-sm" type="text" placeholder="mcp" bind:value={server.args} />
-            </label>
+          <SettingRow label="Arguments" description="Comma-separated.">
+            {#snippet children({ id })}
+              <input {id} class="field font-mono text-sm" type="text" placeholder="mcp" bind:value={server.args} />
+            {/snippet}
+          </SettingRow>
 
-            <label class="block">
-              <span class="label">Environment (one per line: NAME = value)</span>
-              <textarea class="field font-mono text-xs" rows="2" placeholder="DB = team" bind:value={server.env}></textarea>
-            </label>
-          {:else}
-            <label class="block">
-              <span class="label">URL</span>
-              <input class="field font-mono text-sm" type="text" placeholder="https://mcp.example.com/mcp" bind:value={server.url} />
-            </label>
-          {/if}
-        </section>
-      {/each}
+          <SettingRow label="Environment" description="One per line: NAME = value." layout="stacked">
+            {#snippet children({ id })}
+              <textarea {id} class="field font-mono text-xs" rows="2" placeholder="DB = team" bind:value={server.env}></textarea>
+            {/snippet}
+          </SettingRow>
+        {:else}
+          <SettingRow label="URL">
+            {#snippet children({ id })}
+              <input
+                {id}
+                class="field font-mono text-sm"
+                type="text"
+                placeholder="https://mcp.example.com/mcp"
+                bind:value={server.url}
+              />
+            {/snippet}
+          </SettingRow>
+        {/if}
+      </SettingsGroup>
+    {/each}
 
-      {#if servers.length === 0}
-        <p class="text-sm text-fg-3">The {selected} role's agent gets no MCP servers.</p>
-      {/if}
+    {#if servers.length === 0}
+      <p class="text-sm text-fg-3">The {ROLE_LABELS[selected]} role's agent gets no MCP servers.</p>
+    {/if}
 
-      <div>
-        <button type="button" class="btn" onclick={addServer}>
-          <Plus size={16} aria-hidden="true" />
-          Add server
-        </button>
-      </div>
+    <div>
+      <button type="button" class="btn" onclick={addServer}>
+        <Plus size={16} aria-hidden="true" />
+        Add server
+      </button>
     </div>
+
+    <p class="text-xs text-fg-3">
+      Jobs run with --strict-mcp-config, so the user's own servers stay unloaded, and agents cannot change servers
+      themselves. Credentials are secret references (design 9).
+    </p>
   {/if}
 </section>

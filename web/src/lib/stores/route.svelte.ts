@@ -1,8 +1,8 @@
-export type SettingsPage = 'appearance' | 'squad' | 'mcp' | 'projects' | 'data';
+export type SettingsPage = 'appearance' | 'squad' | 'mcp' | 'projects' | 'board' | 'data';
 
 export type Route = { name: 'board' } | { name: 'ticket'; id: number } | { name: 'settings'; page: SettingsPage };
 
-const SETTINGS_PAGES: SettingsPage[] = ['appearance', 'squad', 'mcp', 'projects', 'data'];
+const SETTINGS_PAGES: SettingsPage[] = ['appearance', 'squad', 'mcp', 'projects', 'board', 'data'];
 
 /** Maps a location hash (`#/tickets/12`) to a route; anything unknown is the board. */
 export function parseRoute(hash: string): Route {

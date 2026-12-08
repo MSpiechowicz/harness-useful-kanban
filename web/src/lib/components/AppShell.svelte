@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
 
-  import { isTypingTarget } from '$lib/format';
+  import { isDraftTarget, isTypingTarget, isWidgetTarget } from '$lib/format';
   import { board } from '$lib/stores/board.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import { BOARD_HREF, router } from '$lib/stores/route.svelte';
@@ -36,14 +36,28 @@
     }
   });
 
+  // The ticket whose card gets the focus once the board is showing again.
+  let focusAfterBack: number | null = null;
+
+  $effect(() => {
+    if (router.route.name !== 'board' || focusAfterBack === null) {
+      return;
+    }
+
+    const id = focusAfterBack;
+
+    focusAfterBack = null;
+    void tick().then(() => document.querySelector<HTMLElement>(`[data-ticket-id="${id}"]`)?.focus());
+  });
+
   function closeDetail(): void {
     const route = router.route;
 
-    router.go(BOARD_HREF);
-
     if (route.name === 'ticket') {
-      document.querySelector<HTMLElement>(`[data-ticket-id="${route.id}"]`)?.focus();
+      focusAfterBack = route.id;
     }
+
+    router.go(BOARD_HREF);
   }
 
   function onKeydown(event: KeyboardEvent): void {
@@ -52,9 +66,14 @@
     }
 
     if (event.key === 'Escape') {
+      // A Select, menu or dialog that used the key has said so; typing in a field keeps it too.
+      if (event.defaultPrevented) {
+        return;
+      }
+
       if (newTicketOpen) {
         newTicketOpen = false;
-      } else if (router.route.name !== 'board') {
+      } else if (router.route.name === 'ticket' && !isTypingTarget(event.target) && !isDraftTarget(event.target)) {
         closeDetail();
       }
 
@@ -63,7 +82,9 @@
 
     const plainKey = !event.ctrlKey && !event.metaKey && !event.altKey;
 
-    if (event.key === 'n' && plainKey && !newTicketOpen && !isTypingTarget(event.target)) {
+    const shortcutFree = !event.defaultPrevented && !isTypingTarget(event.target) && !isWidgetTarget(event.target);
+
+    if (event.key === 'n' && plainKey && !newTicketOpen && shortcutFree) {
       event.preventDefault();
       newTicketOpen = true;
     }
@@ -80,17 +101,17 @@
 
     <main class="relative min-h-0 flex-1">
       {#if router.route.name === 'settings'}
-        <div class="mx-auto max-w-4xl overflow-y-auto p-gutter">
-          <Settings page={router.route.page} />
+        <div class="h-full overflow-y-auto [scrollbar-gutter:stable]">
+          <div class="mx-auto max-w-6xl p-gutter">
+            <Settings page={router.route.page} />
+          </div>
         </div>
+      {:else if router.route.name === 'ticket'}
+        {#key router.route.id}
+          <TicketDetail id={router.route.id} onBack={closeDetail} />
+        {/key}
       {:else}
         <Board />
-
-        {#if router.route.name === 'ticket'}
-          {#key router.route.id}
-            <TicketDetail id={router.route.id} onClose={closeDetail} />
-          {/key}
-        {/if}
       {/if}
     </main>
   </div>

@@ -1,17 +1,34 @@
 import { api } from '$lib/api/client';
-import type { ThemePref } from '$lib/api/types';
+import type { ColumnStyle, ThemePref } from '$lib/api/types';
+import { columnStyle } from '$lib/columnStyle';
 import { readCachedTheme, writeCachedTheme } from '$lib/design/theme.svelte';
 
 class PreferencesStore {
   /** Starts from the localStorage cache so the first paint is right before the server answers. */
   theme = $state<ThemePref>(readCachedTheme());
+  /** The columns the user restyled, by column id; a column that is not here wears its default. */
+  columns = $state<Record<string, ColumnStyle>>({});
   error = $state<string | null>(null);
 
   async load(): Promise<void> {
     const preferences = await api.preferences();
 
     this.theme = preferences.theme;
+    this.columns = preferences.columns ?? {};
+    this.confirmedColumns = this.columns;
     writeCachedTheme(preferences.theme);
+  }
+
+  /** Forgets the column styles, as before the first load (sign-out, tests). */
+  resetColumns(): void {
+    this.columns = {};
+    this.confirmedColumns = {};
+    this.error = null;
+  }
+
+  /** The style a column is drawn with: the user's override, else the default. */
+  styleOf(id: string): ColumnStyle {
+    return columnStyle(id, this.columns);
   }
 
   /** Applies the choice at once and saves it; a failed save puts the previous choice back. */
@@ -28,6 +45,52 @@ class PreferencesStore {
       this.theme = previous;
       writeCachedTheme(previous);
       this.error = error instanceof Error ? error.message : 'Could not save the setting.';
+    }
+  }
+
+  /** The column styles the server last confirmed: what a failed save falls back to. */
+  private confirmedColumns: Record<string, ColumnStyle> = {};
+  /** The column saves in flight, chained so the server receives them in the order they were made. */
+  private columnSaves: Promise<void> = Promise.resolve();
+  private latestColumnSave = 0;
+
+  /**
+   * Restyles a column (`null` puts its default back) at once and saves the whole map. Saves run one after another, and
+   * only the newest one decides what is shown when it settles: a failure falls back to the last confirmed styles, but
+   * never overwrites an edit made after it.
+   */
+  setColumnStyle(id: string, style: ColumnStyle | null): Promise<void> {
+    const next = { ...this.columns };
+
+    if (style === null) {
+      delete next[id];
+    } else {
+      next[id] = { icon: style.icon, color: style.color };
+    }
+
+    const save = ++this.latestColumnSave;
+
+    this.error = null;
+    this.columns = next;
+    this.columnSaves = this.columnSaves.then(() => this.saveColumns(next, save));
+
+    return this.columnSaves;
+  }
+
+  private async saveColumns(columns: Record<string, ColumnStyle>, save: number): Promise<void> {
+    try {
+      await api.setPreferences({ theme: this.theme, columns });
+      this.confirmedColumns = columns;
+
+      if (save === this.latestColumnSave) {
+        this.error = null;
+      }
+    } catch (error) {
+      // An older save that failed says nothing about what is shown now: a newer edit is still on its way.
+      if (save === this.latestColumnSave) {
+        this.error = error instanceof Error ? error.message : 'Could not save the setting.';
+        this.columns = this.confirmedColumns;
+      }
     }
   }
 }

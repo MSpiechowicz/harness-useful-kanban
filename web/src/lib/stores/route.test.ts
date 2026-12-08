@@ -14,6 +14,7 @@ describe('parseRoute', () => {
     expect(parseRoute('#/settings/squad')).toEqual({ name: 'settings', page: 'squad' });
     expect(parseRoute('#/settings/mcp')).toEqual({ name: 'settings', page: 'mcp' });
     expect(parseRoute('#/settings/projects')).toEqual({ name: 'settings', page: 'projects' });
+    expect(parseRoute('#/settings/board')).toEqual({ name: 'settings', page: 'board' });
     expect(parseRoute('#/settings/data')).toEqual({ name: 'settings', page: 'data' });
   });
 
@@ -25,6 +26,7 @@ describe('parseRoute', () => {
 
   it('builds the settings hrefs', () => {
     expect(settingsHref('squad')).toBe('#/settings/squad');
+    expect(settingsHref('board')).toBe('#/settings/board');
     expect(settingsHref('data')).toBe('#/settings/data');
   });
 });

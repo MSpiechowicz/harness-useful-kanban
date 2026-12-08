@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { jsonResponse, squadStatus } from '$lib/testing/fixtures';
+import { chooseOption } from '$lib/testing/select';
 
 import McpServers from './McpServers.svelte';
 
@@ -27,19 +28,28 @@ afterEach(() => {
 });
 
 describe('MCP servers settings', () => {
+  it('loads the roles the daemon sends without env, with no error', async () => {
+    stubDaemon(squadStatus());
+
+    render(McpServers);
+
+    expect(await screen.findByRole('combobox', { name: 'Role' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('adds an http server to the backend role and saves it into agent.mcp_servers', async () => {
     const fetchMock = stubDaemon(squadStatus());
 
     render(McpServers);
 
-    await screen.findByLabelText('Role');
+    await screen.findByRole('combobox', { name: 'Role' });
     await fireEvent.click(screen.getByRole('button', { name: /add server/i }));
 
     const section = screen.getByLabelText('MCP server 1');
     const fields = within(section);
 
     await fireEvent.input(fields.getByLabelText('Name'), { target: { value: 'docs' } });
-    await fireEvent.change(fields.getByLabelText('Type'), { target: { value: 'http' } });
+    await chooseOption('Type', /^http/);
     await fireEvent.input(await fields.findByLabelText('URL'), { target: { value: 'https://mcp.example.com/mcp' } });
 
     await fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
@@ -63,8 +73,8 @@ describe('MCP servers settings', () => {
 
     render(McpServers);
 
-    await screen.findByLabelText('Role');
-    await fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'pm' } });
+    await screen.findByRole('combobox', { name: 'Role' });
+    await chooseOption('Role', 'Project Manager');
 
     const section = await screen.findByLabelText('MCP server 1');
     expect(within(section).getByLabelText('Command')).toHaveValue('harness-memory');
@@ -83,7 +93,7 @@ describe('MCP servers settings', () => {
 
     render(McpServers);
 
-    await screen.findByLabelText('Role');
+    await screen.findByRole('combobox', { name: 'Role' });
     await fireEvent.click(screen.getByRole('button', { name: /add server/i }));
 
     const fields = within(screen.getByLabelText('MCP server 1'));

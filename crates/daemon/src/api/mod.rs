@@ -1,6 +1,7 @@
 //! The JSON API under `/api`. Every route needs the token (see [`crate::auth`]) except `POST /api/session`.
 
 mod activity;
+mod comments;
 mod data;
 mod error;
 mod extract;
@@ -29,6 +30,7 @@ pub fn routes() -> Router<AppState> {
         .route("/tickets/{id}", get(tickets::show))
         .route("/tickets/{id}/move", post(tickets::move_to))
         .route("/tickets/{id}/activity", get(activity::for_ticket))
+        .route("/tickets/{id}/comments", get(comments::list).post(comments::create))
         .route("/activity", get(activity::list))
         .route("/jobs", get(jobs::list).post(jobs::dispatch))
         .route("/jobs/{id}", get(jobs::show))

@@ -47,6 +47,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The value a job's details list gives for a term, or undefined when the job has none. */
+function detail(item: HTMLElement, term: string): string | undefined {
+  const dt = [...item.querySelectorAll('dt')].find((node) => node.textContent?.trim() === term);
+
+  return dt?.nextElementSibling?.textContent?.trim();
+}
+
 describe('the log of a job', () => {
   it('is open while the job runs and shows its history', async () => {
     stubDaemon(
@@ -280,10 +287,10 @@ describe('what a job row shows', () => {
 
     const item = (await screen.findByText('#1/dev/r1')).closest('li')!;
 
-    expect(item).toHaveTextContent('Effort high');
-    expect(item).toHaveTextContent('Runtime process');
-    expect(item).toHaveTextContent('Branch kanban/1');
-    expect(item).toHaveTextContent('Head abcdef1');
+    expect(detail(item, 'Effort')).toBe('high');
+    expect(detail(item, 'Runtime')).toBe('process');
+    expect(detail(item, 'Branch')).toBe('kanban/1');
+    expect(detail(item, 'Head')).toBe('abcdef1');
     expect(item).not.toHaveTextContent('abcdef12');
     expect(screen.getByTitle('abcdef1234567')).toBeInTheDocument();
   });
@@ -294,9 +301,10 @@ describe('what a job row shows', () => {
 
     const item = (await screen.findByText('#1/dev/r1')).closest('li')!;
 
-    expect(item).toHaveTextContent('Runtime docker rust:1.98');
-    expect(item).not.toHaveTextContent('Effort');
-    expect(item).not.toHaveTextContent('Branch');
-    expect(item).not.toHaveTextContent('Head');
+    expect(detail(item, 'Runtime')).toBe('docker');
+    expect(detail(item, 'Image')).toBe('rust:1.98');
+    expect(detail(item, 'Effort')).toBeUndefined();
+    expect(detail(item, 'Branch')).toBeUndefined();
+    expect(detail(item, 'Head')).toBeUndefined();
   });
 });
