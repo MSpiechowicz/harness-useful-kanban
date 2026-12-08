@@ -14,6 +14,8 @@ use harness_useful_kanban_protocol::{AgentConfig, AgentError, Effort, McpServer,
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 
+use crate::project::is_ref_name;
+
 /// The longest model name, in characters.
 pub const MAX_MODEL_CHARS: usize = 100;
 
@@ -32,6 +34,12 @@ pub const MAX_TIMEOUT_SECS: u64 = 86_400;
 /// The most a job may cost, in USD.
 pub const MAX_COST_USD: f64 = 1_000_000.0;
 
+/// The most secret references one role's jobs get (`[squad.<role>.env]` entries).
+pub const MAX_ENV_REFS: usize = 32;
+
+/// The longest an environment variable name may be, in characters.
+pub const MAX_ENV_NAME_CHARS: usize = 128;
+
 /// What one role runs on.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -48,6 +56,9 @@ pub struct RoleConfig {
     pub requires: Vec<String>,
     /// What bounds the role's jobs: wall-clock timeout, optionally a cost budget in USD.
     pub limits: Limits,
+    /// The secret references the role's jobs get, as environment variable name to reference (`DATABASE_URL =
+    /// "op://Dev/app-db/url"`); the daemon stores references only and the runner resolves them (design 9).
+    pub env: BTreeMap<String, String>,
 }
 
 impl RoleConfig {
@@ -93,6 +104,29 @@ impl RoleConfig {
             });
         }
 
+        if self.env.len() > MAX_ENV_REFS {
+            return Err(SquadError::Env {
+                role,
+                reason: format!("at most {MAX_ENV_REFS} entries"),
+            });
+        }
+
+        for (name, reference) in &self.env {
+            if !is_env_name(name) {
+                return Err(SquadError::Env {
+                    role,
+                    reason: format!("`{name}` is not an environment variable name"),
+                });
+            }
+
+            if !is_ref_name(reference) {
+                return Err(SquadError::Env {
+                    role,
+                    reason: format!("`{reference}` is not a reference a runner can take as one argument"),
+                });
+            }
+        }
+
         self.agent
             .validate(role)
             .map_err(|source| SquadError::Agent { role, source })?;
@@ -112,8 +146,21 @@ impl Default for RoleConfig {
             seats: DEFAULT_SEATS,
             requires: Vec::new(),
             limits: Limits::default(),
+            env: BTreeMap::new(),
         }
     }
+}
+
+/// True for an environment variable name: 1 to [`MAX_ENV_NAME_CHARS`] characters of letters, digits and `_`, not
+/// starting with a digit.
+fn is_env_name(text: &str) -> bool {
+    let mut chars = text.chars();
+
+    (1..=MAX_ENV_NAME_CHARS).contains(&chars.clone().count())
+        && chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Why a `[squad.<role>]` table is refused.
@@ -151,6 +198,9 @@ pub enum SquadError {
 
     #[error("`squad.{role}.limits` is invalid: {reason}")]
     Limits { role: Role, reason: String },
+
+    #[error("`squad.{role}.env` is invalid: {reason}")]
+    Env { role: Role, reason: String },
 
     #[error("`squad.{role}.agent` is invalid: {source}")]
     Agent { role: Role, source: AgentError },
@@ -213,7 +263,7 @@ impl Squad {
     /// Reads the squad from the database.
     pub fn load(conn: &Connection) -> Result<Self, rusqlite::Error> {
         let mut rows = conn.prepare(
-            "SELECT role, harness, model, effort, runtime, image, agent, seats, requires, limits FROM squad ORDER BY role",
+            "SELECT role, harness, model, effort, runtime, image, agent, seats, requires, limits, env FROM squad ORDER BY role",
         )?;
         let mut by_role: Vec<(Role, RoleConfig)> = rows
             .query_map([], |row| {
@@ -245,6 +295,9 @@ impl Squad {
                     })?,
                     limits: serde_json::from_str(&row.get::<_, String>(9)?).map_err(|error| {
                         rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
+                    })?,
+                    env: serde_json::from_str(&row.get::<_, String>(10)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(error))
                     })?,
                 };
 
@@ -293,8 +346,8 @@ impl Squad {
             };
 
             conn.execute(
-                "INSERT INTO squad (role, harness, model, effort, runtime, image, agent, seats, requires, limits)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO squad (role, harness, model, effort, runtime, image, agent, seats, requires, limits, env)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     role.as_str(),
                     config.harness.as_str(),
@@ -306,6 +359,7 @@ impl Squad {
                     config.seats,
                     serde_json::to_string(&config.requires).expect("a label list serializes"),
                     serde_json::to_string(&config.limits).expect("limits serialize"),
+                    serde_json::to_string(&config.env).expect("an env map serializes"),
                 ],
             )?;
         }
@@ -347,6 +401,7 @@ struct RoleFile {
     requires: Option<Vec<String>>,
     limits: Option<LimitsFile>,
     agent: Option<AgentFile>,
+    env: Option<BTreeMap<String, String>>,
 }
 
 /// A `[squad.<role>.limits]` table as the file writes it.
@@ -454,7 +509,20 @@ fn resolve_role(role: Role, file: Option<RoleFile>) -> Result<RoleConfig, SquadE
         seats,
         requires,
         limits: resolve_limits(role, file.limits)?,
+        env: resolve_env(role, file.env.unwrap_or_default())?,
     })
+}
+
+/// The secret references a role names (`[squad.<role>.env]`), checked: names of environment variables mapped to
+/// references, at most [`MAX_ENV_REFS`] of them.
+fn resolve_env(role: Role, env: BTreeMap<String, String>) -> Result<BTreeMap<String, String>, SquadError> {
+    RoleConfig {
+        env: env.clone(),
+        ..RoleConfig::default()
+    }
+    .validate(role)?;
+
+    Ok(env)
 }
 
 /// The limits a role names; `timeout_secs` defaults to half an hour, a cost budget is optional.

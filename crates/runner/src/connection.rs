@@ -87,6 +87,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
         docker: settings.docker,
         slots: settings.slots,
         floor: settings.floor,
+        runner_env: settings.env.clone(),
         env: child_env(&settings.env),
         board_url: settings.daemon.http_url(),
     });

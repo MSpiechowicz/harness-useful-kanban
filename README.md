@@ -43,6 +43,11 @@ requires = []        # runner labels this role's jobs need, e.g. ["gpu"]; the da
 [squad.backend.limits]        # what bounds the role's jobs; copied into each job when it is queued
 timeout_secs = 1800           # wall-clock, the runner stops the agent at it (1 to 86400)
 # max_cost_usd = 0.50         # optional cost budget; a job that reports more fails as over budget
+
+[squad.backend.env]           # secret references the role's jobs get, as NAME = reference (design 9);
+                              # copied into each job when it is queued. References only, never values:
+DATABASE_URL = "op://Dev/app-db/url"   # the runner resolves it with its own access; v1 supports
+                                       # env://NAME (read from the runner's own environment)
 harness = "codex"    # claude, codex, gemini, vibe or opencode
 model = "gpt-5"      # optional, 1 to 100 characters
 effort = "high"      # optional: low, medium, high, xhigh or max
@@ -97,6 +102,13 @@ as its slots (`--slots <n>`, 1 to 16, default 1), each on a free seat of the job
 until a runner that offers docker connects — the local runner offers it when `docker version` answers (`--docker
 <path>` names the program, default `docker`). A job fails when a runner takes it and the config has no
 `[project] repo`.
+
+A job's `[squad.<role>.env]` references are resolved by the runner when it takes the job, with the runner's own
+access — v1 supports `env://NAME`, which reads `NAME` from the runner's environment (the agent itself never
+inherits that environment). Resolved values join only that job's agent environment (also inside docker containers),
+are masked out of everything the runner streams back, and a reference the runner cannot resolve fails the job
+before the agent starts. Values never cross the daemon or MCP: `secret_list` shows the project's declared
+references and which role gets which name from which reference, names only.
 
 A `docker` job runs in one container of the role's image, named `harness-kanban-job-<job>-<pid>-<millis>`: the job's
 git worktree is made on the host as usual and mounted at `/work` (the agent works and commits there), and an empty

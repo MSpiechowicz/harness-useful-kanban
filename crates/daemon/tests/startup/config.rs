@@ -218,6 +218,16 @@ fn the_squad_is_read_from_the_file_and_a_missing_role_gets_the_defaults() {
         vec!["gpu".to_owned(), "gemini-login".to_owned()]
     );
 
+    let with_env = resolve_file(
+        "[squad.backend]\n[squad.backend.env]\nDATABASE_URL = \"op://Dev/app-db/url\"\nSTRIPE_KEY = \"vault://kv/app/stripe#key\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        with_env.squad.backend.env.get("DATABASE_URL").map(String::as_str),
+        Some("op://Dev/app-db/url")
+    );
+    assert_eq!(with_env.squad.backend.env.len(), 2);
+
     let without = resolve_file("").unwrap();
     assert_eq!(without.squad, Squad::default());
 }
@@ -243,6 +253,12 @@ fn a_bad_squad_is_an_error_that_names_the_field() {
 
     let bad_cost = resolve_file("[squad.backend]\n[squad.backend.limits]\nmax_cost_usd = -1.0\n").unwrap_err();
     assert!(bad_cost.to_string().contains("squad.backend.limits"), "{bad_cost}");
+
+    let bad_name = resolve_file("[squad.backend]\n[squad.backend.env]\n\"1BAD\" = \"env://X\"\n").unwrap_err();
+    assert!(bad_name.to_string().contains("squad.backend.env"), "{bad_name}");
+
+    let bad_ref = resolve_file("[squad.backend]\n[squad.backend.env]\nKEY = \"-not-a-ref\"\n").unwrap_err();
+    assert!(bad_ref.to_string().contains("squad.backend.env"), "{bad_ref}");
 
     for (text, field) in [
         ("[squad.backend]\nharness = \"emacs\"\n", "harness"),

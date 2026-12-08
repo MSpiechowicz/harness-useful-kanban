@@ -163,7 +163,7 @@ mod tests {
             repo: "/work/app".to_owned(),
             base_ref: "main".to_owned(),
             branch: "kanban/1".to_owned(),
-            env_refs: Vec::new(),
+            env: std::collections::BTreeMap::new(),
             limits: Limits::default(),
             mcp_token: String::new(),
         }

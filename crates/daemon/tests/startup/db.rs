@@ -140,7 +140,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 13);
+    assert_eq!(db::supported_version(), 14);
 }
 
 #[test]
@@ -707,4 +707,58 @@ fn migration_thirteen_adds_job_tokens_to_a_version_twelve_database() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn migration_fourteen_adds_env_to_the_squad_and_jobs_tables() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+        include_str!("../../src/db/migrations/006_spec.sql"),
+        include_str!("../../src/db/migrations/007_stations.sql"),
+        include_str!("../../src/db/migrations/008_route.sql"),
+        include_str!("../../src/db/migrations/009_roles.sql"),
+        include_str!("../../src/db/migrations/010_squad.sql"),
+        include_str!("../../src/db/migrations/011_labels.sql"),
+        include_str!("../../src/db/migrations/012_limits.sql"),
+        include_str!("../../src/db/migrations/013_job_tokens.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.execute(
+        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
+         VALUES (1, 'dev', 'backend', 0, 1, 'claude', 'queued', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 13).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    // Both tables got the column with an empty-object default; the job keeps its references.
+    let job_env: String = conn
+        .query_row("SELECT env FROM jobs WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(job_env, "{}");
+
+    conn.execute(
+        "UPDATE jobs SET env = ?1 WHERE id = 1",
+        [r#"{"DATABASE_URL":"op://Dev/app-db/url"}"#],
+    )
+    .unwrap();
+    assert!(conn.execute("UPDATE jobs SET env = 'nope' WHERE id = 1", []).is_err());
 }

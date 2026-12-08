@@ -335,7 +335,6 @@ async fn a_runner_is_given_a_dispatched_job_with_everything_it_needs() {
             "repo": "/work/app",
             "base_ref": "main",
             "branch": "kanban/1",
-            "env_refs": [],
             "limits": { "timeout_secs": 1800 }  // the role's limits; the daemon no longer hardcodes them
         })
     );
@@ -839,4 +838,41 @@ async fn a_known_message_with_a_broken_shape_ends_the_connection() {
     send(&mut client, &json!({ "type": "done", "job_id": "one" })).await;
 
     until_state(&daemon, running.id, "failed").await;
+}
+
+#[tokio::test]
+async fn a_start_frame_carries_the_roles_secret_references_for_the_runner_to_resolve() {
+    let mut squad = Squad {
+        backend: RoleConfig {
+            model: Some("opus".to_owned()),
+            effort: Some(Effort::High),
+            ..RoleConfig::default()
+        },
+        ..Squad::default()
+    };
+    squad.backend.env = BTreeMap::from([("DATABASE_URL".to_owned(), "op://Dev/app-db/url".to_owned())]);
+    let daemon = Daemon::configured(squad, |state| {
+        state.with_project(Project {
+            repo: Some("/work/app".into()),
+            base_ref: "main".to_owned(),
+            ..Project::default()
+        })
+    });
+    let mut client = runner(daemon.listen().await).await;
+    let ticket = ticket_at(&daemon, "dev").await;
+
+    dispatch(&daemon, ticket).await;
+    let start = next(&mut client).await.unwrap();
+
+    // References only, never values, travel in the frame (design 9).
+    assert_eq!(start["env"], json!({ "DATABASE_URL": "op://Dev/app-db/url" }));
+
+    let parsed: DaemonMessage = serde_json::from_value(start).unwrap();
+    let DaemonMessage::Start(boxed) = parsed else {
+        panic!("expected a start frame");
+    };
+    assert_eq!(
+        boxed.env.get("DATABASE_URL").map(String::as_str),
+        Some("op://Dev/app-db/url")
+    );
 }

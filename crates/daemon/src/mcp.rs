@@ -458,11 +458,11 @@ impl Kanban {
     }
 
     #[tool(
-        description = "List the secret references the project declares — names only, never values.",
+        description = "List the secret references the project declares and which role's jobs get which environment variable from which reference — names and references only, never values.",
         annotations(read_only_hint = true)
     )]
     async fn secret_list(&self) -> Result<CallToolResult, ErrorData> {
-        reply(self.secrets())
+        reply(self.secrets().await)
     }
 
     #[tool(
@@ -541,10 +541,25 @@ impl Kanban {
             .map_err(|error| ticket_failure(error, args.id))
     }
 
-    fn secrets(&self) -> Result<Value, Failure> {
+    /// The declared references, and which role's jobs get which environment variable from which reference
+    /// (design 9): names and references only, never values.
+    async fn secrets(&self) -> Result<Value, Failure> {
         self.require_master("secret_list")?;
 
-        Ok(json!({ "names": self.project.secrets }))
+        let squad = self.store.squad().await?;
+        let roles: serde_json::Map<String, Value> = squad
+            .roles
+            .iter()
+            .filter(|role| !role.env.is_empty())
+            .map(|role| {
+                (
+                    role.role.as_str().to_owned(),
+                    serde_json::to_value(&role.env).expect("an env map serializes"),
+                )
+            })
+            .collect();
+
+        Ok(json!({ "names": self.project.secrets, "roles": Value::Object(roles) }))
     }
 
     async fn create(&self, args: NewTicket) -> Result<crate::model::Ticket, Failure> {

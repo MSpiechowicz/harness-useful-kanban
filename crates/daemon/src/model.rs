@@ -2,6 +2,7 @@
 //!
 //! Times are stored as unix milliseconds and sent as RFC 3339 UTC strings.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -124,6 +125,10 @@ pub struct Job {
     pub agent: AgentConfig,
     /// What bounds the job; copied from the role when the job was queued.
     pub limits: Limits,
+    /// The secret references the job gets, as environment variable name to reference; copied from the role when
+    /// the job was queued. References only, never values (design 9). Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     pub state: JobState,
     /// The summary of a job that is `done`, or the message of one that `failed`.
     pub result: Option<String>,
@@ -168,6 +173,9 @@ pub struct RoleStatus {
     pub requires: Vec<String>,
     /// What bounds the role's jobs.
     pub limits: Limits,
+    /// The secret references the role's jobs get, as environment variable name to reference (never values).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     pub seats: Vec<SeatStatus>,
     pub queued: i64,
 }

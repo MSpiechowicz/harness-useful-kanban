@@ -206,7 +206,14 @@ Milestones follow [design.md](design.md) section 15.
       `/home/agent`, `--user uid:gid`, allowlisted env via `-e`), named `harness-kanban-job-<job>-…` and removed
       with `docker rm -f` when the job ends; `docker::sweep` at runner start clears leftovers. A `process` job still
       runs as the runner's user, as documented
-- [ ] Secrets (WS, design 9)
+- [x] Secrets (WS, design 9). Delivered 2026-12-08: `[squad.<role>.env]` maps environment variable names to
+      secret references (migration 014 stores the map on the squad and, copied at dispatch, on the job; settable
+      via `PUT /api/squad`, shown in `GET /api/squad` and `secret_list`). References only ever travel — `job.start`
+      carries them and the runner resolves them with its own access; the first bundled provider is `env://NAME`
+      (the runner's own environment, which the agent never inherits). Resolved values join only that job's agent
+      environment (docker included), are masked (`***`) out of every event, summary and error the runner streams
+      back, and an unresolvable reference fails the job before the agent starts. `secret_request` still logs the
+      name only. Accepted limit, per the design: an agent can read its own container, so the protection is scope
 - [ ] Forge adapters: GitHub, Gitea/Forgejo, GitLab (WS, design 10)
 - [ ] Team databases, multi-user sign-in (WS, design 12)
 - [ ] CLI container images (WS, design 14)

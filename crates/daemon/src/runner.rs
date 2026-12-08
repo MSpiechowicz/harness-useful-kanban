@@ -511,7 +511,7 @@ async fn job_start(state: &AppState, job: &Job, mcp_token: &str) -> Result<JobSt
         repo: repo.to_string_lossy().into_owned(),
         base_ref: state.project.base_ref.clone(),
         branch,
-        env_refs: Vec::new(),
+        env: job.env.clone(),
         limits: job.limits,
         mcp_token: mcp_token.to_owned(),
     })

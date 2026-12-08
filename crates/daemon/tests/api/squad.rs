@@ -289,3 +289,55 @@ async fn post_import_reads_the_squad_tables_from_the_config_file() {
 
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_role_env_of_secret_references_is_stored_shown_and_copied_into_new_jobs() {
+    let mut squad = Squad::default();
+    squad.backend.env = std::collections::BTreeMap::from([
+        ("DATABASE_URL".to_owned(), "op://Dev/app-db/url".to_owned()),
+        ("STRIPE_KEY".to_owned(), "vault://kv/app/stripe#key".to_owned()),
+    ]);
+    let daemon = Daemon::with_squad(squad);
+
+    // The squad status shows the references (never values).
+    let (_, status) = get(&daemon, "/api/squad").await;
+    assert_eq!(
+        status["roles"][4]["env"],
+        json!({ "DATABASE_URL": "op://Dev/app-db/url", "STRIPE_KEY": "vault://kv/app/stripe#key" })
+    );
+
+    // A job queued for the role carries the references.
+    let ticket = ticket_at(&daemon, "dev").await;
+    let job = dispatch(&daemon, ticket).await;
+    assert_eq!(
+        job["env"],
+        json!({ "DATABASE_URL": "op://Dev/app-db/url", "STRIPE_KEY": "vault://kv/app/stripe#key" })
+    );
+
+    // The API can set env; an invalid name or reference is a 400 and changes nothing.
+    let (status, _) = put(
+        &daemon,
+        "/api/squad",
+        &json!({ "tester": { "env": { "ADMIN_PASS": "dotenv://.env.test#ADMIN_PASS" } } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, status) = get(&daemon, "/api/squad").await;
+    assert_eq!(
+        status["roles"][6]["env"],
+        json!({ "ADMIN_PASS": "dotenv://.env.test#ADMIN_PASS" })
+    );
+
+    let (status, body) = put(
+        &daemon,
+        "/api/squad",
+        &json!({ "tester": { "env": { "1BAD": "env://X" } } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["message"].as_str().unwrap().contains("squad.tester.env"), "{body}");
+
+    let (status, body) = put(&daemon, "/api/squad", &json!({ "tester": { "env": { "KEY": "-no" } } })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["message"].as_str().unwrap().contains("squad.tester.env"), "{body}");
+}

@@ -1398,11 +1398,35 @@ async fn secret_list_returns_the_declared_names_and_nothing_else() {
         list["names"],
         json!(["op://Dev/app-db/url", "vault://kv/test/stripe#key"])
     );
+    // No role declares env references, so no roles are listed.
+    assert_eq!(list["roles"], json!({}));
 
     // A daemon that declares none lists none.
     let empty = Daemon::new();
     let list = parsed(&call(&empty, "secret_list", json!({})).await);
     assert_eq!(list["names"], json!([]));
+    assert_eq!(list["roles"], json!({}));
+}
+
+#[tokio::test]
+async fn secret_list_also_shows_which_role_gets_which_reference() {
+    let mut squad = harness_useful_kanban::squad::Squad::default();
+    squad.backend.env =
+        std::collections::BTreeMap::from([("DATABASE_URL".to_owned(), "op://Dev/app-db/url".to_owned())]);
+    squad.tester.env =
+        std::collections::BTreeMap::from([("STRIPE_KEY".to_owned(), "vault://kv/test/stripe#key".to_owned())]);
+    let daemon = Daemon::with_squad(squad);
+
+    let list = parsed(&call(&daemon, "secret_list", json!({})).await);
+
+    // Names and references only, never values (design 9).
+    assert_eq!(
+        list["roles"],
+        json!({
+            "backend": { "DATABASE_URL": "op://Dev/app-db/url" },
+            "tester": { "STRIPE_KEY": "vault://kv/test/stripe#key" }
+        })
+    );
 }
 
 #[tokio::test]

@@ -37,6 +37,9 @@ pub struct Shared {
     pub floor: Floor,
     /// The environment the agent gets, already cut down to what it may see.
     pub env: Vars,
+    /// The runner's own environment, before the allowlist: the providers resolve a job's secret references
+    /// against it (design 9). Never passed to an agent as it is.
+    pub runner_env: Vars,
     /// The daemon's HTTP address, where the board's MCP server lives (named in the prompt with the job token).
     pub board_url: String,
 }
@@ -68,10 +71,30 @@ pub enum Outcome {
 struct Reporter {
     job_id: i64,
     tx: mpsc::Sender<Out>,
+    /// The job's resolved secret values; masked out of every event the agent produces (design 9).
+    secrets: crate::secrets::Resolved,
 }
 
 impl Reporter {
     async fn event(&self, event: JobEvent) {
+        // A secret the agent prints must not reach the board: mask the text of every event kind.
+        let event = match event {
+            JobEvent::Progress { text } => JobEvent::Progress {
+                text: self.secrets.mask(&text),
+            },
+            JobEvent::Tool { name, detail } => JobEvent::Tool {
+                name,
+                detail: self.secrets.mask(&detail),
+            },
+            JobEvent::Message { text } => JobEvent::Message {
+                text: self.secrets.mask(&text),
+            },
+            JobEvent::Ask { question } => JobEvent::Ask {
+                question: self.secrets.mask(&question),
+            },
+            other => other,
+        };
+
         let frame = RunnerMessage::Event {
             job_id: self.job_id,
             event,
@@ -92,6 +115,18 @@ pub async fn run(
 ) {
     let job_id = start.job_id;
 
+    // The job's secret references resolve on this runner, with its own access; a reference it cannot resolve
+    // fails the job before the agent starts (design 9).
+    let secrets = match crate::secrets::resolve(&start.env, &shared.runner_env) {
+        Ok(secrets) => secrets,
+        Err(message) => {
+            let _ = tx.send(Out::Frame(RunnerMessage::Error { job_id, message })).await;
+            let _ = tx.send(Out::Ended(job_id)).await;
+
+            return;
+        }
+    };
+
     let outcome = tokio::select! {
         biased;
 
@@ -99,9 +134,13 @@ pub async fn run(
 
         permit = slots.acquire_owned() => match permit {
             Ok(_permit) => {
-                let reporter = Reporter { job_id, tx: tx.clone() };
+                let reporter = Reporter {
+                    job_id,
+                    tx: tx.clone(),
+                    secrets: secrets.clone(),
+                };
 
-                execute(&shared, &start, &mut cancel, &reporter).await
+                execute(&shared, &start, &secrets, &mut cancel, &reporter).await
             }
             Err(_) => Outcome::Failed("the runner is shutting down".to_owned()),
         },
@@ -135,6 +174,7 @@ async fn cancelled(cancel: &mut watch::Receiver<bool>) {
 async fn execute(
     shared: &Shared,
     start: &JobStart,
+    secrets: &crate::secrets::Resolved,
     cancel: &mut watch::Receiver<bool>,
     reporter: &Reporter,
 ) -> Outcome {
@@ -152,11 +192,11 @@ async fn execute(
         Err(message) => return Outcome::Failed(message),
     };
 
-    let agent = run_agent(shared, start, &worktree, cancel, reporter).await;
+    let agent = run_agent(shared, start, secrets, &worktree, cancel, reporter).await;
     let head = worktree.head().await;
     let cleanup = worktree.finish().await;
 
-    conclude(start, agent, head, &cleanup)
+    conclude(start, agent, head, &cleanup, secrets)
 }
 
 /// How the agent's run ended.
@@ -237,6 +277,7 @@ async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree, env: &Va
 async fn run_agent(
     shared: &Shared,
     start: &JobStart,
+    secrets: &crate::secrets::Resolved,
     worktree: &Worktree,
     cancel: &mut watch::Receiver<bool>,
     reporter: &Reporter,
@@ -245,8 +286,10 @@ async fn run_agent(
         return Agent::Cancelled;
     }
 
-    // The job's scoped MCP token joins the allowlisted environment for this one agent (design 6).
-    let env = job_env(&shared.env, &start.mcp_token);
+    // The job's scoped MCP token (design 6) and its resolved secret values (design 9) join the allowlisted
+    // environment for this one agent.
+    let mut env = job_env(&shared.env, &start.mcp_token);
+    env.extend(secrets.vars.iter().cloned());
 
     let plan = match launch(shared, start, worktree, &env).await {
         Ok(plan) => plan,
@@ -443,12 +486,23 @@ async fn keep_tail(mut stderr: ChildStderr, kept: Arc<Mutex<Vec<u8>>>) {
 }
 
 /// What the job amounts to, given how the agent ended and what became of the worktree.
-fn conclude(start: &JobStart, agent: Agent, head: Result<String, String>, cleanup: &Cleanup) -> Outcome {
+fn conclude(
+    start: &JobStart,
+    agent: Agent,
+    head: Result<String, String>,
+    cleanup: &Cleanup,
+    secrets: &crate::secrets::Resolved,
+) -> Outcome {
     let note = cleanup.note();
-    let with_note = |text: String| match &note {
-        Some(note) if text.is_empty() => note.clone(),
-        Some(note) => format!("{text}\n\n{note}"),
-        None => text,
+    // Everything the job reports is masked before it leaves the runner (design 9).
+    let with_note = |text: String| {
+        let text = secrets.mask(&text);
+
+        match &note {
+            Some(note) if text.is_empty() => note.clone(),
+            Some(note) => format!("{text}\n\n{note}"),
+            None => text,
+        }
     };
 
     match agent {
@@ -489,6 +543,10 @@ mod tests {
 
     use super::*;
 
+    fn secrets() -> crate::secrets::Resolved {
+        crate::secrets::Resolved::default()
+    }
+
     fn start() -> JobStart {
         JobStart {
             job_id: 1,
@@ -507,7 +565,7 @@ mod tests {
             repo: "/work/app".to_owned(),
             base_ref: "main".to_owned(),
             branch: "kanban/1".to_owned(),
-            env_refs: Vec::new(),
+            env: std::collections::BTreeMap::new(),
             limits: Limits::default(),
             mcp_token: String::new(),
         }
@@ -528,7 +586,7 @@ mod tests {
         });
 
         assert_eq!(
-            conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed),
+            conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed, &secrets()),
             Outcome::Done {
                 branch: "kanban/1".to_owned(),
                 head: "abc".to_owned(),
@@ -544,7 +602,7 @@ mod tests {
             text: "All done.".to_owned(),
         });
 
-        let Outcome::Done { summary, .. } = conclude(&start(), agent, Ok("abc".to_owned()), &kept()) else {
+        let Outcome::Done { summary, .. } = conclude(&start(), agent, Ok("abc".to_owned()), &kept(), &secrets()) else {
             panic!("not done");
         };
 
@@ -561,7 +619,7 @@ mod tests {
         });
 
         assert_eq!(
-            conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed),
+            conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed, &secrets()),
             Outcome::Failed("Claude Code ended with error_max_turns".to_owned())
         );
     }
@@ -573,7 +631,8 @@ mod tests {
             stderr: "boom: not logged in\n".to_owned(),
         };
 
-        let Outcome::Failed(message) = conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed) else {
+        let Outcome::Failed(message) = conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed, &secrets())
+        else {
             panic!("not failed");
         };
 
@@ -591,7 +650,8 @@ mod tests {
                     limit: 0.5
                 },
                 Ok("abc".to_owned()),
-                &Cleanup::Removed
+                &Cleanup::Removed,
+                &secrets()
             ),
             Outcome::Failed("the job's cost budget is spent: $0.6200 of $0.5000".to_owned())
         );
@@ -600,11 +660,23 @@ mod tests {
     #[test]
     fn a_timeout_names_the_limit_and_a_cancel_reports_nothing() {
         assert_eq!(
-            conclude(&start(), Agent::TimedOut, Err("x".to_owned()), &Cleanup::Removed),
+            conclude(
+                &start(),
+                Agent::TimedOut,
+                Err("x".to_owned()),
+                &Cleanup::Removed,
+                &secrets()
+            ),
             Outcome::Failed("the job timed out after 1800 s".to_owned())
         );
         assert_eq!(
-            conclude(&start(), Agent::Cancelled, Err("x".to_owned()), &Cleanup::Removed),
+            conclude(
+                &start(),
+                Agent::Cancelled,
+                Err("x".to_owned()),
+                &Cleanup::Removed,
+                &secrets()
+            ),
             Outcome::Cancelled
         );
     }

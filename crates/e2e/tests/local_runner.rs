@@ -106,6 +106,39 @@ impl World {
         Self::start_full(|_, _| {}, squad, env!("CARGO_BIN_EXE_fake-docker"), 1, Vec::new()).await
     }
 
+    /// Like [`World::start`], but the backend role gets `E2E_SECRET` resolved from the runner's own
+    /// `E2E_RUNNER_SECRET` (design 9).
+    async fn start_with_secrets() -> Self {
+        let mut squad = Squad {
+            backend: RoleConfig {
+                model: Some("opus".to_owned()),
+                effort: Some(Effort::High),
+                ..RoleConfig::default()
+            },
+            ..Squad::default()
+        };
+        squad.backend.env =
+            std::collections::BTreeMap::from([("E2E_SECRET".to_owned(), "env://E2E_RUNNER_SECRET".to_owned())]);
+
+        Self::start_full(|_, _| {}, squad, "/no/such/docker", 1, Vec::new()).await
+    }
+
+    /// Like [`World::start`], but the backend role references a secret the runner cannot resolve.
+    async fn start_with_broken_secret() -> Self {
+        let mut squad = Squad {
+            backend: RoleConfig {
+                model: Some("opus".to_owned()),
+                effort: Some(Effort::High),
+                ..RoleConfig::default()
+            },
+            ..Squad::default()
+        };
+        squad.backend.env =
+            std::collections::BTreeMap::from([("E2E_BROKEN".to_owned(), "env://E2E_MISSING".to_owned())]);
+
+        Self::start_full(|_, _| {}, squad, "/no/such/docker", 1, Vec::new()).await
+    }
+
     /// Like [`World::start`], with `before` called on the work folder and the repository once they exist and before
     /// the runner starts.
     async fn start_with(before: impl FnOnce(&Path, &Path)) -> Self {
@@ -169,6 +202,7 @@ impl World {
                 ("HARNESS_KANBAN_TOKEN".into(), TOKEN.into()),
                 ("ANTHROPIC_API_KEY".into(), "fake-key".into()),
                 ("UNLISTED_SECRET".into(), "hunter2".into()),
+                ("E2E_RUNNER_SECRET".into(), "s3cr3t-value".into()),
             ],
         };
 
@@ -799,4 +833,39 @@ fn alive(pid: u32) -> bool {
 
         String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
     }
+}
+
+#[tokio::test]
+async fn a_job_gets_its_roles_secret_reference_resolved_into_the_agents_environment() {
+    let world = World::start_with_secrets().await;
+    let job = world.dispatch("Use the database", "").await;
+
+    let done = world.until_finished(job.id).await;
+    assert_eq!(done.state, JobState::Done, "{:?}", done.result);
+
+    // The reference was resolved on the runner: the agent sees E2E_SECRET, never the runner's own variable name
+    // or the value through any other channel (design 9).
+    let messages = world.messages(job.id).await;
+    let env = messages.iter().find(|text| text.starts_with("env: ")).unwrap();
+
+    assert!(env.contains("E2E_SECRET"), "{env}");
+    assert!(!env.contains("E2E_RUNNER_SECRET"), "{env}");
+    assert!(!env.contains("HARNESS_KANBAN_TOKEN"), "{env}");
+}
+
+#[tokio::test]
+async fn a_job_whose_secret_reference_cannot_be_resolved_fails_before_the_agent_starts() {
+    let world = World::start_with_broken_secret().await;
+    let job = world.dispatch("Needs a missing secret", "").await;
+
+    let done = world.until_finished(job.id).await;
+
+    assert_eq!(done.state, JobState::Failed, "{:?}", done.result);
+    let message = done.result.as_deref().unwrap();
+    assert!(message.contains("env://E2E_MISSING"), "{message}");
+    assert!(message.contains("E2E_BROKEN"), "{message}");
+
+    // The agent never ran: no environment was logged.
+    let messages = world.messages(job.id).await;
+    assert!(!messages.iter().any(|text| text.starts_with("env: ")), "{messages:?}");
 }

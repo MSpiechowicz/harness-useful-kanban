@@ -128,7 +128,7 @@ fn start(job_id: i64, harness: &str, runtime: Value) -> Value {
         "type": "start", "job_id": job_id, "key": "#1/dev/r1",
         "ticket": { "id": 1, "title": "t", "description": "" },
         "role": "backend", "harness": harness, "runtime": runtime,
-        "repo": "/nowhere", "base_ref": "main", "branch": "kanban/1", "env_refs": [],
+        "repo": "/nowhere", "base_ref": "main", "branch": "kanban/1",
         "limits": { "timeout_secs": 60 }
     })
 }

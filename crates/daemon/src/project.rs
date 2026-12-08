@@ -132,7 +132,7 @@ impl ProjectFile {
 }
 
 /// True for a ref a runner can pass to git as one argument: no blanks or control characters, not an option.
-fn is_ref_name(text: &str) -> bool {
+pub(crate) fn is_ref_name(text: &str) -> bool {
     (1..=MAX_REF_CHARS).contains(&text.chars().count())
         && !text.starts_with('-')
         && !text.chars().any(|c| c.is_whitespace() || c.is_control())

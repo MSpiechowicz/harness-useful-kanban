@@ -3,6 +3,8 @@
 //! Both enums are tagged by `type` in snake case. The runner opens with `hello`; the daemon answers `welcome` or
 //! `refusal`, and from then on sends `start` and `cancel` while the runner sends `event`, `done` and `error`.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentConfig;
@@ -102,8 +104,12 @@ pub struct JobStart {
     /// The ref the job's branch starts from when it does not exist yet.
     pub base_ref: String,
     pub branch: String,
-    /// Names of secrets the job needs; always empty in v0.
-    pub env_refs: Vec<String>,
+    /// The secret references the job's agent gets, as environment variable name to reference (design 9):
+    /// `DATABASE_URL = "op://Dev/app-db/url"`. References only, never values — the runner resolves them with its
+    /// own provider access. Empty when the role declares none (and an older daemon sends `env_refs` instead,
+    /// which is ignored).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     pub limits: Limits,
     /// The job's scoped MCP token, minted when the job was claimed; the agent passes it as the bearer token to the
     /// board's MCP server, which then sees only this job's task_* tools. Empty when there is none (an older daemon
@@ -203,7 +209,7 @@ mod tests {
             repo: "/work/app".to_owned(),
             base_ref: "HEAD".to_owned(),
             branch: "kanban/12".to_owned(),
-            env_refs: Vec::new(),
+            env: BTreeMap::new(),
             limits: Limits::default(),
             mcp_token: String::new(),
         }
@@ -240,7 +246,6 @@ mod tests {
                 "repo": "/work/app",
                 "base_ref": "HEAD",
                 "branch": "kanban/12",
-                "env_refs": [],
                 "limits": { "timeout_secs": 1800 }
             })
         );
@@ -300,6 +305,27 @@ mod tests {
                 "prompt": "Run the tests."
             })
         );
+    }
+
+    #[test]
+    fn the_secret_references_round_trip_and_an_older_daemon_with_env_refs_still_reads_back() {
+        // An empty env is omitted entirely, like the other defaults.
+        let json = round_trip(&start());
+        assert!(json.get("env").is_none());
+
+        let mut job = start();
+        job.env = BTreeMap::from([("DATABASE_URL".to_owned(), "op://Dev/app-db/url".to_owned())]);
+
+        let json = round_trip(&job);
+        assert_eq!(json["env"], json!({ "DATABASE_URL": "op://Dev/app-db/url" }));
+
+        // A daemon that predates the map sends `env_refs: []`; it is ignored and reads back as empty.
+        let mut old = json.clone();
+        old.as_object_mut().unwrap().remove("env");
+        old["env_refs"] = json!([]);
+        let back: JobStart = serde_json::from_value(old).unwrap();
+
+        assert!(back.env.is_empty());
     }
 
     #[test]
