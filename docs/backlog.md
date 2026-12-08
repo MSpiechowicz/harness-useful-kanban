@@ -86,8 +86,11 @@ Milestones follow [design.md](design.md) section 15.
       schema, limit ≤ 200, default 50) and `job_cancel {job}` cancels a queued/running/parked job as actor `mcp`
       (already-cancelled is a no-op, done/failed refused) — 18 tools now. Still unscoped: one token gives every
       caller full board rights (the per-job tokens item).
-- [ ] Card badge = newest job at the current station in any round; after a rework bounce the card shows the previous
-      round's job until a new dispatch. Decide whether to filter by round once rounds increment (JOBS review)
+- [x] Card badge = newest job at the current station in any round; after a rework bounce the card shows the previous
+      round's job until a new dispatch. Decided 2026-12-08 once rounds incremented: filter by round. The badge join is
+      now `station = t.station AND round = t.round`, so a bounced card shows no badge until the new round is
+      dispatched (the badge is the seat working on the card now, design 11); the previous round's job stays visible
+      in the ticket's Jobs list.
 - [ ] Tests: two truly concurrent dispatches (one 201, one 409) and a rollback of a failed cancel-on-move (JOBS review)
 - [ ] Board: the Jobs list keeps the previous ticket's jobs until the new load returns; no "load more" past 50 jobs
       (JOBS review)

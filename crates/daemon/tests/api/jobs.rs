@@ -482,6 +482,27 @@ async fn the_cards_carry_the_badge_of_the_newest_job_at_their_station() {
 }
 
 #[tokio::test]
+async fn after_a_rework_bounce_the_card_shows_no_badge_until_the_new_round_is_dispatched() {
+    let daemon = Daemon::new();
+    let ticket = ticket_at(&daemon, "dev").await;
+    dispatch(&daemon, ticket).await;
+
+    // The rework bounce dev -> test -> dev starts round r2; the round-r1 job does not badge the card any more.
+    move_to(&daemon, ticket, "test").await;
+    move_to(&daemon, ticket, "dev").await;
+    assert_eq!(get(&daemon, "/api/tickets/1").await.1["round"], 1);
+    assert_eq!(get(&daemon, "/api/tickets/1").await.1["job"], Value::Null);
+
+    // A dispatch in the new round badges the card with the round's job.
+    let job = dispatch(&daemon, ticket).await;
+    assert_eq!(job["key"], "#1/dev/r2");
+    assert_eq!(
+        get(&daemon, "/api/tickets/1").await.1["job"],
+        json!({ "id": 2, "key": "#1/dev/r2", "role": "backend", "seat": null, "state": "queued" })
+    );
+}
+
+#[tokio::test]
 async fn a_job_transition_bumps_the_cards_updated_at() {
     let daemon = Daemon::new();
     let ticket = ticket_at(&daemon, "dev").await;

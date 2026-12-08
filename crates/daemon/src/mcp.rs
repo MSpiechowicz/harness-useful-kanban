@@ -318,7 +318,7 @@ fn reply<T: Serialize>(result: Result<T, Failure>) -> Result<CallToolResult, Err
 #[tool_router]
 impl Kanban {
     #[tool(
-        description = "List the board: every station in flow order with its tickets (each with the badge of its newest job at that station, or null), and the id of the newest activity row.",
+        description = "List the board: every station in flow order with its tickets (each with the badge of its newest job at that station in the current round, or null), and the id of the newest activity row.",
         annotations(read_only_hint = true)
     )]
     async fn board_list(&self) -> Result<CallToolResult, ErrorData> {
@@ -339,7 +339,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "List tickets, oldest first, optionally only one station. Each item is the card: id, title, station, round, updated_at and the badge of its newest job at that station (or null).",
+        description = "List tickets, oldest first, optionally only one station. Each item is the card: id, title, station, round, updated_at and the badge of its newest job at that station in the current round (or null).",
         annotations(read_only_hint = true)
     )]
     async fn ticket_list(&self, Parameters(args): Parameters<TicketFilter>) -> Result<CallToolResult, ErrorData> {

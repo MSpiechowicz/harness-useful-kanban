@@ -17,7 +17,8 @@ pub struct TicketSummary {
     pub station: Station,
     pub round: i64,
     pub updated_at: String,
-    /// The newest job at the ticket's current station, in any state.
+    /// The newest job at the ticket's current station in its current round, in any state; none before the first
+    /// dispatch of the round (after a rework bounce, until the ticket is dispatched again).
     pub job: Option<JobBadge>,
 }
 

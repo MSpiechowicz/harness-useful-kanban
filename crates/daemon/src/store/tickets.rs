@@ -11,17 +11,19 @@ use crate::model::{ActivityEvent, Board, BoardStation, JobBadge, JobState, Ticke
 use crate::squad::Squad;
 
 /// The columns [`summary_from_row`] reads, from `tickets t` with [`SUMMARY_JOIN`]: the ticket, then the badge of its
-/// newest job at its current station.
+/// newest job at its current station in its current round.
 pub(super) const SUMMARY_COLUMNS: &str =
     "t.id, t.title, t.station, t.round, t.updated_at, j.id, j.station, j.round, j.attempt, j.role, j.seat, j.state";
 
 /// How many columns [`SUMMARY_COLUMNS`] has.
 const SUMMARY_WIDTH: usize = 12;
 
-/// Joins the job whose badge a card shows: the newest at the ticket's current station, in any state. A ticket that
-/// moved to another station shows none.
+/// Joins the job whose badge a card shows: the newest at the ticket's current station in its current round, in any
+/// state. A ticket that moved to another station shows none, and so does one that bounced back to dev into a new
+/// round before a job of that round was dispatched — the badge is the seat working on the card now, not the last
+/// round's job.
 pub(super) const SUMMARY_JOIN: &str = "LEFT JOIN jobs j ON j.id =
-    (SELECT MAX(id) FROM jobs WHERE ticket_id = t.id AND station = t.station)";
+    (SELECT MAX(id) FROM jobs WHERE ticket_id = t.id AND station = t.station AND round = t.round)";
 
 /// What a mutation changed: the ticket afterwards, and the row it logged (none when nothing changed).
 pub(super) struct Created {
