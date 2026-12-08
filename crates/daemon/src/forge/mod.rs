@@ -7,6 +7,7 @@ mod api;
 pub mod flow;
 pub mod gitea;
 pub mod github;
+pub mod gitlab;
 pub mod plain;
 
 use std::fmt::{self, Debug};
@@ -144,6 +145,7 @@ pub fn build(project: &Project, env: EnvLookup) -> Arc<dyn Forge> {
         ForgeKind::Plain => Arc::new(PlainForge),
         ForgeKind::GitHub(config) => Arc::new(github::GitHub::new(config.clone(), env)),
         ForgeKind::Gitea(config) => Arc::new(gitea::Gitea::new(config.clone(), env)),
+        ForgeKind::GitLab(config) => Arc::new(gitlab::GitLab::new(config.clone(), env)),
     }
 }
 

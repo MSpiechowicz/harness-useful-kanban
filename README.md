@@ -171,6 +171,24 @@ Pulls, reviews (`approved` / `requested_changes`), the combined commit status as
 map onto the same `Forge` interface as GitHub, so the board, the poller and the activity rows are identical; Gitea
 authenticates with `Authorization: token <token>`.
 
+### Approve on GitLab (the GitLab forge)
+
+The same flow again, over the GitLab API:
+
+```toml
+[project]
+repo = "/home/me/app"
+forge = "gitlab"
+slug = "group/app"                  # may nest: "group/sub/app"
+token = "env://GITLAB_TOKEN"        # secret reference, resolved from the daemon's environment
+# api = "https://gitlab.com/api/v4"  # the default; self-hosted sets its own
+# reviewers = ["alice"]
+```
+
+Merge requests are addressed by the URL-encoded project path; approval comes from the MR's approvals, unresolved
+blocking discussions count as "requested changes", the latest pipeline is the checks, and merging is
+`PUT …/merge_requests/{iid}/merge`. GitLab authenticates with `PRIVATE-TOKEN: <token>`.
+
 ## Connect a runner
 
 A runner connects to the daemon at `ws://127.0.0.1:4327/runner` and takes jobs. The protocol is JSON text frames:

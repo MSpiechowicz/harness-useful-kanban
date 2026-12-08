@@ -11,6 +11,42 @@ use crate::secrets::{self, EnvLookup};
 /// The `User-Agent` the adapters send.
 pub(super) const USER_AGENT: &str = "harness-useful-kanban";
 
+/// How a forge authenticates and which headers it wants.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ForgeStyle {
+    /// `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, the API-version header.
+    GitHub,
+    /// `Authorization: token <token>`, plain JSON.
+    Gitea,
+    /// `PRIVATE-TOKEN: <token>`, plain JSON.
+    GitLab,
+}
+
+impl ForgeStyle {
+    /// The header name and value prefix the token goes into.
+    fn auth(self) -> (&'static str, &'static str) {
+        match self {
+            Self::GitHub => ("Authorization", "Bearer"),
+            Self::Gitea => ("Authorization", "token"),
+            Self::GitLab => ("PRIVATE-TOKEN", ""),
+        }
+    }
+
+    fn accept(self) -> &'static str {
+        match self {
+            Self::GitHub => "application/vnd.github+json",
+            _ => "application/json",
+        }
+    }
+
+    fn extra(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::GitHub => &[("X-GitHub-Api-Version", "2022-11-28")],
+            _ => &[],
+        }
+    }
+}
+
 /// One forge API call context: the config pieces, cloned so boxed futures are `'static`.
 pub(super) struct ApiCall {
     pub slug: String,
@@ -18,32 +54,18 @@ pub(super) struct ApiCall {
     token_ref: String,
     client: reqwest::Client,
     env: EnvLookup,
-    /// The Authorization scheme: `Bearer` (GitHub) or `token` (Gitea).
-    scheme: &'static str,
-    /// The `Accept` header, like GitHub's `application/vnd.github+json`.
-    accept: &'static str,
-    /// Extra headers this forge wants, like GitHub's `X-GitHub-Api-Version`.
-    extra: &'static [(&'static str, &'static str)],
+    style: ForgeStyle,
 }
 
 impl ApiCall {
-    pub fn new(
-        project: &ApiForgeProject,
-        client: reqwest::Client,
-        env: EnvLookup,
-        scheme: &'static str,
-        accept: &'static str,
-        extra: &'static [(&'static str, &'static str)],
-    ) -> Self {
+    pub fn new(project: &ApiForgeProject, client: reqwest::Client, env: EnvLookup, style: ForgeStyle) -> Self {
         Self {
             slug: project.slug.clone(),
             api: project.api.clone(),
             token_ref: project.token.clone(),
             client,
             env,
-            scheme,
-            accept,
-            extra,
+            style,
         }
     }
 
@@ -66,13 +88,20 @@ impl ApiCall {
     }
 
     pub fn request(&self, method: reqwest::Method, path: &str, token: &str) -> reqwest::RequestBuilder {
+        let (header, prefix) = self.style.auth();
+        let value = if prefix.is_empty() {
+            token.to_owned()
+        } else {
+            format!("{prefix} {token}")
+        };
+
         let mut request = self
             .client
             .request(method, self.url(path))
-            .header("Authorization", format!("{} {token}", self.scheme))
-            .header("Accept", self.accept);
+            .header(header, value)
+            .header("Accept", self.style.accept());
 
-        for (name, value) in self.extra {
+        for (name, value) in self.style.extra() {
             request = request.header(*name, *value);
         }
 

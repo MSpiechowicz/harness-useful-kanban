@@ -22,6 +22,7 @@ describe('Projects settings', () => {
               remote: 'origin',
               base_branch: 'main',
               secrets: ['op://Dev/app-db/url'],
+              forge: 'plain',
               config_file: '/home/me/.config/harness/config.toml',
             })
           : jsonResponse({ error: 'not-found', message: 'no stub' }, 404),
@@ -73,7 +74,7 @@ describe('Projects settings', () => {
 
     render(Projects);
 
-    expect(await screen.findByText(/GitHub — me\/app/)).toBeInTheDocument();
+    await screen.findByText((content, element) => element?.tagName === 'DD' && content.includes('GitHub') && content.includes('me/app'));
     expect(screen.getByText(/github\.example\.com/)).toBeInTheDocument();
     expect(screen.getByText('env://GITHUB_TOKEN')).toBeInTheDocument();
     expect(screen.getByText('alice')).toBeInTheDocument();
@@ -102,7 +103,7 @@ describe('Projects settings', () => {
 
     render(Projects);
 
-    expect(await screen.findByText(/Gitea — me\/app/)).toBeInTheDocument();
+    await screen.findByText((content, element) => element?.tagName === 'DD' && content.includes('Gitea') && content.includes('me/app'));
     expect(screen.getByText(/codeberg\.org\/api\/v1/)).toBeInTheDocument();
     expect(screen.getByText('env://GITEA_TOKEN')).toBeInTheDocument();
     expect(screen.getByText(/any reviewer but the bot/i)).toBeInTheDocument();

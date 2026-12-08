@@ -229,8 +229,13 @@ Milestones follow [design.md](design.md) section 15.
       `requested_changes`, combined commit status as checks, comments, `POST …/merge` with `{"Do": "merge"}`,
       `Authorization: token …`), so the flow, poller, `prs` table and activity rows are the github ones. Plan:
       [plan-v3-forge-gitea.md](plan-v3-forge-gitea.md).
-- [ ] Forge adapter: GitLab (WS, design 10) — same `forge::Forge` interface; its API differs more (merge requests,
-      approvals, pipelines)
+- [x] Forge adapter: GitLab (WS, design 10). Delivered 2026-12-08: `forge = "gitlab"` with `slug` (may nest,
+      `group/sub/app`), `token` reference, `api` defaulting to `https://gitlab.com/api/v4` and `reviewers`;
+      `forge/gitlab.rs` implements the shared `forge::Forge` trait — merge requests addressed by the percent-encoded
+      project path, approvals as APPROVED reviews on the head sha, unresolved blocking discussions as "requested
+      changes", the latest pipeline as checks, non-system notes as comments, `PUT …/merge` with `PRIVATE-TOKEN` auth.
+      The shared authenticated call helper is now `forge/api.rs` with a per-forge `ForgeStyle`. Plan:
+      [plan-v3-forge-gitlab.md](plan-v3-forge-gitlab.md).
 - [ ] Forge webhooks: `verify_webhook` plus a `/webhooks/<forge>` endpoint with signature verification, so approval
       is seen at once instead of on the next poll (WS, design 10)
 - [ ] Team databases, multi-user sign-in (WS, design 12)

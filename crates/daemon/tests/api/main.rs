@@ -5,6 +5,7 @@ mod auth;
 mod events;
 mod forge;
 mod forge_gitea;
+mod forge_gitlab;
 mod forge_github;
 mod job_events;
 mod jobs;

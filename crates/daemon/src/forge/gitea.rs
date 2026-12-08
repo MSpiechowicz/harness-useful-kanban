@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::api::ApiCall;
+use super::api::{ApiCall, ForgeStyle};
 use super::{BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState};
 use crate::project::ApiForgeProject;
 use crate::secrets::EnvLookup;
@@ -53,14 +53,7 @@ impl Gitea {
     }
 
     fn call(&self) -> Call {
-        ApiCall::new(
-            &self.config,
-            self.client.clone(),
-            self.env.clone(),
-            "token",
-            "application/json",
-            &[],
-        )
+        ApiCall::new(&self.config, self.client.clone(), self.env.clone(), ForgeStyle::Gitea)
     }
 }
 

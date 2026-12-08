@@ -5,6 +5,16 @@
   let project = $state<ProjectInfo | null>(null);
   let error = $state<string | null>(null);
 
+  const FORGE_NAMES: Record<string, string> = { github: 'GitHub', gitea: 'Gitea', gitlab: 'GitLab' };
+
+  const forgeLine = $derived(
+    project === null
+      ? ''
+      : project.forge === 'plain'
+        ? 'Plain git — approval on the board'
+        : `${FORGE_NAMES[project.forge] ?? project.forge} — ${project.slug} (API: ${project.api})`,
+  );
+
   $effect(() => {
     if (project === null) {
       void load();
@@ -75,13 +85,7 @@
 
       <div>
         <dt class="label">Forge</dt>
-        <dd class="text-sm text-fg">
-          {#if project.forge === 'plain'}
-            Plain git — approval on the board
-          {:else}
-            {project.forge === 'github' ? 'GitHub' : 'Gitea'} — {project.slug} (API: {project.api})
-          {/if}
-        </dd>
+        <dd class="text-sm text-fg">{forgeLine}</dd>
       </div>
 
       {#if project.forge !== 'plain'}

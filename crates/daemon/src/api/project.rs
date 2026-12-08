@@ -44,6 +44,7 @@ pub async fn show(State(state): State<AppState>) -> Json<ProjectInfo> {
         ForgeKind::Plain => ("plain", None),
         ForgeKind::GitHub(config) => ("github", Some(config)),
         ForgeKind::Gitea(config) => ("gitea", Some(config)),
+        ForgeKind::GitLab(config) => ("gitlab", Some(config)),
     };
 
     let (slug, token, api, reviewers) = match config {

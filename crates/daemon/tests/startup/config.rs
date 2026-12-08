@@ -441,9 +441,24 @@ fn the_github_and_gitea_forges_are_read_with_their_settings() {
         })
     );
 
+    let gitlab = resolve_file(
+        "[project]\nforge = \"gitlab\"\nslug = \"group/sub/app\"\ntoken = \"env://GITLAB_TOKEN\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        gitlab.project.forge,
+        ForgeKind::GitLab(ApiForgeProject {
+            slug: "group/sub/app".to_owned(),
+            token: "env://GITLAB_TOKEN".to_owned(),
+            api: "https://gitlab.com/api/v4".to_owned(),
+            reviewers: Vec::new(),
+        })
+    );
+
     // Gitea needs its api base; github keys need an API forge; an unknown forge is refused.
     for (text, field) in [
         ("[project]\nforge = \"gitea\"\nslug = \"me/app\"\ntoken = \"env://T\"\n".to_owned(), "project.api"),
+        ("[project]\nforge = \"gitlab\"\nslug = \"one-part\"\ntoken = \"env://T\"\n".to_owned(), "project.slug"),
         ("[project]\nforge = \"github\"\nslug = \"me/app\"\n".to_owned(), "project.token"),
         ("[project]\nforge = \"github\"\ntoken = \"env://T\"\n".to_owned(), "project.slug"),
         ("[project]\nforge = \"github\"\nslug = \"bad slug\"\ntoken = \"env://T\"\n".to_owned(), "project.slug"),

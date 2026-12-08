@@ -48,13 +48,13 @@ pub enum ProjectError {
     )]
     Secrets,
 
-    #[error("`project.forge` must be `plain`, `github` or `gitea`, not `{0}`")]
+    #[error("`project.forge` must be `plain`, `github`, `gitea` or `gitlab`, not `{0}`")]
     Forge(String),
 
     #[error("`project.forge` is an API forge, so it needs `project.slug` as `owner/repo`")]
     SlugMissing,
 
-    #[error("`project.slug` must be `owner/repo`: two parts of 1 to 100 characters of letters, digits and `. _ -`, not starting with `-`")]
+    #[error("`project.slug` must be a repository path like `owner/repo` (gitlab may nest deeper): parts of 1 to 100 characters of letters, digits and `. _ -`, not starting with `-`")]
     Slug,
 
     #[error("an API forge needs `project.token`, a secret reference like `env://GITHUB_TOKEN`")]
@@ -66,7 +66,7 @@ pub enum ProjectError {
     #[error("`project.api` must start with `http://` or `https://`, be at most {MAX_API_CHARS} characters and hold no whitespace")]
     Api,
 
-    #[error("`project.forge = \"gitea\"` needs `project.api`, the API base like `https://codeberg.org/api/v1`")]
+    #[error("`project.forge = \"gitea\"` needs `project.api`, the API base like `https://codeberg.org/api/v1` (gitlab defaults to gitlab.com)")]
     ApiMissing,
 
     #[error("`project.reviewers` must be at most {MAX_REVIEWERS} logins of 1 to {MAX_REVIEWER_CHARS} characters without whitespace, not starting with `-`")]
@@ -114,6 +114,8 @@ pub enum ForgeKind {
     GitHub(ApiForgeProject),
     /// The Gitea API — Forgejo and Codeberg included (through `api`, for example `https://codeberg.org/api/v1`).
     Gitea(ApiForgeProject),
+    /// The GitLab API (gitlab.com or self-hosted through `api`).
+    GitLab(ApiForgeProject),
 }
 
 /// The `[project]` settings of an API forge (GitHub, Gitea).
@@ -131,6 +133,9 @@ pub struct ApiForgeProject {
 
 /// The default GitHub API base.
 pub const DEFAULT_GITHUB_API: &str = "https://api.github.com";
+
+/// The default GitLab API base.
+pub const DEFAULT_GITLAB_API: &str = "https://gitlab.com/api/v4";
 
 /// The most reviewer logins in `reviewers`.
 pub const MAX_REVIEWERS: usize = 32;
@@ -224,10 +229,12 @@ fn resolve_forge(
 
             Ok(ForgeKind::Plain)
         }
-        Some("github") | Some("gitea") => {
+        Some("github") | Some("gitea") | Some("gitlab") => {
             let slug = slug.ok_or(ProjectError::SlugMissing)?;
+            // GitHub and Gitea repositories are `owner/repo`; a GitLab project path may nest deeper.
+            let max_parts = if forge.as_deref() == Some("gitlab") { 5 } else { 2 };
 
-            if !is_slug(&slug) {
+            if !is_slug(&slug, max_parts) {
                 return Err(ProjectError::Slug);
             }
 
@@ -237,7 +244,11 @@ fn resolve_forge(
                 return Err(ProjectError::Token);
             }
 
-            let default_api = (forge.as_deref() == Some("github")).then(|| DEFAULT_GITHUB_API.to_owned());
+            let default_api = match forge.as_deref() {
+                Some("github") => Some(DEFAULT_GITHUB_API.to_owned()),
+                Some("gitlab") => Some(DEFAULT_GITLAB_API.to_owned()),
+                _ => None,
+            };
             let api = match (api, default_api) {
                 (Some(api), _) => api,
                 (None, Some(default)) => default,
@@ -266,6 +277,7 @@ fn resolve_forge(
 
             Ok(match forge.as_deref() {
                 Some("gitea") => ForgeKind::Gitea(project),
+                Some("gitlab") => ForgeKind::GitLab(project),
                 _ => ForgeKind::GitHub(project),
             })
         }
@@ -273,22 +285,19 @@ fn resolve_forge(
     }
 }
 
-/// True for an `owner/repo` slug.
-fn is_slug(slug: &str) -> bool {
-    let mut parts = slug.split('/');
-    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
+/// True for a forge repository slug: 2 to `max_parts` `/`-separated parts of 1 to 100 characters of letters,
+/// digits and `. _ -`, none starting with `-`.
+fn is_slug(slug: &str, max_parts: usize) -> bool {
+    let parts: Vec<&str> = slug.split('/').collect();
 
-    let part = |text: &str| {
-        (1..=100).contains(&text.chars().count())
-            && !text.starts_with('-')
-            && text
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    };
-
-    part(owner) && part(repo)
+    (2..=max_parts).contains(&parts.len())
+        && parts.iter().all(|part| {
+            (1..=100).contains(&part.chars().count())
+                && !part.starts_with('-')
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        })
 }
 
 /// True for a ref a runner can pass to git as one argument: no blanks or control characters, not an option.

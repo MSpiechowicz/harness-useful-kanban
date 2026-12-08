@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::api::{ApiCall, clip};
+use super::api::{ApiCall, ForgeStyle, clip};
 use super::{BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState};
 use crate::project::ApiForgeProject;
 use crate::secrets::EnvLookup;
@@ -18,8 +18,6 @@ use crate::secrets::EnvLookup;
 /// How long one API call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-const API_VERSION: &str = "2022-11-28";
-const ACCEPT: &str = "application/vnd.github+json";
 
 /// The GitHub adapter.
 pub struct GitHub {
@@ -46,14 +44,7 @@ type Call = ApiCall;
 
 impl GitHub {
     fn call(&self) -> Call {
-        ApiCall::new(
-            &self.config,
-            self.client.clone(),
-            self.env.clone(),
-            "Bearer",
-            ACCEPT,
-            &[("X-GitHub-Api-Version", API_VERSION)],
-        )
+        ApiCall::new(&self.config, self.client.clone(), self.env.clone(), ForgeStyle::GitHub)
     }
 }
 
