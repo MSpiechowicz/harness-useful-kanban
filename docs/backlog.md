@@ -113,8 +113,12 @@ Milestones follow [design.md](design.md) section 15.
       `<work-dir>/.lock` at start (`lock::acquire`, held in `Shared` for the process's life, so SIGKILL releases it);
       a second runner on the same folder exits with `RunError::WorkDir` naming the holder's pid from the file. Off
       Unix there is no `flock` and the folder is not locked. (nix gained the `fs` feature.)
-- [ ] Aborted jobs leave their worktree until the same branch runs again; at runner start, after `pids::sweep`,
-      remove clean `job-*` worktrees this runner does not hold (RUNNER review)
+- [x] Aborted jobs leave their worktree until the same branch runs again; at runner start, after `pids::sweep`,
+      remove clean `job-*` worktrees this runner does not hold (RUNNER review). Delivered 2026-12-08:
+      `git::sweep_worktrees` runs at runner start after `pids::sweep` (the work-dir lock guarantees this is the only
+      runner): every `job-*` folder directly in the work folder whose repo is found through its `.git`/`commondir` is
+      removed when `why_kept` says it is clean, and kept otherwise (uncommitted changes, nested repo, unreadable) —
+      same rule as `Worktree::finish`.
 - [ ] Repos with real submodules never get job worktrees auto-removed (kept with the nested-repo reason) (RUNNER review)
 - [ ] `pids::read_record` TOCTOU: a file swapped for a FIFO between the check and `open` blocks; needs `O_NONBLOCK`
       (nix `fs` feature) (RUNNER review)

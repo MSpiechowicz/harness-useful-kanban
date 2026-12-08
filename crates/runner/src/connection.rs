@@ -91,6 +91,14 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
     // Agents an earlier runner left running when it died without cleaning up.
     crate::pids::sweep(&shared.work_dir, &shared.claude);
 
+    // Clean worktrees those runs left behind; this runner holds none yet.
+    for path in crate::git::sweep_worktrees(&shared.work_dir, &shared.env).await {
+        eprintln!(
+            "harness-useful-runner: removed the clean worktree {} an earlier run left behind",
+            path.display()
+        );
+    }
+
     tokio::pin!(shutdown);
 
     let mut backoff = Backoff::new();

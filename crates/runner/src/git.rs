@@ -11,8 +11,9 @@
 //! gitlinks, and a worktree that has one is kept, as is one with uncommitted changes.
 //!
 //! A job that ends without [`Worktree::finish`] (its task was aborted) leaves its worktree on disk, whatever it holds:
-//! tidying up there would race the agent's processes, which are killed but may not be gone yet. The next job on the
-//! same branch removes a clean one ([`release_branch`]).
+//! tidying up there would race the agent's processes, which are killed but may not be gone yet. At start, after
+//! `pids::sweep`, the runner removes the clean ones ([`sweep_worktrees`]); the next job on the same branch removes a
+//! clean one that appeared later ([`release_branch`]).
 
 use std::ffi::OsString;
 use std::io;
@@ -487,6 +488,76 @@ fn stale(path: &Path, branch: &str, why: &str) -> String {
     )
 }
 
+/// Removes the clean `job-*` worktrees earlier runs left in `work_dir` — call this at start, after `pids::sweep`
+/// killed the agents that may still have been writing in them, while this runner holds none yet. A worktree with
+/// uncommitted changes or a nested repository is kept (the same rule as [`Worktree::finish`]), and so is one whose
+/// repository cannot be found. Returns the worktrees removed.
+pub async fn sweep_worktrees(work_dir: &Path, env: &Vars) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+
+    let Ok(work_dir) = std::path::absolute(work_dir).map(|path| path.canonicalize().unwrap_or(path)) else {
+        return removed;
+    };
+
+    let hooks_dir = work_dir.join(NO_HOOKS);
+
+    if tokio::fs::create_dir_all(&hooks_dir).await.is_err() {
+        return removed;
+    }
+
+    let git = Git {
+        env: env.to_vec(),
+        hooks_dir,
+        timeout: GIT_TIMEOUT,
+    };
+
+    let Ok(entries) = std::fs::read_dir(&work_dir) else {
+        return removed;
+    };
+
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+
+        if !path.is_dir() || !is_job_worktree(&path, &work_dir) {
+            continue;
+        }
+
+        // The worktree's own git folder, from its `.git` file, and the main repository through its `commondir`.
+        let Some((admin, repo)) = worktree_repo(&path) else {
+            continue;
+        };
+
+        if git.why_kept(&admin, &path).await.is_some() {
+            continue;
+        }
+
+        if git.remove(&repo, &path).await.is_ok() {
+            removed.push(path);
+        }
+    }
+
+    removed
+}
+
+/// The worktree at `path`: its admin folder (its `.git` file says where) and the main repository (the admin's
+/// `commondir` says where), when both can be read and resolved.
+fn worktree_repo(worktree: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dot_git = std::fs::read_to_string(worktree.join(".git")).ok()?;
+    let admin = PathBuf::from(dot_git.trim().strip_prefix("gitdir:")?.trim());
+    let admin = admin.canonicalize().ok()?;
+
+    let common = std::fs::read_to_string(admin.join("commondir")).ok()?;
+    let common = admin.join(common.trim()).canonicalize().ok()?;
+
+    // The main worktree holds the common git folder, unless the repository is bare and the folder is the repo.
+    let repo = match common.file_name().and_then(|name| name.to_str()) {
+        Some(".git") => common.parent()?.to_owned(),
+        _ => common,
+    };
+
+    Some((admin, plain(&repo)))
+}
+
 /// A branch or ref the runner passes to git as one plain argument.
 fn check_name(what: &str, name: &str) -> Result<(), String> {
     let bad = name.is_empty() || name.starts_with('-') || name.chars().any(|c| c.is_whitespace() || c.is_control());
@@ -701,6 +772,31 @@ mod tests {
         let worktree = Worktree::add(repo, work, job_id, branch, "main", &env()).await.unwrap();
 
         worktree.path().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_start_sweep_removes_clean_job_worktrees_and_keeps_dirty_and_foreign_ones() {
+        let repo = repo();
+        let work = TempDir::new().unwrap();
+
+        let clean_a = abandoned(repo.path(), work.path(), 1, "kanban/7").await;
+        let clean_b = abandoned(repo.path(), work.path(), 2, "kanban/8").await;
+        let dirty = abandoned(repo.path(), work.path(), 3, "kanban/9").await;
+        std::fs::write(dirty.join("wip.txt"), "uncommitted").unwrap();
+
+        // Not named for a job: never the runner's to remove.
+        let foreign = work.path().join("mine");
+        std::fs::create_dir(&foreign).unwrap();
+
+        let removed = sweep_worktrees(work.path(), &env()).await;
+
+        assert!(removed.contains(&clean_a), "{removed:?}");
+        assert!(removed.contains(&clean_b), "{removed:?}");
+        assert!(!clean_a.exists());
+        assert!(!clean_b.exists());
+        assert!(dirty.exists(), "a worktree with uncommitted changes is kept");
+        assert!(dirty.join("wip.txt").exists());
+        assert!(foreign.exists(), "folders not named job-* are kept");
     }
 
     #[tokio::test]
