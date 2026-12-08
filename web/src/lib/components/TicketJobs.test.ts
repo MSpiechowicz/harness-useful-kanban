@@ -196,6 +196,81 @@ describe('the log of a job', () => {
   });
 });
 
+describe('the jobs list', () => {
+  it('drops the previous ticket’s jobs as soon as the ticket changes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) => {
+        const url = new URL(path, 'http://daemon');
+
+        if (url.pathname.endsWith('/events')) {
+          return jsonResponse({ items: [], next_after: null });
+        }
+
+        const ticket = Number(url.searchParams.get('ticket') ?? 1);
+        const items = ticket === 1 ? [job(1)] : [job(7, { ticket_id: 2, key: '#2/dev/r1' })];
+
+        return jsonResponse({ items, next_before: null });
+      }),
+    );
+
+    const view = render(TicketJobs, { ticketId: 1, station: 'dev', badge: null, updatedAt: '2026-12-07T10:00:00Z' });
+    await screen.findByText('#1/dev/r1');
+
+    await view.rerender({ ticketId: 2, station: 'dev', badge: null, updatedAt: '2026-12-07T10:01:00Z' });
+
+    // The old ticket's job is gone immediately, not when the new load returns.
+    expect(screen.queryByText('#1/dev/r1')).not.toBeInTheDocument();
+    expect(await screen.findByText('#2/dev/r1')).toBeInTheDocument();
+  });
+
+  it('loads more past the first page and keeps the older pages on a refresh', async () => {
+    const fetchMock = vi.fn(async (path: string) => {
+      const url = new URL(path, 'http://daemon');
+
+      if (url.pathname.endsWith('/events')) {
+        return jsonResponse({ items: [], next_after: null });
+      }
+
+      const before = url.searchParams.get('before');
+
+      if (before === null) {
+        return jsonResponse({
+          items: [job(3, { key: '#1/dev/r1.3' }), job(2, { key: '#1/dev/r1.2' })],
+          next_before: 2,
+        });
+      }
+
+      return jsonResponse({ items: [job(1)], next_before: null });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const view = open();
+
+    expect(await screen.findByText('#1/dev/r1.3')).toBeInTheDocument();
+    expect(screen.queryByText('#1/dev/r1')).not.toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+
+    expect(await screen.findByText('#1/dev/r1')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.map(([path]) => String(path)).some((path) => path.includes('before=2')),
+    ).toBe(true);
+
+    // A job event refreshes the first page; the page loaded with "Load more" stays below it.
+    await view.rerender({
+      ticketId: 1,
+      station: 'dev',
+      badge: { id: 3, key: '#1/dev/r1.3', role: 'backend', seat: 'backend-1', state: 'running' },
+      updatedAt: '2026-12-07T10:02:00Z',
+    });
+
+    await waitFor(() => expect(screen.getByText('#1/dev/r1.3')).toBeInTheDocument());
+    expect(screen.getByText('#1/dev/r1.2')).toBeInTheDocument();
+    expect(screen.getByText('#1/dev/r1')).toBeInTheDocument();
+  });
+});
+
 describe('what a job row shows', () => {
   it('shows the effort, the runtime, the branch and the short head', async () => {
     stubDaemon([

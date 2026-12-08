@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+
   import { api } from '$lib/api/client';
   import type { Job, JobBadge, StationId } from '$lib/api/types';
   import { formatTime } from '$lib/format';
@@ -24,18 +26,33 @@
   let loaded = $state(false);
   let error: string | null = $state(null);
   let busy = $state(false);
+  let loadingMore = $state(false);
+  /** The `next_before` of the last page loaded; null when there are no more jobs. */
+  let nextBefore: number | null = $state(null);
   let request = 0;
+  let previousTicket = $state(untrack(() => ticketId));
 
   const role = $derived(roleForStation(station));
   const hasOpenJob = $derived(jobs.some((job) => isOpen(job.state)) || (badge !== null && isOpen(badge.state)));
   const canDispatch = $derived(loaded && role !== undefined && !hasOpenJob);
 
   // The daemon bumps the ticket's `updated_at` on every job transition, and the badge carries the newest
-  // job's id and state, so a job event for this ticket reaches here as one of these changing.
+  // job's id and state, so a job event for this ticket reaches here as one of these changing. Navigating to
+  // another ticket drops the previous list at once instead of showing it until the new load returns.
   $effect(() => {
+    void ticketId;
     void updatedAt;
     void badge?.id;
     void badge?.state;
+
+    if (ticketId !== untrack(() => previousTicket)) {
+      previousTicket = ticketId;
+      jobs = [];
+      loaded = false;
+      error = null;
+      nextBefore = null;
+    }
+
     void load();
   });
 
@@ -46,11 +63,34 @@
       const page = await api.jobs({ ticket: ticketId });
 
       if (current === request) {
-        jobs = page.items;
+        // Merge the fresh first page with the older pages already loaded ("Load more"); jobs are append-only,
+        // so an id never appears twice.
+        const fresh = new Set(page.items.map((job) => job.id));
+        jobs = [...page.items, ...jobs.filter((job) => !fresh.has(job.id))];
+        nextBefore = page.next_before;
         loaded = true;
       }
     } catch {
       // The list is secondary; the ticket itself already shows its own error.
+    }
+  }
+
+  async function loadMore(): Promise<void> {
+    if (nextBefore === null || loadingMore) {
+      return;
+    }
+
+    loadingMore = true;
+    error = null;
+
+    try {
+      const page = await api.jobs({ ticket: ticketId, before: nextBefore });
+      jobs = [...jobs, ...page.items];
+      nextBefore = page.next_before;
+    } catch {
+      error = 'Could not load more jobs.';
+    } finally {
+      loadingMore = false;
     }
   }
 
@@ -152,5 +192,11 @@
     </ul>
   {:else if loaded}
     <p class="mt-2 text-sm text-fg-3">No jobs yet.</p>
+  {/if}
+
+  {#if nextBefore !== null}
+    <button type="button" class="btn btn-ghost mt-2" disabled={busy || loadingMore} onclick={() => void loadMore()}>
+      Load more
+    </button>
   {/if}
 </section>

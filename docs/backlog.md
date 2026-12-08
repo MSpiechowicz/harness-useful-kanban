@@ -97,8 +97,10 @@ Milestones follow [design.md](design.md) section 15.
       `a_refused_move_rolls_back_the_cancel_of_the_open_job` moves a ticket with a running job past the round cap:
       the 409 leaves the job running on its seat, the ticket unmoved and the log unchanged — the cancel and the
       move commit in one transaction.
-- [ ] Board: the Jobs list keeps the previous ticket's jobs until the new load returns; no "load more" past 50 jobs
-      (JOBS review)
+- [x] Board: the Jobs list keeps the previous ticket's jobs until the new load returns; no "load more" past 50 jobs
+      (JOBS review). Delivered 2026-12-08: `TicketJobs` drops the list (and its paging cursor) as soon as `ticketId`
+      changes, before the new load returns, and gains a "Load more" button that pages with `before=next_before`;
+      a refresh merges the fresh first page with the pages already loaded (jobs are append-only, so ids dedup).
 
 
 - [ ] The daemon token file is readable by the agent (same user, `HOME` passed); real fix is isolation (RUNNER review)
