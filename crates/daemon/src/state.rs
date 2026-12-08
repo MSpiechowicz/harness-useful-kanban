@@ -20,6 +20,8 @@ pub struct AppState {
     pub shutdown: Shutdown,
     /// The repository a runner works in; none until [`AppState::with_project`] sets one.
     pub project: Arc<Project>,
+    /// The folder the database, the token file and the config file live in; `GET /api/data` shows it.
+    pub data_dir: PathBuf,
     /// One merge at a time: the plain-git forge holds this while it merges and pushes.
     pub forge_lock: Arc<Mutex<()>>,
     /// How long a runner connection may take to say `hello`.
@@ -36,6 +38,7 @@ impl AppState {
             auth: Arc::new(Auth::new(token, listen)),
             shutdown,
             project: Arc::new(Project::default()),
+            data_dir: PathBuf::new(),
             forge_lock: Arc::new(Mutex::new(())),
             hello_timeout: HELLO_TIMEOUT,
             config_file: None,
@@ -52,6 +55,13 @@ impl AppState {
     /// The same state with the config file the daemon was started with.
     pub fn with_config_file(mut self, config_file: Option<PathBuf>) -> Self {
         self.config_file = config_file;
+
+        self
+    }
+
+    /// The same state with the data folder the daemon was started with.
+    pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
+        self.data_dir = data_dir;
 
         self
     }

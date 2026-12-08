@@ -6,6 +6,9 @@ import {
   type Job,
   type JobBadge,
   type JobEventRow,
+  type Role,
+  type RoleStatus,
+  type SquadStatus,
   type StationId,
   type TicketSummary,
 } from '$lib/api/types';
@@ -105,4 +108,49 @@ export function snapshot(tickets: TicketSummary[] = [], cursor = 0): BoardSnapsh
 
 export function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+const ROLE_STATIONS: Record<Role, StationId[]> = {
+  pm: [],
+  scout: ['spec'],
+  planner: ['spec'],
+  designer: ['design'],
+  backend: ['dev'],
+  frontend: ['dev'],
+  tester: ['test'],
+  reviewer: ['review'],
+  security_reviewer: ['security_review'],
+};
+
+/** One role of `GET /api/squad`, on the defaults unless overridden. */
+export function roleStatus(role: Role, overrides: Partial<RoleStatus> = {}): RoleStatus {
+  return {
+    role,
+    stations: ROLE_STATIONS[role],
+    harness: 'claude',
+    model: null,
+    effort: null,
+    runtime: 'process',
+    image: null,
+    agent: AGENT_DEFAULTS,
+    requires: [],
+    limits: { timeout_secs: 1800 },
+    env: {},
+    seats: [{ id: `${role}-1`, job: null }],
+    queued: 0,
+    ...overrides,
+  };
+}
+
+/** A squad status with all nine roles in flow order, on the defaults unless overridden per role. */
+export function squadStatus(overrides: Partial<RoleStatus> & { roles?: RoleStatus[] } = {}): SquadStatus {
+  const { roles, ...rest } = overrides;
+
+  return {
+    roles:
+      roles ??
+      (['pm', 'scout', 'planner', 'designer', 'backend', 'frontend', 'tester', 'reviewer', 'security_reviewer'] as Role[]).map(
+        (role) => roleStatus(role, rest as Partial<RoleStatus>),
+      ),
+  };
 }

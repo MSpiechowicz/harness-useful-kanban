@@ -12,7 +12,7 @@
   import SignIn from './SignIn.svelte';
   import TicketDetail from './TicketDetail.svelte';
   import TopBar from './TopBar.svelte';
-  import Appearance from './settings/Appearance.svelte';
+  import Settings from './settings/Settings.svelte';
 
   let newTicketOpen = $state(false);
 
@@ -80,8 +80,8 @@
 
     <main class="relative min-h-0 flex-1">
       {#if router.route.name === 'settings'}
-        <div class="mx-auto max-w-(--page-narrow) p-gutter">
-          <Appearance />
+        <div class="mx-auto max-w-4xl overflow-y-auto p-gutter">
+          <Settings page={router.route.page} />
         </div>
       {:else}
         <Board />

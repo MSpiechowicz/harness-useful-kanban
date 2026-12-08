@@ -1,4 +1,8 @@
-export type Route = { name: 'board' } | { name: 'ticket'; id: number } | { name: 'settings'; page: 'appearance' };
+export type SettingsPage = 'appearance' | 'squad' | 'mcp' | 'projects' | 'data';
+
+export type Route = { name: 'board' } | { name: 'ticket'; id: number } | { name: 'settings'; page: SettingsPage };
+
+const SETTINGS_PAGES: SettingsPage[] = ['appearance', 'squad', 'mcp', 'projects', 'data'];
 
 /** Maps a location hash (`#/tickets/12`) to a route; anything unknown is the board. */
 export function parseRoute(hash: string): Route {
@@ -8,8 +12,13 @@ export function parseRoute(hash: string): Route {
   if (ticket) {
     return { name: 'ticket', id: Number(ticket[1]) };
   }
-  if (path === 'settings' || path === 'settings/appearance') {
-    return { name: 'settings', page: 'appearance' };
+
+  const settings = /^settings(?:\/([a-z]+))?$/.exec(path);
+
+  if (settings) {
+    const page = settings[1] as SettingsPage | undefined;
+
+    return { name: 'settings', page: page && SETTINGS_PAGES.includes(page) ? page : 'appearance' };
   }
 
   return { name: 'board' };
@@ -20,7 +29,12 @@ export function ticketHref(id: number): string {
 }
 
 export const BOARD_HREF = '#/';
+export const SETTINGS_HREF = '#/settings';
 export const APPEARANCE_HREF = '#/settings/appearance';
+
+export function settingsHref(page: SettingsPage): string {
+  return `#/settings/${page}`;
+}
 
 class Router {
   route = $state<Route>(parseRoute(window.location.hash));

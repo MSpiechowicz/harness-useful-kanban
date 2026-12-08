@@ -32,7 +32,10 @@ to: the harness, model, effort and runtime. The squad lives in the daemon's data
 (`<data dir>/config.toml`, or `--config`) is imported into it when the database is fresh, and `POST /api/squad/import`
 re-imports it later. Change it without a restart with `PUT /api/squad` (the whole squad as JSON, validated like the
 file, logged as `squad.updated`); a role left out uses `claude` with no model, no effort and the `process` runtime.
-A job already queued keeps what it was queued with.
+A job already queued keeps what it was queued with. On the board the same settings are editable under
+**Settings → Squad** (roles, seats, limits, secret references, agent config) and **Settings → MCP servers** (the
+per-role MCP servers); **Settings → Projects** shows the `[project]` table the daemon runs with (read-only in v0 —
+edit the config file and restart), and **Settings → Data** shows where the database, token file and config file live.
 
 ```toml
 [squad.backend]

@@ -39,12 +39,15 @@ impl Daemon {
     pub fn configured(squad: Squad, tweak: impl FnOnce(AppState) -> AppState) -> Self {
         let dir = TempDir::new().unwrap();
         let store = Store::open(&dir.path().join("kanban.sqlite3"), EventHub::new(), squad).unwrap();
-        let state = tweak(AppState::new(
-            store,
-            TOKEN.to_owned(),
-            "127.0.0.1:4327".parse().unwrap(),
-            Shutdown::new(),
-        ));
+        let state = tweak(
+            AppState::new(
+                store,
+                TOKEN.to_owned(),
+                "127.0.0.1:4327".parse().unwrap(),
+                Shutdown::new(),
+            )
+            .with_data_dir(dir.path().to_path_buf()),
+        );
 
         Self {
             app: harness_useful_kanban::app(state.clone()),

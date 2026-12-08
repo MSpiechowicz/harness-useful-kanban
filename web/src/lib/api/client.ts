@@ -2,10 +2,14 @@ import type {
   ActivityPage,
   ApiErrorBody,
   BoardSnapshot,
+  DataInfo,
   Job,
   JobEventPage,
   JobPage,
   Preferences,
+  ProjectInfo,
+  SquadPayload,
+  SquadStatus,
   StationId,
   Ticket,
 } from './types';
@@ -96,6 +100,31 @@ export class ApiClient {
 
   cancelJob(id: number): Promise<Job> {
     return this.request('POST', `/api/jobs/${id}/cancel`);
+  }
+
+  /** The squad as it stands: every role with its seats and queue. */
+  squad(): Promise<SquadStatus> {
+    return this.request('GET', '/api/squad');
+  }
+
+  /** Replaces the whole squad; applies to jobs queued from then on. A 400 changes nothing. */
+  setSquad(squad: SquadPayload): Promise<SquadStatus> {
+    return this.request('PUT', '/api/squad', { body: squad });
+  }
+
+  /** Re-reads the `[squad]` tables from the daemon's config file into the database. */
+  importSquad(): Promise<SquadStatus> {
+    return this.request('POST', '/api/squad/import', { body: {} });
+  }
+
+  /** The `[project]` table as the daemon runs with it, read-only. */
+  project(): Promise<ProjectInfo> {
+    return this.request('GET', '/api/project');
+  }
+
+  /** Where the daemon keeps its files: data dir, database, token file, config file. */
+  data(): Promise<DataInfo> {
+    return this.request('GET', '/api/data');
   }
 
   preferences(): Promise<Preferences> {

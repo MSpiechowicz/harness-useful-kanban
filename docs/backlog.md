@@ -218,8 +218,16 @@ Milestones follow [design.md](design.md) section 15.
 - [ ] Team databases, multi-user sign-in (WS, design 12)
 - [ ] CLI container images (WS, design 14)
 - [ ] `release.yml`, `.releaserc.json`, `set-version.ts`, install scripts (WS, design 14)
-- [ ] Settings pages other than Appearance: Squad, MCP servers, Projects, Data (WS, design 11)
+- [x] Settings pages other than Appearance: Squad, MCP servers, Projects, Data (WS, design 11). Delivered
+      2026-12-08: the settings area has a nav and five pages — Squad (every role's harness, model, effort, runtime
+      and image, seats, required runner labels, timeout and cost budget, secret-reference env entries and the agent
+      config; saved with `PUT /api/squad`, re-imported with `POST /api/squad/import`), MCP servers (the per-role
+      `mcp_servers` editor, saved through the same `PUT`), Projects (`GET /api/project`, read-only in v0) and Data
+      (`GET /api/data`: data dir, database, token file, config file), next to Appearance.
 - [ ] Drag-and-drop on the board (WS)
+- [ ] `[project]` editable at runtime: the Projects page is read-only because the project is read from the config
+      file at start; making it DB-backed like the squad (a migration plus `GET`/`PUT /api/project`) is the follow-up
+      (WS, design 11)
 
 ## Security and transport
 

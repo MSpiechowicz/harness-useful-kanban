@@ -1,0 +1,76 @@
+import { render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { jsonResponse } from '$lib/testing/fixtures';
+
+import Data from './Data.svelte';
+import Projects from './Projects.svelte';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('Projects settings', () => {
+  it('shows the project the daemon runs with, secrets as names only', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) =>
+        path === '/api/project'
+          ? jsonResponse({
+              repo: '/home/me/app',
+              base_ref: 'HEAD',
+              remote: 'origin',
+              base_branch: 'main',
+              secrets: ['op://Dev/app-db/url'],
+              config_file: '/home/me/.config/harness/config.toml',
+            })
+          : jsonResponse({ error: 'not-found', message: 'no stub' }, 404),
+      ),
+    );
+
+    render(Projects);
+
+    expect(await screen.findByText('/home/me/app')).toBeInTheDocument();
+    expect(screen.getByText('op://Dev/app-db/url')).toBeInTheDocument();
+    expect(screen.getByText('/home/me/.config/harness/config.toml')).toBeInTheDocument();
+    expect(screen.getByText(/edit it there and restart/i)).toBeInTheDocument();
+  });
+
+  it('shows the defaults when no repo is set', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({ repo: null, base_ref: 'HEAD', remote: 'origin', base_branch: 'main', secrets: [], config_file: null }),
+      ),
+    );
+
+    render(Projects);
+
+    expect(await screen.findByText(/none set/i)).toBeInTheDocument();
+    expect(screen.getByText(/none declared/i)).toBeInTheDocument();
+  });
+});
+
+describe('Data settings', () => {
+  it('shows where the daemon keeps its files', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) =>
+        path === '/api/data'
+          ? jsonResponse({
+              data_dir: '/home/me/.local/share/harness-useful-kanban',
+              database: '/home/me/.local/share/harness-useful-kanban/kanban.sqlite3',
+              token_file: '/home/me/.local/share/harness-useful-kanban/token',
+              config_file: null,
+            })
+          : jsonResponse({ error: 'not-found', message: 'no stub' }, 404),
+      ),
+    );
+
+    render(Data);
+
+    await waitFor(() => expect(screen.getByText('/home/me/.local/share/harness-useful-kanban/kanban.sqlite3')).toBeInTheDocument());
+    expect(screen.getByText('/home/me/.local/share/harness-useful-kanban/token')).toBeInTheDocument();
+    expect(screen.getByText(/append-only/i)).toBeInTheDocument();
+  });
+});

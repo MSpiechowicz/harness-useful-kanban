@@ -33,6 +33,8 @@ export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export type RuntimeKind = 'process' | 'docker';
 
+export type Harness = 'claude' | 'codex' | 'gemini' | 'vibe' | 'opencode';
+
 export type JobState = 'queued' | 'running' | 'parked' | 'done' | 'failed' | 'cancelled';
 
 /** One MCP server a role's agent gets; the shape the CLIs' `--mcp-config` expects inside `mcpServers`. */
@@ -156,6 +158,82 @@ export interface BoardSnapshot {
 
 export interface Preferences {
   theme: ThemePref;
+}
+
+/** What bounds a role's jobs: wall-clock timeout, optionally a cost budget in USD. */
+export interface Limits {
+  timeout_secs: number;
+  max_cost_usd?: number;
+}
+
+/** A seat of a role and the job running on it, if any. */
+export interface SeatStatus {
+  id: string;
+  job: Job | null;
+}
+
+/** One role as `GET /api/squad` reports it: what it runs on, its seats and how many jobs wait for it. */
+export interface RoleStatus {
+  role: Role;
+  /** The stations the role works; empty for the pm. */
+  stations: StationId[];
+  harness: Harness;
+  model: string | null;
+  effort: Effort | null;
+  runtime: RuntimeKind;
+  /** The container image of a `docker` role; null for `process`. */
+  image: string | null;
+  agent: AgentConfig;
+  /** Runner labels this role's jobs need. */
+  requires: string[];
+  limits: Limits;
+  /** Secret references the role's jobs get, as environment variable name to reference (never values). */
+  env: Record<string, string>;
+  seats: SeatStatus[];
+  /** Jobs of this role waiting in the queue. */
+  queued: number;
+}
+
+export interface SquadStatus {
+  roles: RoleStatus[];
+}
+
+/** The wire shape of one role in a `PUT /api/squad` body: `{"kind": "process"}` or `{"kind": "docker", "image": …}`. */
+export type RuntimePayload = { kind: 'process' } | { kind: 'docker'; image: string };
+
+/** One role of the `PUT /api/squad` body. The daemon fills what is left out with the defaults. */
+export interface RolePayload {
+  harness: Harness;
+  model: string | null;
+  effort: Effort | null;
+  runtime: RuntimePayload;
+  agent: AgentConfig;
+  seats: number;
+  requires: string[];
+  limits: { timeout_secs: number; max_cost_usd?: number };
+  env: Record<string, string>;
+}
+
+/** The `PUT /api/squad` body: the whole squad, keyed by role. */
+export type SquadPayload = Record<Role, RolePayload>;
+
+/** `GET /api/project`: the `[project]` table as the daemon runs with it (read-only in v0). */
+export interface ProjectInfo {
+  repo: string | null;
+  base_ref: string;
+  remote: string;
+  base_branch: string;
+  /** The declared secret references, names only. */
+  secrets: string[];
+  config_file: string | null;
+}
+
+/** `GET /api/data`: where the daemon keeps its files. */
+export interface DataInfo {
+  data_dir: string;
+  database: string;
+  token_file: string;
+  config_file: string | null;
 }
 
 /** The payload of one SSE event: the new activity row and the ticket it changed. */

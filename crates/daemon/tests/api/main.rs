@@ -7,6 +7,7 @@ mod forge;
 mod job_events;
 mod jobs;
 mod mcp;
+mod project;
 mod runner;
 mod squad;
 mod support;
