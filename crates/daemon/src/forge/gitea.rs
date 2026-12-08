@@ -13,7 +13,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::api::{ApiCall, ForgeStyle};
-use super::{BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState};
+use super::{
+    BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState,
+};
 use crate::project::ApiForgeProject;
 use crate::secrets::EnvLookup;
 
@@ -124,7 +126,11 @@ impl Forge for Gitea {
             });
 
             match call
-                .send::<PrBody>(reqwest::Method::POST, &format!("/repos/{}/pulls", call.slug), Some(&body))
+                .send::<PrBody>(
+                    reqwest::Method::POST,
+                    &format!("/repos/{}/pulls", call.slug),
+                    Some(&body),
+                )
                 .await
             {
                 Ok((_, pr)) => Ok(pr_of(pr)),
@@ -250,7 +256,9 @@ impl Forge for Gitea {
 
             if status.is_success() {
                 let body: MergedBody = serde_json::from_str(&text).map_err(|error| {
-                    ForgeError(format!("Gitea API POST {path} answered a body that is not JSON: {error}"))
+                    ForgeError(format!(
+                        "Gitea API POST {path} answered a body that is not JSON: {error}"
+                    ))
                 })?;
 
                 return Ok(if body.merged {

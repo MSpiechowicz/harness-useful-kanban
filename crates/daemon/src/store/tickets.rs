@@ -12,8 +12,7 @@ use crate::squad::Squad;
 
 /// The columns [`summary_from_row`] reads, from `tickets t` with [`SUMMARY_JOIN`]: the ticket, then the badge of its
 /// newest job at its current station in its current round, then its PR on a forge, when one is open.
-pub(super) const SUMMARY_COLUMNS: &str =
-    "t.id, t.title, t.station, t.round, t.updated_at, j.id, j.station, j.round, j.attempt, j.role, j.seat, j.state, p.number, p.url";
+pub(super) const SUMMARY_COLUMNS: &str = "t.id, t.title, t.station, t.round, t.updated_at, j.id, j.station, j.round, j.attempt, j.role, j.seat, j.state, p.number, p.url";
 
 /// How many columns [`SUMMARY_COLUMNS`] has.
 const SUMMARY_WIDTH: usize = 14;

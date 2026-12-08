@@ -131,7 +131,10 @@ impl ApiCall {
         let text = response.text().await.unwrap_or_default();
 
         if !status.is_success() {
-            return Err(ForgeError(format!("forge API {path} answered {status}: {}", clip(&text))));
+            return Err(ForgeError(format!(
+                "forge API {path} answered {status}: {}",
+                clip(&text)
+            )));
         }
 
         let parsed = serde_json::from_str(&text)

@@ -210,10 +210,17 @@ async fn ticket_with_finished_job(daemon: &Daemon, repo: &Path) -> (i64, String)
     let created = daemon.create("Do the thing").await;
     let id = created["id"].as_i64().unwrap();
 
-    let response = daemon.send(with_json(authed("POST", &format!("/api/tickets/{id}/move")), &json!({ "station": "dev" }))).await;
+    let response = daemon
+        .send(with_json(
+            authed("POST", &format!("/api/tickets/{id}/move")),
+            &json!({ "station": "dev" }),
+        ))
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = daemon.send(with_json(authed("POST", "/api/jobs"), &json!({ "ticket": id }))).await;
+    let response = daemon
+        .send(with_json(authed("POST", "/api/jobs"), &json!({ "ticket": id })))
+        .await;
     assert_eq!(response.status(), StatusCode::CREATED);
 
     let claimed = daemon
@@ -310,12 +317,14 @@ async fn moving_to_awaiting_approval_pushes_the_branch_and_opens_a_pr_with_the_p
     assert!(opened[0]["body"].as_str().unwrap().contains("Branch `kanban/"));
 
     // Every call carried the resolved token.
-    assert!(shared
-        .lock()
-        .unwrap()
-        .authorizations
-        .iter()
-        .all(|value| value == "Bearer test-token"));
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .authorizations
+            .iter()
+            .all(|value| value == "Bearer test-token")
+    );
 
     // The activity tells the story and the ticket shows the PR.
     let activity = ticket_activity(&daemon, id).await;

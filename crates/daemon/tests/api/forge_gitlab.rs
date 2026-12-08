@@ -103,9 +103,7 @@ async fn mock_gitlab() -> (String, Shared) {
                     }),
                 )
             }
-            ("GET", p) if p == mr_prefix => {
-                (StatusCode::OK, json!([]))
-            }
+            ("GET", p) if p == mr_prefix => (StatusCode::OK, json!([])),
             ("GET", p) if p == format!("{mr_prefix}/7") => {
                 let mock = shared.lock().unwrap();
 
@@ -128,7 +126,10 @@ async fn mock_gitlab() -> (String, Shared) {
                     json!([])
                 };
 
-                (StatusCode::OK, json!({ "approved": mock.approved, "approved_by": approved_by }))
+                (
+                    StatusCode::OK,
+                    json!({ "approved": mock.approved, "approved_by": approved_by }),
+                )
             }
             ("GET", p) if p == format!("{mr_prefix}/7/pipelines") => {
                 let pipeline = shared.lock().unwrap().pipeline.clone();
@@ -156,7 +157,10 @@ async fn mock_gitlab() -> (String, Shared) {
                     },
                 )
             }
-            _ => (StatusCode::NOT_FOUND, json!({ "message": format!("no mock for {method} {api}") })),
+            _ => (
+                StatusCode::NOT_FOUND,
+                json!({ "message": format!("no mock for {method} {api}") }),
+            ),
         };
 
         (status, Json(json)).into_response()
@@ -237,10 +241,17 @@ async fn ticket_with_finished_job(daemon: &Daemon, repo: &Path) -> i64 {
     let created = daemon.create("Do the thing").await;
     let id = created["id"].as_i64().unwrap();
 
-    let response = daemon.send(with_json(authed("POST", &format!("/api/tickets/{id}/move")), &json!({ "station": "dev" }))).await;
+    let response = daemon
+        .send(with_json(
+            authed("POST", &format!("/api/tickets/{id}/move")),
+            &json!({ "station": "dev" }),
+        ))
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = daemon.send(with_json(authed("POST", "/api/jobs"), &json!({ "ticket": id }))).await;
+    let response = daemon
+        .send(with_json(authed("POST", "/api/jobs"), &json!({ "ticket": id })))
+        .await;
     assert_eq!(response.status(), StatusCode::CREATED);
 
     let claimed = daemon
@@ -317,18 +328,17 @@ async fn moving_to_awaiting_approval_pushes_the_branch_and_opens_a_merge_request
     assert_eq!(status, StatusCode::OK, "{moved}");
     assert_eq!(moved["station"], "awaiting_approval");
     assert_eq!(moved["pr"]["number"], 7);
-    assert_eq!(moved["pr"]["url"], "https://gitlab.com/group/project/-/merge_requests/7");
+    assert_eq!(
+        moved["pr"]["url"],
+        "https://gitlab.com/group/project/-/merge_requests/7"
+    );
 
     // The branch was pushed, and the MR was opened with the encoded project path.
     assert!(git(bare.path(), &["branch", "--list"]).contains(&format!("kanban/{id}")));
 
     let (paths, opened, tokens) = {
         let mock = shared.lock().unwrap();
-        (
-            mock.paths.clone(),
-            mock.opened.clone(),
-            mock.private_tokens.clone(),
-        )
+        (mock.paths.clone(), mock.opened.clone(), mock.private_tokens.clone())
     };
     assert!(paths.iter().all(|p| p.contains("group%2Fproject")), "{paths:?}");
     assert_eq!(opened.len(), 1);
@@ -340,7 +350,11 @@ async fn moving_to_awaiting_approval_pushes_the_branch_and_opens_a_merge_request
     assert!(tokens.iter().all(|t| t == "test-token"));
 
     let activity = ticket_activity(&daemon, id).await;
-    assert!(activity.iter().any(|row| row["kind"] == "forge.pr_opened" && row["data"]["pr"] == 7));
+    assert!(
+        activity
+            .iter()
+            .any(|row| row["kind"] == "forge.pr_opened" && row["data"]["pr"] == 7)
+    );
 }
 
 #[tokio::test]
@@ -362,7 +376,11 @@ async fn the_poller_merges_an_approved_mr_with_a_green_pipeline_and_moves_the_ti
     assert_eq!(shared.lock().unwrap().merged.len(), 1);
 
     let activity = ticket_activity(&daemon, id).await;
-    assert!(activity.iter().any(|row| row["kind"] == "forge.merged" && row["data"]["commit"] == "e".repeat(40)));
+    assert!(
+        activity
+            .iter()
+            .any(|row| row["kind"] == "forge.merged" && row["data"]["commit"] == "e".repeat(40))
+    );
     assert_eq!(
         daemon.state.store.pr(id).await.unwrap().expect("a prs row").state,
         "merged"
@@ -397,7 +415,10 @@ async fn unresolved_blocking_discussions_bounce_the_ticket_to_dev_with_the_notes
         .iter()
         .find(|row| row["kind"] == "forge.changes_requested")
         .expect("a forge.changes_requested row");
-    assert_eq!(row["data"]["findings"][0]["body"], "Fix the naming.", "system notes are not findings");
+    assert_eq!(
+        row["data"]["findings"][0]["body"], "Fix the naming.",
+        "system notes are not findings"
+    );
     assert!(shared.lock().unwrap().merged.is_empty());
 }
 
@@ -428,7 +449,9 @@ async fn a_failing_pipeline_does_not_merge_and_a_refused_merge_goes_back_to_dev(
     assert_eq!(ticket(&daemon, id).await["station"], "dev");
 
     let activity = ticket_activity(&daemon, id).await;
-    assert!(activity.iter().any(|row| row["kind"] == "forge.merge_failed" && row["data"]["pr"] == 7));
+    assert!(
+        activity
+            .iter()
+            .any(|row| row["kind"] == "forge.merge_failed" && row["data"]["pr"] == 7)
+    );
 }
-
-

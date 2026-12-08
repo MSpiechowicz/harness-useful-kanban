@@ -90,7 +90,9 @@ pub enum MergeMethod {
 /// The outcome of a merge call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeOutcome {
-    Merged { commit: String },
+    Merged {
+        commit: String,
+    },
     /// The PR cannot be merged now (conflict, branch protection, …); the ticket goes back to dev.
     NotMergeable(String),
 }

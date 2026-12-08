@@ -173,10 +173,7 @@ async fn open_pr_on_approval(state: &AppState, actor: Actor, id: i64) -> Result<
 
     state.store.move_ticket(actor, id, Station::AwaitingApproval).await?;
 
-    state
-        .store
-        .open_pr(id, pr.number, &pr.url, &pr.head_sha)
-        .await?;
+    state.store.open_pr(id, pr.number, &pr.url, &pr.head_sha).await?;
 
     state
         .store
@@ -221,7 +218,11 @@ async fn merge_approved_pr(state: &AppState, actor: Actor, id: i64) -> Result<Ti
 
     match decision {
         ReviewDecision::Pending => {
-            let checks = state.forge.checks(pr.number, &pr.head).await.map_err(|e| FlowError::Conflict(e.0))?;
+            let checks = state
+                .forge
+                .checks(pr.number, &pr.head)
+                .await
+                .map_err(|e| FlowError::Conflict(e.0))?;
 
             Err(FlowError::Conflict(format!(
                 "PR #{} is not approved yet (checks: {checks:?}); the poller merges it once a reviewer approves",

@@ -242,16 +242,17 @@ pub async fn push_branch(project: &Project, branch: &str) -> Result<(), String> 
         .run(
             None,
             REMOTE_TIMEOUT,
-            &["push", &project.remote, &format!("refs/heads/{branch}:refs/heads/{branch}")],
+            &[
+                "push",
+                &project.remote,
+                &format!("refs/heads/{branch}:refs/heads/{branch}"),
+            ],
         )
         .await?;
 
     match pushed {
         Some(_) => Ok(()),
-        None => Err(format!(
-            "the remote {} refused the push of {branch}",
-            project.remote
-        )),
+        None => Err(format!("the remote {} refused the push of {branch}", project.remote)),
     }
 }
 

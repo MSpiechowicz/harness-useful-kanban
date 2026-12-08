@@ -208,10 +208,17 @@ async fn ticket_with_finished_job(daemon: &Daemon, repo: &Path) -> i64 {
     let created = daemon.create("Do the thing").await;
     let id = created["id"].as_i64().unwrap();
 
-    let response = daemon.send(with_json(authed("POST", &format!("/api/tickets/{id}/move")), &json!({ "station": "dev" }))).await;
+    let response = daemon
+        .send(with_json(
+            authed("POST", &format!("/api/tickets/{id}/move")),
+            &json!({ "station": "dev" }),
+        ))
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = daemon.send(with_json(authed("POST", "/api/jobs"), &json!({ "ticket": id }))).await;
+    let response = daemon
+        .send(with_json(authed("POST", "/api/jobs"), &json!({ "ticket": id })))
+        .await;
     assert_eq!(response.status(), StatusCode::CREATED);
 
     let claimed = daemon
@@ -301,12 +308,14 @@ async fn moving_to_awaiting_approval_pushes_the_branch_and_opens_a_pull_with_the
     assert_eq!(opened[0]["title"], format!("#{id} Do the thing"));
 
     // Gitea authenticates with `Authorization: token …`, and the resolved value never appears in logs.
-    assert!(shared
-        .lock()
-        .unwrap()
-        .authorizations
-        .iter()
-        .all(|value| value == "token test-token"));
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .authorizations
+            .iter()
+            .all(|value| value == "token test-token")
+    );
 
     let activity = ticket_activity(&daemon, id).await;
     let row = activity
@@ -339,7 +348,11 @@ async fn the_poller_merges_an_approved_pull_with_a_green_status_and_moves_the_ti
     assert_eq!(merged[0]["Do"], "merge");
 
     let activity = ticket_activity(&daemon, id).await;
-    assert!(activity.iter().any(|row| row["kind"] == "forge.merged" && row["data"]["pr"] == 7));
+    assert!(
+        activity
+            .iter()
+            .any(|row| row["kind"] == "forge.merged" && row["data"]["pr"] == 7)
+    );
     assert_eq!(
         daemon.state.store.pr(id).await.unwrap().expect("a prs row").state,
         "merged"
@@ -401,5 +414,9 @@ async fn a_failed_status_does_not_merge_and_a_merge_conflict_goes_back_to_dev() 
     assert_eq!(ticket["station"], "dev", "{ticket}");
 
     let activity = ticket_activity(&daemon, id).await;
-    assert!(activity.iter().any(|row| row["kind"] == "forge.merge_failed" && row["data"]["pr"] == 7));
+    assert!(
+        activity
+            .iter()
+            .any(|row| row["kind"] == "forge.merge_failed" && row["data"]["pr"] == 7)
+    );
 }

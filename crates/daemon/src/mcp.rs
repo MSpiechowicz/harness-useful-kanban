@@ -49,7 +49,11 @@ pub fn service(state: AppState, max_body: usize) -> StreamableHttpService<Kanban
 
 /// The MCP service with only `job_id`'s task tools (design 6), for a request that came in with the job's scoped
 /// token.
-pub fn scoped_service(state: AppState, max_body: usize, job_id: i64) -> StreamableHttpService<Kanban, NeverSessionManager> {
+pub fn scoped_service(
+    state: AppState,
+    max_body: usize,
+    job_id: i64,
+) -> StreamableHttpService<Kanban, NeverSessionManager> {
     service_with_scope(state, max_body, Scope::Job(job_id))
 }
 

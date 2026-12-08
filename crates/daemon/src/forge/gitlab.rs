@@ -13,7 +13,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::api::{ApiCall, ForgeStyle};
-use super::{BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState};
+use super::{
+    BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState,
+};
 use crate::project::ApiForgeProject;
 use crate::secrets::EnvLookup;
 
@@ -131,7 +133,11 @@ impl Forge for GitLab {
             });
 
             match call
-                .send::<MrBody>(reqwest::Method::POST, &format!("/projects/{project}/merge_requests"), Some(&body))
+                .send::<MrBody>(
+                    reqwest::Method::POST,
+                    &format!("/projects/{project}/merge_requests"),
+                    Some(&body),
+                )
                 .await
             {
                 Ok((_, mr)) => Ok(mr_of(mr)),
@@ -226,7 +232,9 @@ impl Forge for GitLab {
 
             // The MR's latest pipeline carries the CI state; no pipeline means no CI configured.
             let pipelines: Vec<Pipeline> = match call
-                .get(&format!("/projects/{project}/merge_requests/{number}/pipelines?per_page=1"))
+                .get(&format!(
+                    "/projects/{project}/merge_requests/{number}/pipelines?per_page=1"
+                ))
                 .await
             {
                 Ok(list) => list,
@@ -296,7 +304,9 @@ impl Forge for GitLab {
 
             if status.is_success() {
                 let merged: MergedBody = serde_json::from_str(&text).map_err(|error| {
-                    ForgeError(format!("GitLab API PUT {path} answered a body that is not JSON: {error}"))
+                    ForgeError(format!(
+                        "GitLab API PUT {path} answered a body that is not JSON: {error}"
+                    ))
                 })?;
 
                 return Ok(if merged.state == "merged" {

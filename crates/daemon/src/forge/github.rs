@@ -11,13 +11,14 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::api::{ApiCall, ForgeStyle, clip};
-use super::{BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState};
+use super::{
+    BoxFuture, Checks, Comment, Forge, ForgeError, MergeMethod, MergeOutcome, Pr, PrRequest, Review, ReviewState,
+};
 use crate::project::ApiForgeProject;
 use crate::secrets::EnvLookup;
 
 /// How long one API call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-
 
 /// The GitHub adapter.
 pub struct GitHub {
@@ -129,7 +130,11 @@ impl Forge for GitHub {
             });
 
             match call
-                .send::<PrBody>(reqwest::Method::POST, &format!("/repos/{}/pulls", call.slug), Some(&body))
+                .send::<PrBody>(
+                    reqwest::Method::POST,
+                    &format!("/repos/{}/pulls", call.slug),
+                    Some(&body),
+                )
                 .await
             {
                 Ok((_, pr)) => Ok(pr_of(pr)),
@@ -202,7 +207,10 @@ impl Forge for GitHub {
             // Check runs (the Checks API) and the legacy commit status, combined; a failed lookup of one of them
             // only means there are none of that kind.
             let runs: CheckRuns = call
-                .get(&format!("/repos/{}/commits/{head_sha}/check-runs?per_page=100", call.slug))
+                .get(&format!(
+                    "/repos/{}/commits/{head_sha}/check-runs?per_page=100",
+                    call.slug
+                ))
                 .await
                 .unwrap_or(CheckRuns { check_runs: Vec::new() });
             let status: CommitStatus = call
@@ -261,7 +269,9 @@ impl Forge for GitHub {
 
             if status.is_success() {
                 let body: MergedBody = serde_json::from_str(&text).map_err(|error| {
-                    ForgeError(format!("GitHub API PUT {path} answered a body that is not JSON: {error}"))
+                    ForgeError(format!(
+                        "GitHub API PUT {path} answered a body that is not JSON: {error}"
+                    ))
                 })?;
 
                 return Ok(if body.merged {
@@ -344,7 +354,14 @@ pub fn aggregate_reviews(reviews: &[Review], head_sha: &str, reviewers: &[String
 /// Combines check runs and the legacy commit status into one state: any failure loses, any unfinished run waits,
 /// otherwise (no checks at all) the PR is green.
 pub fn aggregate_checks(check_runs: &[CheckRun], status_state: &str) -> Checks {
-    const BAD: [&str; 6] = ["failure", "cancelled", "timed_out", "action_required", "neutral", "stale"];
+    const BAD: [&str; 6] = [
+        "failure",
+        "cancelled",
+        "timed_out",
+        "action_required",
+        "neutral",
+        "stale",
+    ];
 
     for run in check_runs {
         if run.status == "completed" && run.conclusion.as_deref().is_some_and(|c| BAD.contains(&c)) {
@@ -362,7 +379,6 @@ pub fn aggregate_checks(check_runs: &[CheckRun], status_state: &str) -> Checks {
 
     Checks::Success
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -406,9 +422,17 @@ mod tests {
             review("kanban-bot", ReviewState::Approved, "abc"),
         ];
 
-        assert_eq!(aggregate_reviews(&reviews, "abc", &[], "kanban-bot"), ReviewDecision::Approved);
         assert_eq!(
-            aggregate_reviews(&[review("kanban-bot", ReviewState::Approved, "abc")], "abc", &[], "kanban-bot"),
+            aggregate_reviews(&reviews, "abc", &[], "kanban-bot"),
+            ReviewDecision::Approved
+        );
+        assert_eq!(
+            aggregate_reviews(
+                &[review("kanban-bot", ReviewState::Approved, "abc")],
+                "abc",
+                &[],
+                "kanban-bot"
+            ),
             ReviewDecision::Pending,
             "the bot never approves"
         );

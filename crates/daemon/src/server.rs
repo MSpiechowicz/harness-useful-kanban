@@ -86,11 +86,10 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     // An API forge needs its token; resolve the reference once now, so a typo fails the start instead of the
     // first approval (the adapters re-resolve per call).
     if let crate::project::ForgeKind::GitHub(forge)
-        | crate::project::ForgeKind::Gitea(forge)
-        | crate::project::ForgeKind::GitLab(forge) = &config.project.forge
+    | crate::project::ForgeKind::Gitea(forge)
+    | crate::project::ForgeKind::GitLab(forge) = &config.project.forge
     {
-        crate::secrets::resolve(&forge.token, &|name| std::env::var(name).ok())
-            .map_err(ServeError::ForgeToken)?;
+        crate::secrets::resolve(&forge.token, &|name| std::env::var(name).ok()).map_err(ServeError::ForgeToken)?;
     }
 
     let shutdown = Shutdown::new();

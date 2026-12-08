@@ -805,7 +805,10 @@ fn migration_fifteen_creates_the_prs_table_and_keeps_the_tickets() {
         [],
     )
     .unwrap();
-    assert!(conn.execute("UPDATE prs SET state = 'nope' WHERE ticket_id = 1", []).is_err());
+    assert!(
+        conn.execute("UPDATE prs SET state = 'nope' WHERE ticket_id = 1", [])
+            .is_err()
+    );
 
     let title: String = conn
         .query_row("SELECT title FROM tickets WHERE id = 1", [], |row| row.get(0))

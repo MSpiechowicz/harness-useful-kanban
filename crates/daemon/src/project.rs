@@ -54,25 +54,37 @@ pub enum ProjectError {
     #[error("`project.forge` is an API forge, so it needs `project.slug` as `owner/repo`")]
     SlugMissing,
 
-    #[error("`project.slug` must be a repository path like `owner/repo` (gitlab may nest deeper): parts of 1 to 100 characters of letters, digits and `. _ -`, not starting with `-`")]
+    #[error(
+        "`project.slug` must be a repository path like `owner/repo` (gitlab may nest deeper): parts of 1 to 100 characters of letters, digits and `. _ -`, not starting with `-`"
+    )]
     Slug,
 
     #[error("an API forge needs `project.token`, a secret reference like `env://GITHUB_TOKEN`")]
     TokenMissing,
 
-    #[error("`project.token` must be a reference the daemon can take as one argument, 1 to {MAX_REF_CHARS} characters without whitespace, not starting with `-`")]
+    #[error(
+        "`project.token` must be a reference the daemon can take as one argument, 1 to {MAX_REF_CHARS} characters without whitespace, not starting with `-`"
+    )]
     Token,
 
-    #[error("`project.api` must start with `http://` or `https://`, be at most {MAX_API_CHARS} characters and hold no whitespace")]
+    #[error(
+        "`project.api` must start with `http://` or `https://`, be at most {MAX_API_CHARS} characters and hold no whitespace"
+    )]
     Api,
 
-    #[error("`project.forge = \"gitea\"` needs `project.api`, the API base like `https://codeberg.org/api/v1` (gitlab defaults to gitlab.com)")]
+    #[error(
+        "`project.forge = \"gitea\"` needs `project.api`, the API base like `https://codeberg.org/api/v1` (gitlab defaults to gitlab.com)"
+    )]
     ApiMissing,
 
-    #[error("`project.reviewers` must be at most {MAX_REVIEWERS} logins of 1 to {MAX_REVIEWER_CHARS} characters without whitespace, not starting with `-`")]
+    #[error(
+        "`project.reviewers` must be at most {MAX_REVIEWERS} logins of 1 to {MAX_REVIEWER_CHARS} characters without whitespace, not starting with `-`"
+    )]
     Reviewers,
 
-    #[error("`project.slug`, `project.token`, `project.api` and `project.reviewers` need an API `project.forge` (`github` or `gitea`)")]
+    #[error(
+        "`project.slug`, `project.token`, `project.api` and `project.reviewers` need an API `project.forge` (`github` or `gitea`)"
+    )]
     ForgeKeysOnPlain,
 }
 
@@ -264,7 +276,11 @@ fn resolve_forge(
 
             let reviewers = reviewers.unwrap_or_default();
 
-            if reviewers.len() > MAX_REVIEWERS || reviewers.iter().any(|name| !is_ref_name(name) || name.chars().count() > MAX_REVIEWER_CHARS) {
+            if reviewers.len() > MAX_REVIEWERS
+                || reviewers
+                    .iter()
+                    .any(|name| !is_ref_name(name) || name.chars().count() > MAX_REVIEWER_CHARS)
+            {
                 return Err(ProjectError::Reviewers);
             }
 

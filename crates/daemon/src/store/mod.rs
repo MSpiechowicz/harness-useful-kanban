@@ -349,14 +349,16 @@ impl Store {
         let url = url.to_owned();
         let head = head.to_owned();
 
-        self.run(move |conn, _| prs::open(conn, ticket_id, number, &url, &head, now_millis())).await
+        self.run(move |conn, _| prs::open(conn, ticket_id, number, &url, &head, now_millis()))
+            .await
     }
 
     /// Sets the ticket's PR row to `state` (`merged` or `closed`).
     pub async fn set_pr_state(&self, ticket_id: i64, state: &str) -> Result<(), StoreError> {
         let state = state.to_owned();
 
-        self.run(move |conn, _| prs::set_state(conn, ticket_id, &state, now_millis())).await
+        self.run(move |conn, _| prs::set_state(conn, ticket_id, &state, now_millis()))
+            .await
     }
 
     /// The ticket's PR row, when it has one.
@@ -366,7 +368,8 @@ impl Store {
 
     /// Every open PR whose ticket sits at `station`, oldest first — the poller's worklist.
     pub async fn prs_open_at(&self, station: Station) -> Result<Vec<PrRow>, StoreError> {
-        self.run(move |conn, _| prs::open_at_station(conn, station.as_str())).await
+        self.run(move |conn, _| prs::open_at_station(conn, station.as_str()))
+            .await
     }
 
     /// Appends a `kind` activity row for the ticket at its current station, logged as the daemon's doing (the
