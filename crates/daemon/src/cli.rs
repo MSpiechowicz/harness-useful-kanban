@@ -11,6 +11,7 @@ use std::path::PathBuf;
 pub enum Command {
     Serve(Flags),
     Token(Flags),
+    Mcp(Flags),
     Version,
     Help,
 }
@@ -38,11 +39,13 @@ impl std::error::Error for UsageError {}
 pub const USAGE: &str = "\
 Usage: harness-useful-kanban [serve] [--config PATH] [--listen ADDR] [--data-dir DIR]
        harness-useful-kanban token [--config PATH] [--data-dir DIR]
+       harness-useful-kanban mcp [--config PATH] [--data-dir DIR]
        harness-useful-kanban --version | --help
 
 Commands:
   serve    Run the daemon and the board (the default).
   token    Print the token that signs in to the board, making it first when there is none.
+  mcp      Serve the board's MCP tools over stdio, for a local agent that spawns this command.
 
 Options:
   --config PATH    TOML config file (default: <data dir>/config.toml).
@@ -66,6 +69,7 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
     match args.first().map(String::as_str) {
         Some("serve") => Ok(Command::Serve(parse_flags(&args[1..], true)?)),
         Some("token") => Ok(Command::Token(parse_flags(&args[1..], false)?)),
+        Some("mcp") => Ok(Command::Mcp(parse_flags(&args[1..], false)?)),
         Some(arg) if !arg.starts_with('-') => Err(UsageError(format!("unknown command `{arg}`"))),
         _ => Ok(Command::Serve(parse_flags(args, true)?)),
     }

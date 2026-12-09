@@ -41,6 +41,9 @@ pub enum ServeError {
     #[error("the forge token cannot be resolved: {0}")]
     ForgeToken(String),
 
+    #[error("the MCP stdio server failed: {0}")]
+    Mcp(String),
+
     #[error(transparent)]
     Store(#[from] StoreError),
 
@@ -150,6 +153,29 @@ pub fn print_token(config: &Config) -> Result<(), ServeError> {
     println!("{}", token::resolve(&config.data_dir, config.token.as_deref())?);
 
     Ok(())
+}
+
+/// Runs the MCP server over stdio (the `mcp` command): opens the same database the daemon uses and serves the
+/// board's tools to the spawning client over stdin/stdout. No HTTP, so no token or host check — the caller is a
+/// local process of the same user, and the scope is always master. Jobs a running daemon has in flight are left
+/// alone: this process shares the database but owns no runner, so it must not fail them.
+pub async fn serve_mcp_stdio(config: Config) -> Result<(), ServeError> {
+    prepare_data_dir(&config.data_dir)?;
+    let token = token::resolve(&config.data_dir, config.token.as_deref())?;
+    let store = Store::open(
+        &config.data_dir.join(DATABASE_FILE),
+        EventHub::new(),
+        config.squad.clone(),
+        config.project.clone(),
+    )?;
+    let project = store.project().await?;
+
+    let state = AppState::new(store, token, config.listen, Shutdown::new())
+        .with_project(project)
+        .with_config_file(config.config_file.clone())
+        .with_data_dir(config.data_dir.clone());
+
+    crate::mcp::serve_stdio(state).await.map_err(ServeError::Mcp)
 }
 
 /// Creates the data folder; on Unix a folder made here is private (0700), and one that was already there must be

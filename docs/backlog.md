@@ -277,7 +277,13 @@ Milestones follow [design.md](design.md) section 15.
 
 - [ ] TLS, then allow non-loopback listen addresses (WS)
 - [ ] `Secure` on the session cookie once TLS exists; today acceptable only because the daemon is loopback-only (WS risks)
-- [ ] MCP over stdio (MCP)
+- [x] MCP over stdio (MCP). Delivered 2026-12-09: a `mcp` command on the binary (`harness-useful-kanban mcp
+      [--config …] [--data-dir …]`) opens the same database the daemon uses (seeded from the config file when fresh,
+      jobs in flight left alone — the process owns no runner) and serves the board's tools over stdio with master
+      scope (`mcp::serve_stdio`, rmcp `transport-io`; no HTTP, so no token/Host/Origin check — the caller spawned the
+      process). Test: `tests/startup/binary.rs::the_mcp_command_serves_the_tools_over_stdio` drives the real binary
+      over NDJSON — initialize, tools/list, and a `ticket_create` that lands in the shared database. README shows
+      the `claude mcp add --transport stdio … -- harness-useful-kanban mcp` form
 - [ ] MCP sessions, resumable SSE, server-to-client requests and notifications (MCP)
 - [ ] MCP OAuth, resources, prompts (MCP)
 - [x] `/.well-known/*` falls through to the board page (200 index.html); some MCP clients start OAuth discovery after

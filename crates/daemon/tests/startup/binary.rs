@@ -311,3 +311,115 @@ fn serve_fails_the_jobs_that_were_running_when_the_daemon_last_stopped() {
     assert_eq!(observed.1.as_deref(), Some("the daemon restarted"));
     assert_eq!(observed.2.as_deref(), Some("daemon"));
 }
+
+#[test]
+fn the_mcp_command_serves_the_tools_over_stdio() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{ChildStdin, Stdio};
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harness-useful-kanban"))
+        .args(["mcp", "--data-dir", data.to_str().unwrap()])
+        .env_remove("HARNESS_KANBAN_CONFIG")
+        .env_remove("HARNESS_KANBAN_LISTEN")
+        .env_remove("HARNESS_KANBAN_DATA_DIR")
+        .env_remove("HARNESS_KANBAN_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = channel::<String>();
+
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            match line {
+                Ok(line) if !line.is_empty() => {
+                    if tx.send(line).is_err() {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        }
+    });
+
+    let send = |stdin: &mut ChildStdin, message: Value| {
+        stdin
+            .write_all(message.to_string().as_bytes())
+            .and_then(|_| stdin.write_all(b"\n"))
+            .and_then(|_| stdin.flush())
+            .unwrap();
+    };
+    let recv = |rx: &Receiver<String>| {
+        serde_json::from_str::<Value>(&rx.recv_timeout(Duration::from_secs(20)).unwrap()).unwrap()
+    };
+
+    // The handshake: newline-delimited JSON-RPC, no HTTP, no token.
+    send(
+        &mut stdin,
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.0.0" }
+            }
+        }),
+    );
+    let init = recv(&rx);
+    assert_eq!(init["result"]["serverInfo"]["name"], "harness-useful-kanban", "{init}");
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18", "{init}");
+
+    send(
+        &mut stdin,
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    );
+
+    send(&mut stdin, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
+    let list = recv(&rx);
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"ticket_create"), "{names:?}");
+    assert!(names.contains(&"board_list"), "{names:?}");
+
+    // A real call: create a ticket through stdio and read it back from the database the daemon shares.
+    send(
+        &mut stdin,
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "ticket_create", "arguments": { "title": "Over stdio" } }
+        }),
+    );
+    let call = recv(&rx);
+    assert_eq!(call["result"]["isError"], false, "{call}");
+    assert!(
+        call["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Over stdio"),
+        "{call}"
+    );
+
+    let conn = rusqlite::Connection::open(data.join("kanban.sqlite3")).unwrap();
+    let title: String = conn
+        .query_row("SELECT title FROM tickets WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(title, "Over stdio");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

@@ -154,6 +154,32 @@ pub struct Kanban {
     scope: Scope,
 }
 
+impl Kanban {
+    /// The master scope for the stdio server (the `mcp` command): every tool. The client spawned this process, so
+    /// there is no token to check — the caller is a local process of the same user.
+    pub fn master(state: AppState) -> Self {
+        Self {
+            store: state.store.clone(),
+            project: Arc::new(state.project()),
+            state,
+            scope: Scope::Master,
+        }
+    }
+}
+
+/// Serves the board's tools over stdio (the `mcp` command): the client spawns this process and speaks
+/// newline-delimited JSON-RPC over stdin/stdout, so no HTTP, token, `Host` or `Origin` check applies. Runs until
+/// the client closes stdin.
+pub async fn serve_stdio(state: AppState) -> Result<(), String> {
+    let server = rmcp::serve_server(Kanban::master(state), rmcp::transport::stdio())
+        .await
+        .map_err(|error| error.to_string())?;
+
+    server.waiting().await.map_err(|error| error.to_string())?;
+
+    Ok(())
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct TicketRef {
     /// The ticket's id.

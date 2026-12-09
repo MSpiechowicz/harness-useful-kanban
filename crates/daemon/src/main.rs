@@ -35,6 +35,11 @@ async fn run(command: Command) -> Result<(), ServeError> {
         Command::Version => println!("{NAME} {}", harness_useful_kanban::VERSION),
         Command::Help => print!("{USAGE}"),
         Command::Token(flags) => server::print_token(&Config::resolve(&flags, &env_var)?)?,
+        Command::Mcp(flags) => {
+            init_logging();
+
+            server::serve_mcp_stdio(Config::resolve(&flags, &env_var)?).await?;
+        }
         Command::Serve(flags) => {
             init_logging();
 

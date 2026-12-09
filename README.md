@@ -244,6 +244,13 @@ claude mcp add --transport http harness-kanban http://127.0.0.1:4327/mcp \
   --header "Authorization: Bearer $(harness-useful-kanban token)"
 ```
 
+Or over stdio, with no token at all — the client spawns the command, so the caller is a local process of the same
+user, and the daemon serves the same tools from the same database over stdin/stdout:
+
+```sh
+claude mcp add --transport stdio harness-kanban -- harness-useful-kanban mcp
+```
+
 The client keeps the token in its config file in plain text, and anyone with the
 token has full rights on the board. Keep that file private, and do not add the server with `--scope project`: that
 writes the token into the repository's `.mcp.json`, where it can be committed.
