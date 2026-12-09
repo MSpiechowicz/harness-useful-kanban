@@ -172,6 +172,12 @@ async fn a_foreign_host_or_origin_is_refused() {
         "chrome-extension://localhost",
         "evil://localhost",
         "://localhost",
+        // This machine, but not the port the daemon listens on: another local app is not an MCP client of this daemon.
+        "http://localhost:5173",
+        "http://[::1]:1",
+        "http://localhost:4328",
+        "http://localhost",  // the default port 80, not 4327
+        "https://localhost", // 443, not 4327
     ] {
         let response = daemon
             .send(mcp_with(authed("POST", "/mcp").header("origin", origin)))
@@ -183,15 +189,15 @@ async fn a_foreign_host_or_origin_is_refused() {
 }
 
 #[tokio::test]
-async fn an_origin_on_this_machine_and_no_origin_at_all_are_fine() {
+async fn an_origin_on_this_machine_on_the_listen_port_and_no_origin_at_all_are_fine() {
     let daemon = Daemon::new();
 
     for origin in [
         None,
-        Some("http://localhost:5173"),
         Some("http://127.0.0.1:4327"),
-        Some("http://[::1]:1"),
-        Some("HTTPS://LOCALHOST"),
+        Some("http://localhost:4327"),
+        Some("http://[::1]:4327"),
+        Some("HTTPS://LOCALHOST:4327"),
     ] {
         let mut builder = authed("POST", "/mcp");
 

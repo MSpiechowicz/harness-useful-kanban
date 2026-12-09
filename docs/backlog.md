@@ -297,7 +297,13 @@ Milestones follow [design.md](design.md) section 15.
 - [ ] rmcp answers 405/406/413/415 in plain text, not the `ApiError` JSON shape (MCP security review)
 - [ ] Tests for a chunked body over the limit and for a cookie on `/mcp/` sub-paths; both verified by hand only (MCP
       security review)
-- [ ] The `/mcp` Origin check accepts any port on localhost; consider requiring the listen port (MCP security review)
+- [x] The `/mcp` Origin check accepts any port on localhost; consider requiring the listen port (MCP security
+      review). Delivered 2026-12-09: `Auth::mcp_origin_allowed` — a present `Origin` on `/mcp` must name a loopback
+      host or the listen address on the port the daemon listens on (an origin without a port counts as the scheme's
+      default port, 80/443, so it is refused unless the daemon listens there); no `Origin` at all still passes (a
+      command-line client), `Origin: null` and non-http schemes still fail. The webhook endpoint keeps the
+      host-only rule — a forge's server sends no `Origin`, and the signature is the credential. Tests:
+      `tests/api/mcp.rs` (foreign and wrong-port origins refused, listen-port origins and no origin accepted)
 - [ ] README: `$(harness-useful-kanban token)` puts the token in `claude mcp add`'s argv for a moment; suggest
       env-var expansion in headers if Claude Code supports it (MCP security review)
 

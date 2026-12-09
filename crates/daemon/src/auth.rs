@@ -6,7 +6,8 @@
 //! header accepts only the token and the cookie only a live session. A request that sends an `Authorization` header
 //! is judged by it alone.
 //!
-//! The MCP server at `/mcp` takes the bearer token only (no cookie) and refuses a foreign `Origin`. The bearer is the
+//! The MCP server at `/mcp` takes the bearer token only (no cookie) and refuses a foreign `Origin` — one that does
+//! not name this machine on the port the daemon listens on. The bearer is the
 //! board token, which unlocks every tool, or a job's scoped token (design 6), which unlocks only that job's `task_*`
 //! tools while the job is open. The runner socket at `/runner` takes the board token only too, and refuses any
 //! `Origin`: a runner is no browser. The webhook endpoint at `/webhooks/<forge>` takes no token — the forge's
@@ -55,10 +56,11 @@ pub const CSRF_HEADER: &str = "x-harness-kanban";
 /// The host names that always reach the daemon: it only listens on this machine.
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 
-/// The token and the host the daemon is bound to.
+/// The token and the address the daemon is bound to.
 pub struct Auth {
     token: String,
     listen_host: String,
+    listen_port: u16,
 }
 
 impl std::fmt::Debug for Auth {
@@ -81,6 +83,7 @@ impl Auth {
         Self {
             token,
             listen_host: listen.ip().to_string(),
+            listen_port: listen.port(),
         }
     }
 
@@ -116,6 +119,33 @@ impl Auth {
                 .and_then(|(_, authority)| host_name(authority));
 
             name.is_some_and(|name| self.name_allowed(name))
+        })
+    }
+
+    /// The `/mcp` rule for a present `Origin`: it must name this machine on the port the daemon listens on, so only
+    /// a page served by the daemon itself (or a client that sends none, like a CLI) passes — a page on another
+    /// local port is a different local app, not an MCP client of this daemon. `Origin: null` and non-http schemes
+    /// are refused as in [`Auth::origin_allowed`].
+    fn mcp_origin_allowed(&self, headers: &HeaderMap) -> bool {
+        headers.get_all(ORIGIN).iter().all(|value| {
+            let Some((scheme, authority)) = value
+                .to_str()
+                .ok()
+                .and_then(|origin| origin.split_once("://"))
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            else {
+                return false;
+            };
+
+            let Some(name) = host_name(authority) else {
+                return false;
+            };
+
+            // An origin without a port means the scheme's default port.
+            let default_port = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
+            let port = authority_port(authority).unwrap_or(default_port);
+
+            port == self.listen_port && self.name_allowed(name)
         })
     }
 
@@ -255,12 +285,13 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
     next.run(request).await
 }
 
-/// The `/mcp` checks: a present `Origin` must be this machine (a browser page on another site is no MCP client), and
-/// the token must come as a bearer header. A session cookie is refused: MCP clients are not browsers, and a cookie
-/// is what a cross-site request would carry. The bearer is the board token or one job's scoped token (design 6);
-/// which one decides the [`McpScope`] the request continues with.
+/// The `/mcp` checks: a present `Origin` must be this machine on the listen port (a browser page on another site —
+/// or on another local port — is no MCP client of this daemon), and the token must come as a bearer header. A
+/// session cookie is refused: MCP clients are not browsers, and a cookie is what a cross-site request would carry.
+/// The bearer is the board token or one job's scoped token (design 6); which one decides the [`McpScope`] the
+/// request continues with.
 async fn guard_mcp(state: &AppState, mut request: Request, next: Next) -> Response {
-    if !state.auth.origin_allowed(request.headers()) {
+    if !state.auth.mcp_origin_allowed(request.headers()) {
         return ApiError::Forbidden("this origin is not allowed").into_response();
     }
 
@@ -330,6 +361,16 @@ fn bearer_token(value: &str) -> Option<&str> {
     let (scheme, token) = value.split_once(' ')?;
 
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+}
+
+/// The port of an authority (`host:port`, `[::1]:port`), when it names a valid one.
+fn authority_port(value: &str) -> Option<u16> {
+    let port = match value.strip_prefix('[') {
+        Some(rest) => rest.split_once(']')?.1.strip_prefix(':')?,
+        None => value.split_once(':')?.1,
+    };
+
+    port.parse().ok()
 }
 
 /// The host of a `Host` header without its port; `None` when the header is not `host` or `host:port`.
