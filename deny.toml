@@ -7,6 +7,7 @@ yanked = "deny"
 # only through the libSQL connection — the daemon's own HTTP client and forge adapters use the current
 # rustls 0.23 / hyper 1 stack. Re-check when libsql moves off hyper 0.14.
 ignore = [
+  "RUSTSEC-2025-0134", # rustls-pemfile: unmaintained (pulled by rustls-native-certs, same stack)
   "RUSTSEC-2026-0049", # rustls: CRLs not considered authoritative by Distribution Point
   "RUSTSEC-2026-0098", # rustls: name constraints for URI names incorrectly accepted
   "RUSTSEC-2026-0099", # rustls: name constraints accepted for wildcard names
