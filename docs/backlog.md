@@ -256,8 +256,20 @@ Milestones follow [design.md](design.md) section 15.
       `tests/api/users.rs`, `tests/startup/db.rs` migration twenty-one, `tests/startup/binary.rs` user commands,
       `web` SignIn tests, `password.rs` unit tests. Still open: activity rows do not name the user yet, and there
       is no Users settings page.
-- [ ] Team databases: the board store on PostgreSQL and MongoDB / DocumentDB instead of SQLite (WS, design 12).
-      The libSQL slice is delivered — see the checked item below.
+- [ ] Team databases: the board store on MongoDB / DocumentDB instead of SQLite (WS, design 12).
+      The libSQL and PostgreSQL slices are delivered — see the checked items below.
+- [x] Team databases, the PostgreSQL slice: the board store on a remote PostgreSQL database (`postgres://`
+      / `postgresql://`) instead of the local SQLite file (WS, design 12). Delivered 2026-12-09: `db::Backend`
+      gains `Postgres { endpoint, password }`, a third driver behind the unified `db::Connection`
+      (`db/pg.rs`: `?N`→`$N` translation, `lastval()` for the rowid, an advisory lock for `BEGIN IMMEDIATE`,
+      the schema version in a `_schema` table); the 21 migrations have a PostgreSQL dialect under
+      `migrations/pg/` (identity columns, `IS JSON` checks, plpgsql append-only triggers, constraint swaps
+      instead of table rebuilds). TLS is required off loopback (`sslmode=disable` refused; `prefer` raised to
+      `require`), rustls with the platform roots or the `sslrootcert` PEM; on loopback `sslmode` is followed.
+      The password never travels in the URL — it is the `[database] token` / `HARNESS_KANBAN_DATABASE_TOKEN`
+      secret. Tests: `tests/team/postgres.rs` against a real PostgreSQL when
+      `HARNESS_KANBAN_TEAM_POSTGRES_URL` is set (the `team-backends` CI job starts one, pinned by digest),
+      endpoint rules and config resolution in `tests/startup`, the `db::pg` unit tests.
 - [x] Team databases, the libSQL slice: the board store on a remote libSQL database (`libsql://` / `https://`,
       plain `http://` on loopback only) instead of the local SQLite file (WS, design 12). Delivered 2026-12-09:
       `db::Backend` picks the local file (the default, unchanged) or a remote libSQL URL from `[database] url` /

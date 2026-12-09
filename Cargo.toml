@@ -30,6 +30,15 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 # local files stay on rusqlite, the two are unified behind crate::db::Connection. Remote-only features:
 # the bundled C SQLite of libsql-sys would clash with rusqlite's bundled copy at link time.
 libsql = { version = "0.10.0", default-features = false, features = ["remote", "tls"] }
+# The PostgreSQL team-database driver (postgres:// URLs, the "team databases" item of docs/backlog.md),
+# unified behind crate::db::Connection like libSQL. TLS through rustls with the ring provider and the
+# platform's roots (or the sslrootcert PEM the URL names).
+tokio-postgres = "0.7.18"
+tokio-postgres-rustls = { version = "0.14.0", features = ["ring"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+rustls-pemfile = "2.2.0"
+bytes = "1.12.2"
 getrandom = "0.4.4"
 # Password hashing (Argon2id) for the board users' sign-in (design 12, multi-user).
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash", "getrandom"] }

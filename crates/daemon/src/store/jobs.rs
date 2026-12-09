@@ -298,7 +298,7 @@ pub(super) fn resume_parked(
 pub(super) fn page(conn: &Connection, query: JobQuery) -> Result<JobPage, StoreError> {
     let mut statement = conn.prepare(&format!(
         "SELECT {JOB_COLUMNS} FROM jobs
-         WHERE (?1 IS NULL OR id < ?1) AND (?2 IS NULL OR ticket_id = ?2) AND (?3 IS NULL OR state = ?3)
+         WHERE (id < ?1 OR ?1 IS NULL) AND (ticket_id = ?2 OR ?2 IS NULL) AND (state = ?3 OR ?3 IS NULL)
          ORDER BY id DESC LIMIT ?4"
     ))?;
 

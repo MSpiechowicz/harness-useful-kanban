@@ -177,18 +177,63 @@ pub enum Error {
     #[error("team database error: {0}")]
     Remote(#[from] libsql::Error),
 
+    #[error("postgresql error: {0}")]
+    Postgres(#[from] PgError),
+
+    #[error("postgresql: the query returned no rows")]
+    PostgresNoRows,
+
+    #[error("team database URL error: {0}")]
+    Config(String),
+
     #[error("value conversion failure: {0}")]
     Conversion(String),
 }
 
+/// A PostgreSQL driver error. Its `Display` unwraps server errors — tokio-postgres's own says just "db error"
+/// for those — while the code stays available for [`Error::is_constraint`].
+#[derive(Debug)]
+pub struct PgError(pub tokio_postgres::Error);
+
+impl std::fmt::Display for PgError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.as_db_error() {
+            Some(db_error) => write!(f, "{db_error}"),
+            None => write!(f, "{}", self.0),
+        }
+    }
+}
+
+impl std::error::Error for PgError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+impl From<tokio_postgres::Error> for PgError {
+    fn from(error: tokio_postgres::Error) -> Self {
+        Self(error)
+    }
+}
+
+impl From<tokio_postgres::Error> for Error {
+    fn from(error: tokio_postgres::Error) -> Self {
+        Self::Postgres(PgError(error))
+    }
+}
+
 impl Error {
-    /// True for a constraint violation (UNIQUE, CHECK, …), on either driver.
+    /// True for a constraint violation (UNIQUE, CHECK, …), on any driver.
     pub fn is_constraint(&self) -> bool {
         match self {
             Self::Local(rusqlite::Error::SqliteFailure(code, _)) => {
                 code.code == rusqlite::ErrorCode::ConstraintViolation
             }
             Self::Remote(libsql::Error::SqliteFailure(code, _)) => *code == 19, // SQLITE_CONSTRAINT
+            Self::Postgres(error) => error
+                .0
+                .as_db_error()
+                .is_some_and(|db| matches!(db.code().code(), "23502" | "23503" | "23505" | "23514")),
             _ => false,
         }
     }
@@ -197,7 +242,9 @@ impl Error {
     fn is_no_rows(&self) -> bool {
         matches!(
             self,
-            Self::Local(rusqlite::Error::QueryReturnedNoRows) | Self::Remote(libsql::Error::QueryReturnedNoRows)
+            Self::Local(rusqlite::Error::QueryReturnedNoRows)
+                | Self::Remote(libsql::Error::QueryReturnedNoRows)
+                | Self::PostgresNoRows
         )
     }
 }
@@ -299,10 +346,11 @@ impl<T: FromDbValue> FromDbValue for Option<T> {
     }
 }
 
-/// A row, from either driver.
+/// A row, from any driver.
 pub enum Row<'a> {
     Local(&'a rusqlite::Row<'a>),
     Remote(libsql::Row),
+    Postgres(tokio_postgres::Row),
 }
 
 impl Row<'_> {
@@ -331,6 +379,7 @@ impl Row<'_> {
                     libsql::Value::Blob(blob) => Value::Blob(blob),
                 }
             }
+            Self::Postgres(row) => super::pg::row_value(row, index)?,
         };
 
         T::from_db_value(value)
@@ -351,10 +400,11 @@ fn remote_params(values: Vec<Value>) -> libsql::params::Params {
     libsql::params::Params::Positional(values.iter().map(Value::to_remote).collect())
 }
 
-/// The connection, over either backend.
+/// The connection, over any backend.
 pub enum Connection {
     Local(rusqlite::Connection),
     Remote(libsql::Connection),
+    Postgres(super::pg::PgConn),
 }
 
 impl Connection {
@@ -364,6 +414,7 @@ impl Connection {
         match self {
             Self::Local(conn) => Ok(conn.execute(sql, rusqlite::params_from_iter(local_params(&values)))? as u64),
             Self::Remote(conn) => Ok(block_on(conn.execute(sql, remote_params(values)))?),
+            Self::Postgres(conn) => conn.execute(sql, &values),
         }
     }
 
@@ -375,6 +426,7 @@ impl Connection {
 
                 Ok(())
             }
+            Self::Postgres(conn) => conn.execute_batch(sql),
         }
     }
 
@@ -382,6 +434,7 @@ impl Connection {
         match self {
             Self::Local(conn) => Ok(Statement::Local(conn.prepare(sql)?)),
             Self::Remote(conn) => Ok(Statement::Remote(block_on(conn.prepare(sql))?)),
+            Self::Postgres(conn) => Ok(Statement::Postgres(conn.prepare(sql))),
         }
     }
 
@@ -422,6 +475,11 @@ impl Connection {
                     target: TxTarget::Owned(target),
                 })
             }
+            Self::Postgres(conn) => Ok(Transaction {
+                inner: TxInner::Postgres(conn.transaction(matches!(behavior, TransactionBehavior::Immediate))?),
+                // Statements on the transaction run on the same client — it is inside the open transaction.
+                target: TxTarget::Shared(self),
+            }),
         }
     }
 
@@ -429,6 +487,7 @@ impl Connection {
         match self {
             Self::Local(conn) => conn.last_insert_rowid(),
             Self::Remote(conn) => conn.last_insert_rowid(),
+            Self::Postgres(conn) => conn.last_insert_rowid(),
         }
     }
 
@@ -436,6 +495,7 @@ impl Connection {
         match self {
             Self::Local(conn) => conn.changes(),
             Self::Remote(conn) => conn.changes(),
+            Self::Postgres(conn) => conn.changes(),
         }
     }
 
@@ -443,6 +503,8 @@ impl Connection {
         match self {
             Self::Local(conn) => Ok(conn.busy_timeout(timeout)?),
             Self::Remote(conn) => Ok(conn.busy_timeout(timeout)?),
+            // PostgreSQL has no busy timeout; the connect timeout covers the dial.
+            Self::Postgres(_) => Ok(()),
         }
     }
 
@@ -454,6 +516,22 @@ impl Connection {
                 let sql = format!("PRAGMA {name} = {}", value.to_sql_literal());
                 block_on(conn.execute(&sql, ())).map_err(Error::Remote)?;
 
+                Ok(())
+            }
+            Self::Postgres(conn) => {
+                if name == "user_version" {
+                    let version = match value.to_pragma() {
+                        rusqlite::types::Value::Integer(version) => version,
+                        other => {
+                            return Err(Error::Conversion(format!(
+                                "user_version must be an integer, got {other:?}"
+                            )));
+                        }
+                    };
+                    conn.set_user_version(version)?;
+                }
+
+                // The other pragmas (journal mode, foreign keys, …) are SQLite's; PostgreSQL manages them itself.
                 Ok(())
             }
         }
@@ -472,7 +550,7 @@ impl Connection {
 
                 Ok(())
             }
-            Self::Remote(_) => Ok(()),
+            Self::Remote(_) | Self::Postgres(_) => Ok(()),
         }
     }
 
@@ -481,7 +559,13 @@ impl Connection {
     where
         F: FnOnce(&Row<'_>) -> Result<T>,
     {
-        self.query_row(&format!("PRAGMA {name}"), (), f)
+        match self {
+            Self::Postgres(_) if name == "user_version" => {
+                self.query_row("SELECT version FROM _schema WHERE id = 1", (), f)
+            }
+            Self::Postgres(_) => Err(Error::Conversion(format!("no pragma {name} on postgresql"))),
+            _ => self.query_row(&format!("PRAGMA {name}"), (), f),
+        }
     }
 }
 
@@ -512,10 +596,11 @@ impl ToPragmaValue for i64 {
     }
 }
 
-/// A prepared statement, over either backend.
+/// A prepared statement, over any backend.
 pub enum Statement<'a> {
     Local(rusqlite::Statement<'a>),
     Remote(libsql::Statement),
+    Postgres(super::pg::PgStatement),
 }
 
 impl<'a> Statement<'a> {
@@ -543,6 +628,7 @@ impl<'a> Statement<'a> {
 
                 f(&Row::Remote(row))
             }
+            Self::Postgres(statement) => statement.query_row_map(&values, f),
         }
     }
 
@@ -584,6 +670,7 @@ impl<'a> Statement<'a> {
 
                 Ok(out.into_iter())
             }
+            Self::Postgres(statement) => statement.query_map(&values, f),
         }
     }
 
@@ -593,6 +680,7 @@ impl<'a> Statement<'a> {
         match self {
             Self::Local(statement) => Ok(statement.execute(rusqlite::params_from_iter(local_params(&values)))? as u64),
             Self::Remote(statement) => Ok(block_on(statement.execute(remote_params(values)))? as u64),
+            Self::Postgres(statement) => statement.execute(&values),
         }
     }
 }
@@ -600,6 +688,7 @@ impl<'a> Statement<'a> {
 enum TxInner<'a> {
     Local(rusqlite::Transaction<'a>),
     Remote(libsql::Transaction),
+    Postgres(super::pg::PgTx),
 }
 
 /// The connection statements on a [`Transaction`] run on: the shared one for a local file (rusqlite's
@@ -621,6 +710,7 @@ impl<'a> Transaction<'a> {
         match self.inner {
             TxInner::Local(transaction) => Ok(transaction.commit()?),
             TxInner::Remote(transaction) => Ok(block_on(transaction.commit())?),
+            TxInner::Postgres(transaction) => transaction.commit(),
         }
     }
 }
@@ -641,6 +731,7 @@ impl std::fmt::Debug for Connection {
         match self {
             Self::Local(_) => f.debug_tuple("Connection::Local").finish_non_exhaustive(),
             Self::Remote(_) => f.debug_tuple("Connection::Remote").finish_non_exhaustive(),
+            Self::Postgres(_) => f.debug_tuple("Connection::Postgres").finish_non_exhaustive(),
         }
     }
 }

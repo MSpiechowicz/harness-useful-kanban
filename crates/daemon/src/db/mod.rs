@@ -7,6 +7,7 @@
 
 mod conn;
 pub mod endpoint;
+pub mod pg;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -44,6 +45,32 @@ const MIGRATIONS: [&str; 21] = [
     include_str!("migrations/021_users.sql"),
 ];
 
+/// The PostgreSQL dialect of the migrations, applied by the same version counter (the `_schema` table instead
+/// of `PRAGMA user_version`). PostgreSQL swaps a CHECK constraint instead of rebuilding a table (007, 009).
+const PG_MIGRATIONS: [&str; 21] = [
+    include_str!("migrations/pg/001_init.sql"),
+    include_str!("migrations/pg/002_sessions.sql"),
+    include_str!("migrations/pg/003_jobs.sql"),
+    include_str!("migrations/pg/004_runner.sql"),
+    include_str!("migrations/pg/005_agent.sql"),
+    include_str!("migrations/pg/006_spec.sql"),
+    include_str!("migrations/pg/007_stations.sql"),
+    include_str!("migrations/pg/008_route.sql"),
+    include_str!("migrations/pg/009_roles.sql"),
+    include_str!("migrations/pg/010_squad.sql"),
+    include_str!("migrations/pg/011_labels.sql"),
+    include_str!("migrations/pg/012_limits.sql"),
+    include_str!("migrations/pg/013_job_tokens.sql"),
+    include_str!("migrations/pg/014_env.sql"),
+    include_str!("migrations/pg/015_prs.sql"),
+    include_str!("migrations/pg/016_comments.sql"),
+    include_str!("migrations/pg/017_project.sql"),
+    include_str!("migrations/pg/018_usage.sql"),
+    include_str!("migrations/pg/019_runner.sql"),
+    include_str!("migrations/pg/020_retention.sql"),
+    include_str!("migrations/pg/021_users.sql"),
+];
+
 /// Which database the board uses.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Backend {
@@ -51,6 +78,11 @@ pub enum Backend {
     Local(PathBuf),
     /// A remote libSQL team database; the token goes in the `Authorization` header, never in the URL.
     Libsql { endpoint: Endpoint, token: Option<String> },
+    /// A PostgreSQL team database; the password goes in the connection's password field, never in the URL.
+    Postgres {
+        endpoint: Endpoint,
+        password: Option<String>,
+    },
 }
 
 impl std::fmt::Debug for Backend {
@@ -62,6 +94,11 @@ impl std::fmt::Debug for Backend {
                 .debug_struct("Libsql")
                 .field("endpoint", endpoint)
                 .field("token", &token.as_ref().map(|_| "<set>"))
+                .finish(),
+            Self::Postgres { endpoint, password } => f
+                .debug_struct("Postgres")
+                .field("endpoint", endpoint)
+                .field("password", &password.as_ref().map(|_| "<set>"))
                 .finish(),
         }
     }
@@ -77,6 +114,7 @@ impl Backend {
         match self {
             Self::Local(path) => path.display().to_string(),
             Self::Libsql { endpoint, .. } => format!("libSQL at {}", endpoint.display()),
+            Self::Postgres { endpoint, .. } => format!("PostgreSQL at {}", endpoint.display()),
         }
     }
 
@@ -85,6 +123,7 @@ impl Backend {
         match self {
             Self::Local(_) => "local",
             Self::Libsql { .. } => "libsql",
+            Self::Postgres { .. } => "postgres",
         }
     }
 }
@@ -124,7 +163,7 @@ pub fn open(path: &Path) -> std::result::Result<Connection, DbError> {
     conn.pragma_update("synchronous", "NORMAL")?;
 
     let mut conn = conn;
-    migrate(&mut conn)?;
+    migrate(&mut conn, &MIGRATIONS)?;
 
     conn.pragma_update("foreign_keys", "ON")?;
 
@@ -145,7 +184,29 @@ pub async fn open_backend(backend: &Backend) -> std::result::Result<Connection, 
                 .await
                 .map_err(DbError::Task)?
         }
+        Backend::Postgres { endpoint, password } => {
+            let endpoint = endpoint.clone();
+            let password = password.clone();
+            tokio::task::spawn_blocking(move || open_postgres(&endpoint, password.as_deref()))
+                .await
+                .map_err(DbError::Task)?
+        }
     }
+}
+
+/// Opens and migrates the PostgreSQL team database. Runs on a blocking thread (see [`open_backend`]).
+fn open_postgres(endpoint: &Endpoint, password: Option<&str>) -> std::result::Result<Connection, DbError> {
+    let conn = pg::connect_blocking(endpoint, password)?;
+    let mut conn = Connection::Postgres(conn);
+
+    // The schema version lives in this table (PostgreSQL has no `user_version` pragma).
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS _schema (id INTEGER PRIMARY KEY CHECK (id = 1), version BIGINT NOT NULL);\n\
+         INSERT INTO _schema (id, version) VALUES (1, 0) ON CONFLICT (id) DO NOTHING;",
+    )?;
+    migrate(&mut conn, &PG_MIGRATIONS)?;
+
+    Ok(conn)
 }
 
 /// Opens and migrates the remote libSQL team database. Runs on a blocking thread (see [`open_backend`]).
@@ -158,7 +219,7 @@ fn open_libsql(endpoint: &Endpoint, token: &Option<String>) -> std::result::Resu
 
     // The server manages its own journal and lock; foreign keys and the schema version are plain PRAGMAs.
     let _ = conn.execute("PRAGMA foreign_keys = ON", ());
-    migrate(&mut conn)?;
+    migrate(&mut conn, &MIGRATIONS)?;
 
     Ok(conn)
 }
@@ -168,9 +229,10 @@ pub fn supported_version() -> i64 {
     MIGRATIONS.len() as i64
 }
 
-/// Applies every migration the database has not seen yet, each in its own transaction.
-fn migrate(conn: &mut Connection) -> std::result::Result<(), DbError> {
-    for (index, sql) in MIGRATIONS.iter().enumerate() {
+/// Applies every migration the database has not seen yet, each in its own transaction. `migrations` is the
+/// backend's dialect of the same numbered migrations.
+fn migrate(conn: &mut Connection, migrations: &[&str]) -> std::result::Result<(), DbError> {
+    for (index, sql) in migrations.iter().enumerate() {
         let version = index as i64 + 1;
 
         // Immediate, and the version is read inside it: two daemons starting together run each migration once.

@@ -728,7 +728,7 @@ fn an_invalid_team_database_url_is_refused_with_the_reason() {
     let dir = TempDir::new().unwrap();
     let data_dir = dir.path().join("data");
     let data_dir = data_dir.to_str().unwrap();
-    let file = write(&dir, "config.toml", "[database]\nurl = \"postgres://db/team\"\n");
+    let file = write(&dir, "config.toml", "[database]\nurl = \"mysql://db/team\"\n");
     let env = [
         ("HARNESS_KANBAN_CONFIG", file.to_str().unwrap()),
         ("HARNESS_KANBAN_DATA_DIR", data_dir),
@@ -738,6 +738,19 @@ fn an_invalid_team_database_url_is_refused_with_the_reason() {
     let text = error.to_string();
     assert!(text.contains("team database"), "{text}");
     assert!(text.contains("libsql://"), "{text}");
+
+    // A password in a postgres:// URL is refused; it goes via the token.
+    let file = write(
+        &dir,
+        "config3.toml",
+        "[database]\nurl = \"postgres://kanban:secret@db/team\"\n",
+    );
+    let env = [
+        ("HARNESS_KANBAN_CONFIG", file.to_str().unwrap()),
+        ("HARNESS_KANBAN_DATA_DIR", data_dir),
+    ];
+    let error = resolve(&Flags::default(), &env).unwrap_err();
+    assert!(error.to_string().contains("password"), "{}", error.to_string());
 
     // A plain http:// URL off loopback is refused too.
     let env = [

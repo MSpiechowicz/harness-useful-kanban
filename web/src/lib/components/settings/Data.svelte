@@ -75,12 +75,12 @@
 
       <SettingRow
         label="Database"
-        description={data.database_kind === 'libsql' ? 'The libSQL team database — tickets, jobs and activity.' : 'Tickets, jobs and activity.'}
+        description={data.database_kind === 'local' ? 'Tickets, jobs and activity.' : 'The team database — tickets, jobs and activity.'}
         control={false}
         layout="value"
       >
         <CopyValue value={data.database} label="database location" />
-        {#if data.database_kind === 'libsql'}
+        {#if data.database_kind !== 'local'}
           <span class="text-sm {data.database_reachable ? 'text-fg-3' : 'notice-error'}">
             {data.database_reachable ? 'reachable' : 'unreachable'}
           </span>

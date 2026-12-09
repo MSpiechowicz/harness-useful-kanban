@@ -506,7 +506,7 @@ fn serve_refuses_an_invalid_team_database_url_and_names_the_problem() {
 
     let output = run(
         &["serve", "--listen", "127.0.0.1:0", "--data-dir", data.to_str().unwrap()],
-        &[("HARNESS_KANBAN_DATABASE_URL", "postgres://db/team")],
+        &[("HARNESS_KANBAN_DATABASE_URL", "mysql://db/team")],
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
 

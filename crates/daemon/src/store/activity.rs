@@ -156,7 +156,7 @@ pub(super) fn all(conn: &Connection) -> Result<Vec<Activity>, StoreError> {
 pub(super) fn page(conn: &Connection, query: ActivityQuery) -> Result<ActivityPage, StoreError> {
     let mut statement = conn.prepare(&format!(
         "SELECT {ACTIVITY_COLUMNS} FROM activity
-         WHERE (?1 IS NULL OR id < ?1) AND (?2 IS NULL OR ticket_id = ?2)
+         WHERE (id < ?1 OR ?1 IS NULL) AND (ticket_id = ?2 OR ?2 IS NULL)
          ORDER BY id DESC LIMIT ?3"
     ))?;
 

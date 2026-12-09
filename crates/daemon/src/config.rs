@@ -199,8 +199,8 @@ fn resolve_database(
 
     let endpoint = Endpoint::parse(&url).map_err(|error| ConfigError::Database(error.to_string()))?;
 
-    // The environment variable holds the literal token; the file may only reference one (`env://NAME`).
-    let token = match var(ENV_DATABASE_TOKEN) {
+    // The environment variable holds the literal secret; the file may only reference one (`env://NAME`).
+    let secret = match var(ENV_DATABASE_TOKEN) {
         Some(literal) => Some(literal),
         None => file
             .and_then(|db| db.token)
@@ -208,7 +208,17 @@ fn resolve_database(
             .transpose()?,
     };
 
-    Ok(Backend::Libsql { endpoint, token })
+    match endpoint.scheme() {
+        // The secret is the libSQL token / the PostgreSQL password.
+        crate::db::endpoint::Scheme::Postgres => Ok(Backend::Postgres {
+            endpoint,
+            password: secret,
+        }),
+        _ => Ok(Backend::Libsql {
+            endpoint,
+            token: secret,
+        }),
+    }
 }
 
 /// Parses the `[squad]` tables of a TOML text, as the config file holds them — the TOML import behind

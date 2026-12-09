@@ -71,13 +71,20 @@ jobs:
   # The team database (the "team databases" item of docs/backlog.md): the store on a remote libSQL server,
   # run on loopback so the plain-http exception applies. The tests skip when no server is given.
   team-backends:
-    name: Team databases (libSQL)
+    name: Team databases (libSQL, PostgreSQL)
     runs-on: ubuntu-22.04
     services:
       libsql:
         image: ghcr.io/tursodatabase/libsql-server@sha256:24290ce518480cf8447d9acd6ada4ef2154081a423ee95f2d81d11ea3f9ab053 # v0.23.7
         ports:
           - 8080:8080
+      postgres:
+        image: postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a # 16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kanban
+        ports:
+          - 5432:5432
     defaults:
       run:
         shell: bash
@@ -94,23 +101,33 @@ jobs:
       - run: bun install --frozen-lockfile
       # The daemon embeds web/dist at compile time.
       - run: bun run build
-      - name: Wait for the libSQL server
+      - name: Wait for the team databases
         run: |
           for _ in $(seq 1 60); do
             if curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1 || (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null; then
               echo "libsql-server is up"
+              break
+            fi
+            sleep 1
+          done
+          pg_container=$(docker ps -q --filter "ancestor=postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a")
+          for _ in $(seq 1 60); do
+            if docker exec "$pg_container" pg_isready -U postgres -d kanban >/dev/null 2>&1; then
+              echo "postgres is up"
               exit 0
             fi
             sleep 1
           done
-          echo "libsql-server did not come up" >&2
+          echo "a team database did not come up" >&2
           exit 1
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
         with:
           tool: cargo-nextest
-      - name: Run the team database tests against the server
+      - name: Run the team database tests against the servers
         env:
           HARNESS_KANBAN_TEAM_LIBSQL_URL: http://127.0.0.1:8080
+          HARNESS_KANBAN_TEAM_POSTGRES_URL: postgres://postgres@127.0.0.1:5432/kanban?sslmode=disable
+          HARNESS_KANBAN_TEAM_POSTGRES_PASSWORD: postgres
         run: cargo nextest run --locked --test team
 
   web:

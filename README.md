@@ -51,10 +51,20 @@ export HARNESS_KANBAN_DATABASE_URL="libsql://your-db.turso.io"
 export HARNESS_KANBAN_DATABASE_TOKEN="…"   # the literal token; it wins over the file
 ```
 
-The URL never carries credentials (a user, password, query or fragment is refused at startup, with the reason).
-The schema is migrated on the remote database like on the local file, and `GET /api/data` (Settings → Data) shows
-the backend, its redacted location and whether it answers right now. PostgreSQL and MongoDB / DocumentDB are
-separate backlog items (docs/backlog.md).
+PostgreSQL works the same way — a `postgres://` URL, with the password as the token (never in the URL; a bare
+`user@` is allowed, a `user:password@` is refused):
+
+```sh
+export HARNESS_KANBAN_DATABASE_URL="postgres://kanban@db.example.com:5432/kanban?sslmode=require"
+export HARNESS_KANBAN_DATABASE_TOKEN="…"
+```
+
+Off loopback the connection always uses TLS (`sslmode=disable` is refused; `prefer` is raised to `require`,
+and the certificate chain and host name are verified — rustls with the platform's roots, or the PEM file
+`sslrootcert` names); on loopback `sslmode` is followed. The URL never carries a password, and the schema is
+migrated on the remote database like on the local file. `GET /api/data` (Settings → Data) shows the backend,
+its redacted location and whether it answers right now. MongoDB / DocumentDB is a separate backlog item
+(docs/backlog.md).
 
 ## Configure the squad
 

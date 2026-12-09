@@ -476,7 +476,7 @@ fn newest_ask(conn: &Connection, ticket_id: i64) -> Result<Option<String>, Store
 /// The tickets of `station`, or of every station, oldest first.
 pub(super) fn list(conn: &Connection, station: Option<Station>) -> Result<Vec<TicketSummary>, StoreError> {
     let mut statement = conn.prepare(&format!(
-        "SELECT {SUMMARY_COLUMNS} FROM tickets t {SUMMARY_JOIN} WHERE (?1 IS NULL OR t.station = ?1) ORDER BY t.id"
+        "SELECT {SUMMARY_COLUMNS} FROM tickets t {SUMMARY_JOIN} WHERE (t.station = ?1 OR ?1 IS NULL) ORDER BY t.id"
     ))?;
 
     let tickets = statement
