@@ -96,6 +96,28 @@ async fn paths_that_climb_out_of_the_board_get_no_other_file() {
 }
 
 #[tokio::test]
+async fn well_known_paths_are_a_json_404_not_the_board_page() {
+    let daemon = Daemon::new();
+
+    // Some MCP clients start OAuth discovery here after a 401 on /mcp; a board page would confuse them.
+    for uri in [
+        "/.well-known",
+        "/.well-known/",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ] {
+        let response = daemon.send(without_body(request("GET", uri))).await;
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(json_body(response).await["error"], "not_found", "{uri}");
+    }
+
+    // A board route whose later segment looks like one still loads the page.
+    let page = daemon.send(without_body(request("GET", "/tickets/.well-known"))).await;
+    assert_eq!(page.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn unknown_api_paths_answer_in_json() {
     let daemon = Daemon::new();
 

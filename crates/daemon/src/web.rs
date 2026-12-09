@@ -1,8 +1,10 @@
 //! Serves the embedded board. These files need no token.
 //!
 //! `/assets/*` is content-hashed and cached for good, everything else is revalidated. A GET for anything else that is
-//! not under `/api` or `/mcp` gets `index.html`, so the board's own routes load on a reload; an unknown `/api` or
-//! `/mcp` path gets a JSON 404.
+//! not under `/api`, `/mcp` or `/.well-known` gets `index.html`, so the board's own routes load on a reload; an
+//! unknown `/api`, `/mcp` or `/.well-known` path gets a JSON 404 (`/.well-known/*` is reserved by RFC 8615 and
+//! never a board route — some MCP clients probe it for OAuth discovery after a 401, and a board page there
+//! confuses them).
 
 use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderValue, Method, StatusCode, Uri};
@@ -23,6 +25,10 @@ pub async fn serve(method: Method, uri: Uri) -> Response {
     let path = uri.path();
 
     if path == "/api" || path.starts_with("/api/") || mcp::is_mcp_path(path) {
+        return ApiError::NotFound.into_response();
+    }
+
+    if path == "/.well-known" || path.starts_with("/.well-known/") {
         return ApiError::NotFound.into_response();
     }
 

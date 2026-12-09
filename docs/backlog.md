@@ -280,8 +280,11 @@ Milestones follow [design.md](design.md) section 15.
 - [ ] MCP over stdio (MCP)
 - [ ] MCP sessions, resumable SSE, server-to-client requests and notifications (MCP)
 - [ ] MCP OAuth, resources, prompts (MCP)
-- [ ] `/.well-known/*` falls through to the board page (200 index.html); some MCP clients start OAuth discovery after
-      a 401 and may get confused. Answer 404 there if the smoke shows it (MCP risks)
+- [x] `/.well-known/*` falls through to the board page (200 index.html); some MCP clients start OAuth discovery after
+      a 401 and may get confused. Delivered 2026-12-09: the fallback answers a JSON 404 for `/.well-known` and
+      `/.well-known/*` (reserved by RFC 8615, never a board route), like unknown `/api` and `/mcp` paths; board routes
+      such as `/tickets/.well-known` still load the page. Test: `tests/api/web.rs::well_known_paths_are_a_json_404_not_the_board_page`
+      (MCP risks)
 - [ ] MCP client configs (e.g. `~/.claude.json`) store the bearer token in plain text; look for env-var expansion
       or a token helper (MCP risks)
 - [ ] Prompt injection: ticket text goes back to agents verbatim; handle with the PM and worker tools (MCP risks)
