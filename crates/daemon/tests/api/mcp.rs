@@ -99,6 +99,29 @@ fn mcp_with(builder: Builder) -> Request<axum::body::Body> {
 }
 
 #[tokio::test]
+async fn a_store_failure_is_a_json_rpc_internal_error() {
+    let daemon = Daemon::new();
+
+    // Break the database behind the daemon's back: the store's next call fails with a SQL error, which is not
+    // the caller's to fix, so the tool answers with a JSON-RPC internal error and logs the cause.
+    let raw = rusqlite::Connection::open(daemon.dir.path().join("kanban.sqlite3")).unwrap();
+    raw.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE tickets;")
+        .unwrap();
+    drop(raw);
+
+    let response = daemon
+        .send(mcp(&rpc(
+            "tools/call",
+            json!({ "name": "ticket_list", "arguments": {} }),
+        )))
+        .await;
+    let body = json_body(response).await;
+
+    assert_eq!(body["error"]["code"], -32603, "{body}");
+    assert_eq!(body["error"]["message"], "something went wrong in the daemon", "{body}");
+}
+
+#[tokio::test]
 async fn a_call_without_the_token_is_refused() {
     let daemon = Daemon::new();
 

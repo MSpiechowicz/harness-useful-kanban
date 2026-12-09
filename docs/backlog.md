@@ -298,7 +298,11 @@ Milestones follow [design.md](design.md) section 15.
       assertions
 - [ ] Optional tool inputs are advertised as `"type": ["integer", "null"]` (schemars 1.x default); check stricter
       clients (MCP)
-- [ ] The store-failure path (JSON-RPC `-32603`) has no test; it could not be triggered in tests or the smoke (MCP)
+- [x] The store-failure path (JSON-RPC `-32603`) has no test; it could not be triggered in tests or the smoke (MCP).
+      Delivered 2026-12-09: `tests/api/mcp.rs::a_store_failure_is_a_json_rpc_internal_error` drops the `tickets`
+      table through a second connection to the daemon's database file, then calls `ticket_list`: the store's SQL
+      error maps to `Failure::Broken` and the reply is a JSON-RPC `-32603` "something went wrong in the daemon"
+      (the cause is only logged)
 - [ ] Run a real Claude Code session against `/mcp` with the README snippet (MCP)
 - [x] rmcp answers 405/406/413/415 in plain text, not the `ApiError` JSON shape (MCP security review). Delivered
       2026-12-09: `mcp::entry` maps the MCP service's 405/406/413/415 answers to the daemon's JSON error shape
