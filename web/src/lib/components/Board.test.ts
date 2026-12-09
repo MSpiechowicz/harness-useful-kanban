@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { board } from '$lib/stores/board.svelte';
@@ -331,5 +331,119 @@ describe('pr badge', () => {
     render(Board);
 
     expect(card(1).querySelector('[role="link"]')).toBeNull();
+  });
+
+  describe('drag and drop', () => {
+    /** One dataTransfer for a whole drag: the drag-start writes the ticket id, the drop reads it. */
+    function mockDataTransfer(): DataTransfer {
+      const data = new Map<string, string>();
+
+      return {
+        get types() {
+          return [...data.keys()];
+        },
+        setData(type: string, value: string) {
+          data.set(type, value);
+        },
+        getData(type: string) {
+          return data.get(type) ?? '';
+        },
+        effectAllowed: 'move',
+        dropEffect: 'none',
+      } as unknown as DataTransfer;
+    }
+
+    function column(name: string): HTMLElement {
+      return screen.getByRole('heading', { name }).closest('section')!;
+    }
+
+    type MoveAnswer = (id: number, station: string) => Response;
+
+    async function loadWithMoves(list: typeof tickets, answer: MoveAnswer) {
+      const moves: { path: string; body: { station: string } }[] = [];
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string, init?: RequestInit) => {
+          if (init?.method === 'POST' && path.endsWith('/move')) {
+            const body = JSON.parse(init.body as string) as { station: string };
+            const id = Number(path.split('/')[3]);
+            moves.push({ path, body });
+            return answer(id, body.station);
+          }
+
+          return jsonResponse(snapshot(list, 4));
+        }),
+      );
+      await board.load();
+
+      return moves;
+    }
+
+    const moved = (id: number, station: string): Response => jsonResponse(ticket(id, station as never));
+
+    it('makes the cards draggable and moves a card dropped on another column', async () => {
+      const moves = await loadWithMoves(tickets, moved);
+      render(Board);
+
+      expect(card(3)).toHaveAttribute('draggable', 'true');
+
+      const dt = mockDataTransfer();
+      fireEvent.dragStart(card(3), { dataTransfer: dt });
+
+      const backlog = column('Backlog');
+      fireEvent.dragOver(backlog, { dataTransfer: dt });
+      expect(backlog.classList.contains('border-accent')).toBe(true);
+
+      fireEvent.drop(backlog, { dataTransfer: dt });
+
+      await waitFor(() => expect(moves).toEqual([{ path: '/api/tickets/3/move', body: { station: 'backlog' } }]));
+      await waitFor(() => expect(column('Backlog').querySelector('[data-ticket-id="3"]')).not.toBeNull());
+      expect(column('Development').querySelector('[data-ticket-id="3"]')).toBeNull();
+    });
+
+    it('drops on a card of a multi-station column to that card\'s station', async () => {
+      const list = [...tickets, ticket(5, 'spec'), ticket(6, 'design')];
+      const moves = await loadWithMoves(list, moved);
+      render(Board);
+
+      const dt = mockDataTransfer();
+      fireEvent.dragStart(card(3), { dataTransfer: dt });
+      fireEvent.drop(card(6), { dataTransfer: dt });
+
+      await waitFor(() => expect(moves).toEqual([{ path: '/api/tickets/3/move', body: { station: 'design' } }]));
+    });
+
+    it('dropping a card where it already sits sends no move', async () => {
+      const moves = await loadWithMoves(tickets, moved);
+      render(Board);
+
+      const dt = mockDataTransfer();
+      fireEvent.dragStart(card(1), { dataTransfer: dt });
+      fireEvent.drop(column('Backlog'), { dataTransfer: dt });
+
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(moves).toEqual([]);
+    });
+
+    it('ignores drags that carry no ticket and shows the daemon\'s refusal', async () => {
+      const moves = await loadWithMoves(tickets, () =>
+        jsonResponse({ error: 'conflict', message: 'round 3 of at most 3' }, 409),
+      );
+      render(Board);
+
+      // A foreign drag (no ticket id) is not accepted.
+      fireEvent.dragOver(column('Backlog'), { dataTransfer: mockDataTransfer() });
+      expect(column('Backlog').classList.contains('border-accent')).toBe(false);
+
+      const dt = mockDataTransfer();
+      fireEvent.dragStart(card(3), { dataTransfer: dt });
+      fireEvent.drop(column('Done'), { dataTransfer: dt });
+
+      await waitFor(() => expect(moves).toEqual([{ path: '/api/tickets/3/move', body: { station: 'done' } }]));
+      expect(await screen.findByRole('alert')).toHaveTextContent('round 3 of at most 3');
+      // The card stays where it was.
+      expect(column('Development').querySelector('[data-ticket-id="3"]')).not.toBeNull();
+    });
   });
 });

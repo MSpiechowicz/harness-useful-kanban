@@ -2,6 +2,8 @@
   import Search from '@lucide/svelte/icons/search';
   import X from '@lucide/svelte/icons/x';
 
+  import { api } from '$lib/api/client';
+  import type { StationId } from '$lib/api/types';
   import { filterViews, parseFilter } from '$lib/boardFilter';
   import { groupStations } from '$lib/columns';
   import { board } from '$lib/stores/board.svelte';
@@ -12,6 +14,7 @@
 
   let root: HTMLElement | undefined = $state();
   let focusedId: number | null = $state(null);
+  let moveError: string | null = $state(null);
 
   let filterField: HTMLInputElement | undefined = $state();
 
@@ -48,6 +51,24 @@
   function clearFilter(): void {
     boardFilter.query = '';
     filterField?.focus();
+  }
+
+  /** A card dropped on a column: move the ticket like the Move control does, unchecked on the board. */
+  async function moveDropped(ticketId: number, station: StationId): Promise<void> {
+    const current = board.find(ticketId);
+
+    // Dropping the card where it already sits changes nothing and writes no row.
+    if (!current || current.station === station) {
+      return;
+    }
+
+    moveError = null;
+
+    try {
+      board.upsert(await api.moveTicket(ticketId, station));
+    } catch (failure) {
+      moveError = failure instanceof Error ? failure.message : 'Could not move the ticket.';
+    }
   }
 
   function onKeydown(event: KeyboardEvent): void {
@@ -101,6 +122,10 @@
       </p>
     </div>
 
+    {#if moveError}
+      <p role="alert" class="notice-error mx-gutter mt-2 w-fit">{moveError}</p>
+    {/if}
+
     <!-- The key and focus handlers sit on the container and only react to events from the cards inside it. -->
     <div
       bind:this={root}
@@ -110,7 +135,7 @@
       onkeydown={onKeydown}
     >
       {#each views as view (view.column.id)}
-        <StationColumn {view} {tabbableId} total={filtering ? view.total : undefined} />
+        <StationColumn {view} {tabbableId} total={filtering ? view.total : undefined} onmove={moveDropped} />
       {/each}
     </div>
   </div>

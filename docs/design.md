@@ -389,6 +389,8 @@ Agents never hold merge rights. The board mirrors PR state and links straight to
   packets, files and commits, test results, cost.
 - Live everywhere: updates arrive by events, there is no Refresh button.
 - Keyboard navigation and a layout that works from a laptop screen to a wide monitor.
+- Drag-and-drop: a card dropped on a column moves the ticket to that column (on a card of a grouped column, to that
+  card's station) — the same unchecked move the ticket page's Move control makes.
 
 ### Settings
 

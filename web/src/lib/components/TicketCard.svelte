@@ -3,6 +3,7 @@
 
   import type { TicketSummary } from '$lib/api/types';
   import { ticketStateIcon } from '$lib/columnStyle';
+  import { startTicketDrag } from '$lib/dragDrop';
   import { ROLE_LABELS, STATE_LABELS } from '$lib/jobs';
   import { safeWebHref } from '$lib/markdown';
   import { ticketHref } from '$lib/stores/route.svelte';
@@ -23,6 +24,14 @@
   // The forge sends the pull request address: the chip opens it only when it is a web address.
   const prHref = $derived(ticket.pr ? safeWebHref(ticket.pr.url) : null);
 
+  // A card is dragged, not clicked, when the pointer moves with the button down; the drag carries the ticket id.
+  let dragging = $state(false);
+
+  function onDragStart(event: DragEvent): void {
+    startTicketDrag(event, ticket.id);
+    dragging = true;
+  }
+
   // The PR chip sits inside the card's link: it opens the pull request and leaves the ticket page alone.
   function openPullRequest(event: Event): void {
     event.preventDefault();
@@ -31,7 +40,16 @@
   }
 </script>
 
-<a class="card" href={ticketHref(ticket.id)} data-ticket-id={ticket.id} tabindex={tabbable ? 0 : -1}>
+<a
+  class="card"
+  class:opacity-50={dragging}
+  href={ticketHref(ticket.id)}
+  data-ticket-id={ticket.id}
+  tabindex={tabbable ? 0 : -1}
+  draggable="true"
+  ondragstart={onDragStart}
+  ondragend={() => (dragging = false)}
+>
   <span class="flex items-center gap-2 text-xs text-fg-3">
     <ColumnIcon {...style} />
     <span class="font-mono">#{ticket.id}</span>

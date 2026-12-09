@@ -2,7 +2,9 @@
   import Palette from '@lucide/svelte/icons/palette';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 
+  import type { StationId } from '$lib/api/types';
   import type { ColumnView } from '$lib/columns';
+  import { droppedTicketId, isTicketDrag } from '$lib/dragDrop';
   import { preferences } from '$lib/stores/preferences.svelte';
 
   import ColumnIcon from './ColumnIcon.svelte';
@@ -15,14 +17,60 @@
     view,
     tabbableId,
     total,
+    onmove,
   }: {
     view: ColumnView;
     tabbableId: number | null;
     /** While the board is filtered, how many tickets the column holds in all; the counter then reads "shown / total". */
     total?: number;
+    /** Moves a dropped ticket to a station of this column. */
+    onmove: (ticketId: number, station: StationId) => void;
   } = $props();
 
   let editing = $state(false);
+  let dragOver = $state(false);
+
+  function onDragOver(event: DragEvent): void {
+    if (!isTicketDrag(event)) {
+      return;
+    }
+
+    // Allowing the drop is what makes the column a target.
+    event.preventDefault();
+
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+
+    dragOver = true;
+  }
+
+  function onDragLeave(event: DragEvent): void {
+    const section = event.currentTarget as HTMLElement | null;
+
+    if (!section?.contains(event.relatedTarget as Node | null)) {
+      dragOver = false;
+    }
+  }
+
+  function onDrop(event: DragEvent): void {
+    dragOver = false;
+
+    const ticketId = droppedTicketId(event);
+
+    if (ticketId === null) {
+      return;
+    }
+
+    event.preventDefault();
+
+    // Dropping on a card of a multi-station column moves to that card's station; on the column body, to the
+    // column's first station.
+    const card = (event.target as HTMLElement).closest<HTMLElement>('[data-ticket-id]');
+    const over = card ? view.tickets.find((ticket) => ticket.id === Number(card.dataset.ticketId)) : undefined;
+
+    onmove(ticketId, over?.station ?? view.column.stations[0]);
+  }
 
   const id = $derived(view.column.id);
   // In a column that groups several stations, the card carries its station as a tag.
@@ -43,6 +91,11 @@
 <section
   aria-labelledby="column-{id}"
   class="flex min-h-0 max-w-(--column-max) min-w-(--column-min) flex-1 basis-0 flex-col rounded-lg border border-line bg-surface-1"
+  class:border-accent={dragOver}
+  class:bg-accent-wash={dragOver}
+  ondragover={onDragOver}
+  ondragleave={onDragLeave}
+  ondrop={onDrop}
 >
   <header class="px-3 pt-3 pb-2">
     <div class="flex items-center gap-2">

@@ -254,7 +254,13 @@ Milestones follow [design.md](design.md) section 15.
       config; saved with `PUT /api/squad`, re-imported with `POST /api/squad/import`), MCP servers (the per-role
       `mcp_servers` editor, saved through the same `PUT`), Projects (`GET /api/project`, read-only in v0) and Data
       (`GET /api/data`: data dir, database, token file, config file), next to Appearance.
-- [ ] Drag-and-drop on the board (WS)
+- [x] Drag-and-drop on the board (WS). Delivered 2026-12-09: cards are draggable (`dragDrop.ts` carries the ticket
+      id in the dataTransfer); a column accepts the drop — highlighted with the accent border and wash — and moves
+      the ticket through the same `POST /api/tickets/<id>/move` as the ticket page's Move control, unchecked on the
+      board. Dropping on a card of a multi-station column (Spec, Review) moves to that card's station, dropping on
+      the column body to the column's first station; dropping a card where it already sits sends no request. A
+      refused move shows the daemon's message above the board. Tests: `web/src/lib/components/Board.test.ts`,
+      "drag and drop"
 - [x] `[project]` editable at runtime: DB-backed like the squad (WS, design 11). Delivered 2026-12-09: migration
       017 adds the `project` table (one row); `Store::open` seeds it from the config file's `[project]` table while
       the table is empty, and `server::serve` reads it back at start, so the database is the source of truth.
