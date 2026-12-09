@@ -248,12 +248,11 @@ async fn post_import_reads_the_project_table_from_the_config_file() {
     let repo = dir.path().join("app");
     std::fs::create_dir(&repo).unwrap();
     let path = dir.path().join("config.toml");
+    // A Windows path's backslashes are escape starts in a TOML basic string — escape them (and any quote).
+    let repo_toml = repo.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
     std::fs::write(
         &path,
-        format!(
-            "[project]\nrepo = \"{}\"\nbase_ref = \"v9\"\nsecrets = [\"env://APP_KEY\"]\n",
-            repo.display()
-        ),
+        format!("[project]\nrepo = \"{repo_toml}\"\nbase_ref = \"v9\"\nsecrets = [\"env://APP_KEY\"]\n"),
     )
     .unwrap();
 
