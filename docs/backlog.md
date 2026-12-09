@@ -309,7 +309,12 @@ Milestones follow [design.md](design.md) section 15.
       table through a second connection to the daemon's database file, then calls `ticket_list`: the store's SQL
       error maps to `Failure::Broken` and the reply is a JSON-RPC `-32603` "something went wrong in the daemon"
       (the cause is only logged)
-- [ ] Run a real Claude Code session against `/mcp` with the README snippet (MCP)
+- [x] Run a real Claude Code session against `/mcp` with the README snippet (MCP). Delivered 2026-12-09: daemon on
+      127.0.0.1 with a temp data dir, `claude mcp add --transport http harness-kanban http://127.0.0.1:4399/mcp
+      --header "Authorization: Bearer <token>"` (the README snippet, project scope in a scratch dir), then a
+      headless `claude -p` (Claude Code 2.1.337, haiku, effort low, `--allowedTools mcp__harness-kanban__*`): the
+      session called `board_list` (11 stations) and `ticket_create` ("MCP smoke ticket" → id 1); the ticket showed in
+      `GET /api/tickets` and the activity row read `ticket.created`, actor `mcp`
 - [x] rmcp answers 405/406/413/415 in plain text, not the `ApiError` JSON shape (MCP security review). Delivered
       2026-12-09: `mcp::entry` maps the MCP service's 405/406/413/415 answers to the daemon's JSON error shape
       (`ApiError` gained `MethodNotAllowed` and `NotAcceptable`; the 405 keeps its `Allow: POST` header), and a
