@@ -351,8 +351,6 @@ pub async fn connect(endpoint: &Endpoint, password: Option<&str>) -> Result<PgCo
         // Unix sockets exist only on Unix; on Windows a URL can only name a TCP host.
         #[cfg(unix)]
         tokio_postgres::config::Host::Unix(_) => true,
-        #[cfg(not(unix))]
-        _ => true,
     }) || endpoint.is_loopback();
 
     let sslmode = query
