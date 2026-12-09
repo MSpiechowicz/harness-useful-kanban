@@ -140,7 +140,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 16);
+    assert_eq!(db::supported_version(), 17);
 }
 
 #[test]
@@ -864,6 +864,79 @@ fn migration_sixteen_creates_the_comments_table_and_keeps_the_tickets() {
             [],
         )
         .is_err()
+    );
+
+    let title: String = conn
+        .query_row("SELECT title FROM tickets WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(title, "T");
+}
+
+#[test]
+fn migration_seventeen_creates_the_project_table_and_keeps_the_tickets() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+        include_str!("../../src/db/migrations/006_spec.sql"),
+        include_str!("../../src/db/migrations/007_stations.sql"),
+        include_str!("../../src/db/migrations/008_route.sql"),
+        include_str!("../../src/db/migrations/009_roles.sql"),
+        include_str!("../../src/db/migrations/010_squad.sql"),
+        include_str!("../../src/db/migrations/011_labels.sql"),
+        include_str!("../../src/db/migrations/012_limits.sql"),
+        include_str!("../../src/db/migrations/013_job_tokens.sql"),
+        include_str!("../../src/db/migrations/014_env.sql"),
+        include_str!("../../src/db/migrations/015_prs.sql"),
+        include_str!("../../src/db/migrations/016_comments.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 16).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    // The project table is there and empty (Store::open seeds it from the config file), holding one row at a time.
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM project", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    conn.execute(
+        "INSERT INTO project (id, repo, base_ref, remote, base_branch, secrets, forge)
+         VALUES (1, '/work/app', 'HEAD', 'origin', 'main', '[\"env://APP_KEY\"]', '\"plain\"')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO project (id, base_ref, remote, base_branch, secrets, forge)
+             VALUES (2, 'HEAD', 'origin', 'main', '[]', '\"plain\"')",
+            [],
+        )
+        .is_err(),
+        "only one project row"
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO project (id, base_ref, remote, base_branch, secrets, forge)
+             VALUES (1, 'HEAD', 'origin', 'main', 'not json', '\"plain\"') ON CONFLICT(id) DO UPDATE SET secrets = excluded.secrets",
+            [],
+        )
+        .is_err(),
+        "secrets must be JSON"
     );
 
     let title: String = conn

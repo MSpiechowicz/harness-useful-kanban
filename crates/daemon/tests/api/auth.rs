@@ -143,6 +143,7 @@ async fn a_session_survives_reopening_the_store() {
         &daemon.dir.path().join("kanban.sqlite3"),
         harness_useful_kanban::events::EventHub::new(),
         harness_useful_kanban::squad::Squad::default(),
+        harness_useful_kanban::project::Project::default(),
     )
     .unwrap();
     let state = harness_useful_kanban::AppState::new(

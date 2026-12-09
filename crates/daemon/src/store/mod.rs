@@ -33,6 +33,7 @@ use crate::model::{
     Activity, ActivityEvent, ActivityPage, Board, Comment, CommentPage, Job, JobEventNotice, JobEventPage, JobEventRow,
     JobPage, JobState, Preferences, PreferencesUpdate, SquadStatus, Ticket, TicketSummary, now_millis,
 };
+use crate::project::{Project, ProjectPayload};
 use crate::squad::Squad;
 use crate::store::activity::NewActivity;
 
@@ -132,7 +133,8 @@ pub enum JobOutcome {
 }
 
 /// The tickets, the jobs, the activity log and the preferences. Cheap to clone; clones share the connection.
-/// The squad lives in the database (migration 010) and is read per call, so a change applies without a restart.
+/// The squad (migration 010) and the project (migration 017) live in the database and are read per call, so a
+/// change applies without a restart.
 #[derive(Debug, Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
@@ -149,8 +151,9 @@ impl Store {
     }
 
     /// Opens the database at `path` (creating and migrating it) and publishes changes to `hub`. When the database
-    /// has no squad yet, `seed` — the config file's `[squad]` tables — is imported into it (the TOML import).
-    pub fn open(path: &Path, hub: EventHub, seed: Squad) -> Result<Self, DbError> {
+    /// has no squad or project yet, `seed_squad` and `seed_project` — the config file's `[squad]` and `[project]`
+    /// tables — are imported into it (the TOML import).
+    pub fn open(path: &Path, hub: EventHub, seed_squad: Squad, seed_project: Project) -> Result<Self, DbError> {
         let mut conn = db::open(path)?;
 
         {
@@ -158,7 +161,13 @@ impl Store {
             let empty: i64 = tx.query_row("SELECT COUNT(*) FROM squad", [], |row| row.get(0))?;
 
             if empty == 0 {
-                Squad::replace(&tx, &seed)?;
+                Squad::replace(&tx, &seed_squad)?;
+            }
+
+            let empty: i64 = tx.query_row("SELECT COUNT(*) FROM project", [], |row| row.get(0))?;
+
+            if empty == 0 {
+                Project::replace(&tx, &seed_project)?;
             }
 
             tx.commit()?;
@@ -484,6 +493,77 @@ impl Store {
             hub.publish(event);
 
             jobs::squad_status(conn, &Squad::load(conn)?)
+        })
+        .await
+    }
+
+    /// The project as the database holds it: the repository jobs work in, the merge target, the declared secret
+    /// references and the forge.
+    pub async fn project(&self) -> Result<Project, StoreError> {
+        self.run(|conn, _| Ok(Project::load(conn)?)).await
+    }
+
+    /// Replaces the project, logged as `actor`'s doing (`project.updated`), in one transaction. The payload is
+    /// resolved (validated) first — an invalid one is a conflict and changes nothing. Applies without a restart:
+    /// the daemon's running copy is swapped by the caller when this returns.
+    pub async fn replace_project(&self, actor: Actor, payload: ProjectPayload) -> Result<Project, StoreError> {
+        let project = payload
+            .resolve()
+            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+
+        self.run(move |conn, hub| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+            let previous = Project::load(&tx)?;
+            Project::replace(&tx, &project)?;
+
+            let mut changed = Vec::new();
+
+            if previous.repo != project.repo {
+                changed.push("repo");
+            }
+
+            if previous.base_ref != project.base_ref {
+                changed.push("base_ref");
+            }
+
+            if previous.remote != project.remote {
+                changed.push("remote");
+            }
+
+            if previous.base_branch != project.base_branch {
+                changed.push("base_branch");
+            }
+
+            if previous.secrets != project.secrets {
+                changed.push("secrets");
+            }
+
+            if previous.forge != project.forge {
+                changed.push("forge");
+            }
+
+            let activity = activity::insert(
+                &tx,
+                now_millis(),
+                &NewActivity {
+                    actor,
+                    ticket_id: None,
+                    kind: "project.updated",
+                    station: None,
+                    round: None,
+                    summary: "The project was updated".to_owned(),
+                    data: json!({ "changed": changed }),
+                },
+            )?;
+
+            tx.commit()?;
+
+            let event = ActivityEvent { activity, ticket: None };
+
+            hub.publish(event);
+
+            Ok(Project::load(conn)?)
         })
         .await
     }

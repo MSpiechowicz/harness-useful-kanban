@@ -11,6 +11,7 @@ import type {
   Preferences,
   PreferencesUpdate,
   ProjectInfo,
+  ProjectPayload,
   SquadPayload,
   SquadStatus,
   StationId,
@@ -131,9 +132,19 @@ export class ApiClient {
     return this.request('POST', '/api/squad/import', { body: {} });
   }
 
-  /** The `[project]` table as the daemon runs with it, read-only. */
+  /** The `[project]` table as the daemon runs with it. */
   project(): Promise<ProjectInfo> {
     return this.request('GET', '/api/project');
+  }
+
+  /** Replaces the whole project; applies without a restart. A 400 changes nothing. */
+  setProject(project: ProjectPayload): Promise<ProjectInfo> {
+    return this.request('PUT', '/api/project', { body: project });
+  }
+
+  /** Re-reads the `[project]` table from the daemon's config file into the database. */
+  importProject(): Promise<ProjectInfo> {
+    return this.request('POST', '/api/project/import', { body: {} });
   }
 
   /** Where the daemon keeps its files: data dir, database, token file, config file. */

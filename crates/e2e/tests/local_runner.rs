@@ -171,7 +171,13 @@ impl World {
         std::fs::write(repo.join("README.md"), "# app\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "--quiet", "-m", "first"]);
-        let store = Store::open(&dir.path().join("kanban.sqlite3"), EventHub::new(), squad).unwrap();
+        let store = Store::open(
+            &dir.path().join("kanban.sqlite3"),
+            EventHub::new(),
+            squad,
+            Project::default(),
+        )
+        .unwrap();
         let live = store.subscribe_job_events();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

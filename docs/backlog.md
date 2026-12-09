@@ -255,9 +255,17 @@ Milestones follow [design.md](design.md) section 15.
       `mcp_servers` editor, saved through the same `PUT`), Projects (`GET /api/project`, read-only in v0) and Data
       (`GET /api/data`: data dir, database, token file, config file), next to Appearance.
 - [ ] Drag-and-drop on the board (WS)
-- [ ] `[project]` editable at runtime: the Projects page is read-only because the project is read from the config
-      file at start; making it DB-backed like the squad (a migration plus `GET`/`PUT /api/project`) is the follow-up
-      (WS, design 11)
+- [x] `[project]` editable at runtime: DB-backed like the squad (WS, design 11). Delivered 2026-12-09: migration
+      017 adds the `project` table (one row); `Store::open` seeds it from the config file's `[project]` table while
+      the table is empty, and `server::serve` reads it back at start, so the database is the source of truth.
+      `PUT /api/project` replaces the project (the flat `[project]` payload, validated by the same
+      `ProjectPayload::resolve` the file gets; a 400 changes nothing) and is logged as `project.updated` with the
+      changed fields; `POST /api/project/import` re-imports the config file. The daemon keeps the running copy in
+      `AppState` behind a lock and swaps it with the forge under `project_lock` in the same call, so new jobs,
+      merges, the poller and `/webhooks/<forge>` use the new project without a restart (`job.start` is built at
+      claim time, so even a queued job gets the new repo and base ref). On the board Settings → Projects is
+      an editable form with Save / Discard and Import from config file. Tests: `tests/api/project.rs`,
+      `tests/api/runner.rs` (a PUT changes what a new `job.start` gets), `tests/startup/db.rs` (migration 017).
 
 ## Security and transport
 

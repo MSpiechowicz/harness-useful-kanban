@@ -28,7 +28,7 @@ pub enum FlowError {
 /// True when the project's forge has an API (github in v0; plain approves on the board).
 pub fn has_api_forge(state: &AppState) -> bool {
     matches!(
-        &state.project.forge,
+        &state.project().forge,
         ForgeKind::GitHub(_) | ForgeKind::Gitea(_) | ForgeKind::GitLab(_)
     )
 }
@@ -64,7 +64,7 @@ async fn approve_plain_merge(state: &AppState, actor: Actor, id: i64) -> Result<
     };
 
     let _guard = state.forge_lock.lock().await;
-    let project = (*state.project).clone();
+    let project = state.project();
 
     match super::plain::merge_and_push(&project, &branch).await {
         Ok(merged) => {
@@ -111,7 +111,7 @@ async fn approve_plain_merge(state: &AppState, actor: Actor, id: i64) -> Result<
 async fn open_pr_on_approval(state: &AppState, actor: Actor, id: i64) -> Result<Ticket, FlowError> {
     state.store.ticket(id).await?;
 
-    if state.project.repo.is_none() {
+    if state.project().repo.is_none() {
         return Err(FlowError::Conflict(
             "set [project] repo in the config to open a pull request".to_owned(),
         ));
@@ -124,7 +124,7 @@ async fn open_pr_on_approval(state: &AppState, actor: Actor, id: i64) -> Result<
     };
 
     let ticket = state.store.ticket(id).await?;
-    let project = (*state.project).clone();
+    let project = state.project();
 
     // Push the branch first, so the PR has a head on the forge.
     if let Err(reason) = super::plain::push_branch(&project, &branch).await {
@@ -152,7 +152,7 @@ async fn open_pr_on_approval(state: &AppState, actor: Actor, id: i64) -> Result<
         body,
     };
 
-    let pr = match state.forge.open_pr(&request).await {
+    let pr = match state.forge().open_pr(&request).await {
         Ok(pr) => pr,
         Err(error) => {
             state
@@ -219,7 +219,7 @@ async fn merge_approved_pr(state: &AppState, actor: Actor, id: i64) -> Result<Ti
     match decision {
         ReviewDecision::Pending => {
             let checks = state
-                .forge
+                .forge()
                 .checks(pr.number, &pr.head)
                 .await
                 .map_err(|e| FlowError::Conflict(e.0))?;
@@ -236,7 +236,7 @@ async fn merge_approved_pr(state: &AppState, actor: Actor, id: i64) -> Result<Ti
         }
         ReviewDecision::Approved => {
             let checks = state
-                .forge
+                .forge()
                 .checks(pr.number, &pr.head)
                 .await
                 .map_err(|e| FlowError::Conflict(e.0))?;
@@ -304,7 +304,7 @@ async fn poll_pr(state: &AppState, row: &crate::store::PrRow) -> Result<(), Flow
         }
         ReviewDecision::Approved => {
             let checks = state
-                .forge
+                .forge()
                 .checks(row.number, &row.head)
                 .await
                 .map_err(|error| FlowError::Conflict(error.0))?;
@@ -323,17 +323,17 @@ async fn poll_pr(state: &AppState, row: &crate::store::PrRow) -> Result<(), Flow
 /// The review decision on the PR's current head, with the bot's login excluded.
 async fn review_decision(state: &AppState, row: &crate::store::PrRow) -> Result<ReviewDecision, FlowError> {
     let reviews = state
-        .forge
+        .forge()
         .reviews(row.number)
         .await
         .map_err(|error| FlowError::Conflict(error.0))?;
     let bot = state
-        .forge
+        .forge()
         .bot_login()
         .await
         .map_err(|error| FlowError::Conflict(error.0))?;
 
-    let reviewers = match &state.project.forge {
+    let reviewers = match &state.project().forge {
         ForgeKind::GitHub(config) | ForgeKind::Gitea(config) | ForgeKind::GitLab(config) => config.reviewers.clone(),
         ForgeKind::Plain => Vec::new(),
     };
@@ -349,7 +349,7 @@ async fn request_changes(
     actor: Actor,
 ) -> Result<Ticket, FlowError> {
     let comments = state
-        .forge
+        .forge()
         .comments(row.number)
         .await
         .map_err(|error| FlowError::Conflict(error.0))?;
@@ -374,7 +374,7 @@ async fn request_changes(
 
 /// Merges the PR through the forge API and lands the ticket in `done`; a forge-side conflict bounces it to `dev`.
 async fn merge_pr(state: &AppState, id: i64, row: &crate::store::PrRow) -> Result<Ticket, FlowError> {
-    match state.forge.merge(row.number, MergeMethod::Merge).await {
+    match state.forge().merge(row.number, MergeMethod::Merge).await {
         Ok(MergeOutcome::Merged { commit }) => {
             state.store.set_pr_state(id, "merged").await?;
 

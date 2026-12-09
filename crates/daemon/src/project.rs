@@ -5,10 +5,16 @@
 //! runner runs on, which in v0 is this one) and the ref a job's branch starts from. Without a repository a job
 //! fails when a runner takes it, with a message that says what to set. The `remote` and `base_branch` name where an
 //! approved ticket is merged and pushed.
+//!
+//! Like the squad (migration 010), the project lives in the database (migration 017): the config file's `[project]`
+//! table is imported when the database is fresh, and afterwards `PUT /api/project` (and `POST /api/project/import`)
+//! change it without a restart. The daemon keeps the running copy in [`crate::state::AppState`] and rebuilds the
+//! forge from it when it changes.
 
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
 
 /// The longest `base_ref`, in characters.
 pub const MAX_REF_CHARS: usize = 200;
@@ -94,7 +100,7 @@ pub enum ProjectError {
 }
 
 /// The repository jobs work in, and where approved tickets are merged and pushed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub repo: Option<PathBuf>,
     pub base_ref: String,
@@ -121,8 +127,55 @@ impl Default for Project {
     }
 }
 
+impl Project {
+    /// Reads the project from the database's single row; a database without one (not seeded yet) gets the defaults.
+    pub fn load(conn: &Connection) -> Result<Self, rusqlite::Error> {
+        conn.query_row(
+            "SELECT repo, base_ref, remote, base_branch, secrets, forge FROM project WHERE id = 1",
+            [],
+            |row| {
+                Ok(Project {
+                    repo: row.get::<_, Option<String>>(0)?.map(PathBuf::from),
+                    base_ref: row.get(1)?,
+                    remote: row.get(2)?,
+                    base_branch: row.get(3)?,
+                    secrets: serde_json::from_str(&row.get::<_, String>(4)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(error))
+                    })?,
+                    forge: serde_json::from_str(&row.get::<_, String>(5)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(error))
+                    })?,
+                })
+            },
+        )
+        .optional()
+        .map(Option::unwrap_or_default)
+    }
+
+    /// Replaces the single row, inside the caller's transaction.
+    pub(crate) fn replace(tx: &Transaction, project: &Project) -> Result<(), rusqlite::Error> {
+        tx.execute(
+            "INSERT INTO project (id, repo, base_ref, remote, base_branch, secrets, forge)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+               repo = excluded.repo, base_ref = excluded.base_ref, remote = excluded.remote,
+               base_branch = excluded.base_branch, secrets = excluded.secrets, forge = excluded.forge",
+            params![
+                project.repo.as_ref().map(|path| path.display().to_string()),
+                project.base_ref,
+                project.remote,
+                project.base_branch,
+                serde_json::to_string(&project.secrets).expect("a reference list serializes"),
+                serde_json::to_string(&project.forge).expect("a forge config serializes"),
+            ],
+        )?;
+
+        Ok(())
+    }
+}
+
 /// The forge approval goes through (design 10).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ForgeKind {
     /// No forge API: approving on the board makes the daemon merge and push itself.
     #[default]
@@ -136,7 +189,7 @@ pub enum ForgeKind {
 }
 
 /// The `[project]` settings of an API forge (GitHub, Gitea).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiForgeProject {
     /// The forge repository as `owner/repo`.
     pub slug: String,
@@ -166,10 +219,12 @@ pub const MAX_REVIEWER_CHARS: usize = 64;
 /// The longest forge API URL, in characters.
 pub const MAX_API_CHARS: usize = 2_000;
 
-/// The `[project]` table as the file writes it.
+/// The `[project]` table as the file writes it, and the body of `PUT /api/project`: every key optional, a key left
+/// out gets its default, so the PUT replaces the whole project. [`ProjectPayload::resolve`] is the validation both
+/// the file and the API get.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ProjectFile {
+pub struct ProjectPayload {
     repo: Option<PathBuf>,
     base_ref: Option<String>,
     remote: Option<String>,
@@ -183,8 +238,8 @@ pub(crate) struct ProjectFile {
     webhook_secret: Option<String>,
 }
 
-impl ProjectFile {
-    pub(crate) fn resolve(self) -> Result<Project, ProjectError> {
+impl ProjectPayload {
+    pub fn resolve(self) -> Result<Project, ProjectError> {
         if let Some(path) = &self.repo {
             if !path.is_absolute() {
                 return Err(ProjectError::RepoNotAbsolute { path: path.clone() });

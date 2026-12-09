@@ -34,8 +34,11 @@ re-imports it later. Change it without a restart with `PUT /api/squad` (the whol
 file, logged as `squad.updated`); a role left out uses `claude` with no model, no effort and the `process` runtime.
 A job already queued keeps what it was queued with. On the board the same settings are editable under
 **Settings → Squad** (roles, seats, limits, secret references, agent config) and **Settings → MCP servers** (the
-per-role MCP servers); **Settings → Projects** shows the `[project]` table the daemon runs with (read-only in v0 —
-edit the config file and restart), and **Settings → Data** shows where the database, token file and config file live.
+per-role MCP servers). The project lives in the database like the squad: the config file's `[project]` table is
+imported when the database is fresh, `POST /api/project/import` re-imports it later, and `PUT /api/project` (the
+whole `[project]` table as flat JSON, validated like the file, logged as `project.updated`) changes it without a
+restart — the forge is rebuilt and new jobs and merges use the new project. On the board it is editable under
+**Settings → Projects**, and **Settings → Data** shows where the database, token file and config file live.
 
 ```toml
 [squad.backend]

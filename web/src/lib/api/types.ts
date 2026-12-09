@@ -250,7 +250,7 @@ export interface RolePayload {
 /** The `PUT /api/squad` body: the whole squad, keyed by role. */
 export type SquadPayload = Record<Role, RolePayload>;
 
-/** `GET /api/project`: the `[project]` table as the daemon runs with it (read-only in v0). */
+/** `GET /api/project`: the `[project]` table as the daemon runs with it. */
 export interface ProjectInfo {
   repo: string | null;
   base_ref: string;
@@ -258,17 +258,38 @@ export interface ProjectInfo {
   base_branch: string;
   /** The declared secret references, names only. */
   secrets: string[];
-  /** The forge approval goes through: `plain` or `github`. */
+  /** The forge approval goes through: `plain`, `github`, `gitea` or `gitlab`. */
   forge: string;
-  /** The github forge's `owner/repo`. */
+  /** The API forge's `owner/repo`, when the forge is not `plain`. */
   slug?: string;
   /** The forge token's secret reference; the value never leaves the daemon. */
   token?: string;
-  /** The github API base (GitHub Enterprise), when set. */
+  /** The forge API base (GitHub Enterprise, a self-hosted Gitea or GitLab). */
   api?: string;
   /** The logins whose PR review approves a ticket; empty means any reviewer but the bot. */
   reviewers?: string[];
+  /** The webhook secret's reference, when the `/webhooks/<forge>` endpoint is configured. */
+  webhook_secret?: string;
   config_file: string | null;
+}
+
+/**
+ * The `PUT /api/project` body: the whole `[project]` table, flat like the config file. Keys left out get their
+ * defaults, so the PUT replaces the whole project; the forge keys (`slug`, `token`, `api`, `reviewers`,
+ * `webhook_secret`) are only sent for an API forge.
+ */
+export interface ProjectPayload {
+  repo?: string | null;
+  base_ref?: string;
+  remote?: string;
+  base_branch?: string;
+  secrets?: string[];
+  forge?: string;
+  slug?: string;
+  token?: string;
+  api?: string;
+  reviewers?: string[];
+  webhook_secret?: string;
 }
 
 /** `GET /api/data`: where the daemon keeps its files. */

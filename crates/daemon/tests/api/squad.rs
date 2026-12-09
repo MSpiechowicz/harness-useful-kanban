@@ -65,6 +65,7 @@ async fn the_squad_is_seeded_from_the_config_only_while_the_database_is_empty() 
         &daemon.dir.path().join("kanban.sqlite3"),
         EventHub::new(),
         codex_backend(),
+        harness_useful_kanban::project::Project::default(),
     )
     .unwrap();
     let (_, squad) = get(&daemon, "/api/squad").await;

@@ -26,11 +26,13 @@ pub async fn receive(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    if forge != state.forge.name() {
+    let adapter = state.forge();
+
+    if forge != adapter.name() {
         return Err(ApiError::NotFound);
     }
 
-    let event = state.forge.verify_webhook(&headers, &body).await.map_err(|error| {
+    let event = adapter.verify_webhook(&headers, &body).await.map_err(|error| {
         tracing::warn!("webhook /webhooks/{forge} refused: {error}");
 
         ApiError::Unauthorized

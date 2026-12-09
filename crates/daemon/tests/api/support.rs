@@ -38,7 +38,13 @@ impl Daemon {
     /// A daemon whose roles run on `squad`, with `tweak` applied to its state (a project, a hello timeout).
     pub fn configured(squad: Squad, tweak: impl FnOnce(AppState) -> AppState) -> Self {
         let dir = TempDir::new().unwrap();
-        let store = Store::open(&dir.path().join("kanban.sqlite3"), EventHub::new(), squad).unwrap();
+        let store = Store::open(
+            &dir.path().join("kanban.sqlite3"),
+            EventHub::new(),
+            squad,
+            harness_useful_kanban::project::Project::default(),
+        )
+        .unwrap();
         let state = tweak(
             AppState::new(
                 store,

@@ -64,7 +64,12 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         &config.data_dir.join(DATABASE_FILE),
         EventHub::new(),
         config.squad.clone(),
+        config.project.clone(),
     )?;
+
+    // The database is the source of truth for the project (migration 017): it was seeded from the config file
+    // while fresh, so read it back and run with what it holds.
+    let project = store.project().await?;
 
     // No runner is connected yet, so a job that was running when the daemon last stopped has nobody to finish it.
     let abandoned = store.fail_running_jobs("the daemon restarted".to_owned()).await?;
@@ -87,22 +92,22 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     // first approval (the adapters re-resolve per call).
     if let crate::project::ForgeKind::GitHub(forge)
     | crate::project::ForgeKind::Gitea(forge)
-    | crate::project::ForgeKind::GitLab(forge) = &config.project.forge
+    | crate::project::ForgeKind::GitLab(forge) = &project.forge
     {
         crate::secrets::resolve(&forge.token, &|name| std::env::var(name).ok()).map_err(ServeError::ForgeToken)?;
     }
 
     let shutdown = Shutdown::new();
     let state = AppState::new(store, token, config.listen, shutdown.clone())
-        .with_project(config.project.clone())
+        .with_project(project.clone())
         .with_config_file(config.config_file.clone())
         .with_data_dir(config.data_dir.clone());
 
     // Watch open PRs on an API forge until the daemon stops — by webhook when the forge can reach the daemon, and
     // every 10 s regardless, since a webhook may be lost or the secret unconfigured.
     let poller = if crate::forge::flow::has_api_forge(&state) {
-        let forge_name = state.forge.name();
-        let has_secret = match &config.project.forge {
+        let forge_name = state.forge().name();
+        let has_secret = match &state.project().forge {
             crate::project::ForgeKind::GitHub(forge)
             | crate::project::ForgeKind::Gitea(forge)
             | crate::project::ForgeKind::GitLab(forge) => forge.webhook_secret.is_some(),

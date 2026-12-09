@@ -73,7 +73,7 @@ fn service_with_scope(
         move || {
             Ok(Kanban {
                 store: state.store.clone(),
-                project: state.project.clone(),
+                project: Arc::new(state.project()),
                 state: state.clone(),
                 scope,
             })

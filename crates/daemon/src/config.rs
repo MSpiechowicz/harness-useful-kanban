@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::cli::Flags;
-use crate::project::{Project, ProjectError, ProjectFile};
+use crate::project::{Project, ProjectError, ProjectPayload};
 use crate::squad::{Squad, SquadError, SquadFile};
 
 pub const ENV_CONFIG: &str = "HARNESS_KANBAN_CONFIG";
@@ -33,7 +33,7 @@ struct FileConfig {
     listen: Option<String>,
     data_dir: Option<PathBuf>,
     squad: Option<SquadFile>,
-    project: Option<ProjectFile>,
+    project: Option<ProjectPayload>,
 }
 
 /// The settings the daemon runs with.
@@ -44,11 +44,13 @@ pub struct Config {
     /// The squad the config file's `[squad]` tables resolve to; imported into the database when it has none, and
     /// re-importable with `POST /api/squad/import`. The database is the source of truth from then on.
     pub squad: Squad,
-    /// The repository jobs work in.
+    /// The repository jobs work in; imported into the database when it has none, and re-importable with
+    /// `POST /api/project/import`. The database is the source of truth from then on.
     pub project: Project,
     /// The token `HARNESS_KANBAN_TOKEN` sets, if any. It is a secret: see the `Debug` impl.
     pub token: Option<String>,
-    /// The config file that was read, when there is one; `POST /api/squad/import` re-reads it.
+    /// The config file that was read, when there is one; `POST /api/squad/import` and `POST /api/project/import`
+    /// re-read it.
     pub config_file: Option<PathBuf>,
 }
 
@@ -166,6 +168,17 @@ pub fn squad_from_toml(text: &str) -> Result<Squad, ConfigError> {
     })?;
 
     Ok(file.squad.unwrap_or_default().resolve()?)
+}
+
+/// Parses the `[project]` table of a TOML text, unresolved — the TOML import behind `POST /api/project/import`.
+/// The store resolves (validates) it when it replaces the project.
+pub fn project_payload_from_toml(text: &str) -> Result<ProjectPayload, ConfigError> {
+    let file: FileConfig = toml::from_str(text).map_err(|source| ConfigError::Parse {
+        path: PathBuf::from("<imported TOML>"),
+        source,
+    })?;
+
+    Ok(file.project.unwrap_or_default())
 }
 
 fn read_file(path: &std::path::Path, must_exist: bool) -> Result<FileConfig, ConfigError> {

@@ -472,7 +472,8 @@ impl Session {
 
 /// What the runner needs to run `job`; the error is why the job fails instead.
 async fn job_start(state: &AppState, job: &Job, mcp_token: &str) -> Result<JobStart, String> {
-    let Some(repo) = &state.project.repo else {
+    let project = state.project();
+    let Some(repo) = &project.repo else {
         return Err(NO_REPO.to_owned());
     };
 
@@ -509,7 +510,7 @@ async fn job_start(state: &AppState, job: &Job, mcp_token: &str) -> Result<JobSt
         runtime,
         agent: job.agent.clone(),
         repo: repo.to_string_lossy().into_owned(),
-        base_ref: state.project.base_ref.clone(),
+        base_ref: project.base_ref.clone(),
         branch,
         env: job.env.clone(),
         limits: job.limits,

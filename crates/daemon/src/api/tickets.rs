@@ -94,7 +94,7 @@ pub async fn move_to(
         // The plain forge: refuse before the ticket moves, so a failed approval does not leave it stranded in `merge`.
         state.store.ticket(id).await?;
 
-        if state.project.repo.is_none() {
+        if state.project().repo.is_none() {
             return Err(ApiError::Conflict(
                 "set [project] repo in the config to merge a ticket on approval".to_owned(),
             ));
