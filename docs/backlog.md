@@ -291,8 +291,13 @@ Milestones follow [design.md](design.md) section 15.
       `/.well-known/*` (reserved by RFC 8615, never a board route), like unknown `/api` and `/mcp` paths; board routes
       such as `/tickets/.well-known` still load the page. Test: `tests/api/web.rs::well_known_paths_are_a_json_404_not_the_board_page`
       (MCP risks)
-- [ ] MCP client configs (e.g. `~/.claude.json`) store the bearer token in plain text; look for env-var expansion
-      or a token helper (MCP risks)
+- [x] MCP client configs (e.g. `~/.claude.json`) store the bearer token in plain text; look for env-var expansion
+      or a token helper (MCP risks). Checked 2026-12-09 against Claude Code 2.1.337 in a live session: `--header`
+      values are expanded per call in the `${VAR}` form (a stored `Authorization: Bearer ${KANBAN_TOKEN}` header
+      authenticated and `board_list` answered 11 stations) but not in the bare `$VAR` form (401). The README now
+      shows the single-quoted `--header 'Authorization: Bearer ${KANBAN_TOKEN}'` form, so the config file holds no
+      token; the plain `$(… token)` form is kept as the alternative with the warning it writes the token in plain
+      text. No token helper exists in the CLI
 - [ ] Prompt injection: ticket text goes back to agents verbatim; handle with the PM and worker tools (MCP risks)
 
 ## MCP polish

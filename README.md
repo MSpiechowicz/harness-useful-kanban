@@ -240,9 +240,19 @@ the actor `job#<id>`, so the activity log tells agents apart.
 With Claude Code:
 
 ```sh
+# The token stays out of the config file: Claude Code expands ${VAR} in header
+# values when it makes the call (verified with Claude Code 2.1.337; the bare
+# $VAR form is NOT expanded). Single quotes keep the shell from expanding it
+# at `mcp add` time, so the file holds the literal ${KANBAN_TOKEN}.
+export KANBAN_TOKEN="$(harness-useful-kanban token)"
 claude mcp add --transport http harness-kanban http://127.0.0.1:4327/mcp \
-  --header "Authorization: Bearer $(harness-useful-kanban token)"
+  --header 'Authorization: Bearer ${KANBAN_TOKEN}'
 ```
+
+The plain form also works — `--header "Authorization: Bearer $(harness-useful-kanban token)"` — but it writes the
+token itself into the client's config file. Whichever form you use, keep that file private, and do not add the
+server with `--scope project`: that writes it into the repository's `.mcp.json`, where it can be committed. (With
+the `${KANBAN_TOKEN}` form the file holds no secret, but the agent's shell still needs the variable set.)
 
 Or over stdio, with no token at all — the client spawns the command, so the caller is a local process of the same
 user, and the daemon serves the same tools from the same database over stdin/stdout:
@@ -251,9 +261,8 @@ user, and the daemon serves the same tools from the same database over stdin/std
 claude mcp add --transport stdio harness-kanban -- harness-useful-kanban mcp
 ```
 
-The client keeps the token in its config file in plain text, and anyone with the
-token has full rights on the board. Keep that file private, and do not add the server with `--scope project`: that
-writes the token into the repository's `.mcp.json`, where it can be committed.
+Anyone with the token has full rights on the board, so keep the client's config file private — with the
+`${KANBAN_TOKEN}` form it holds no secret at all; with the plain form it holds the token in plain text.
 
 ## Develop the board
 
