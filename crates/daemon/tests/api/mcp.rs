@@ -397,6 +397,12 @@ async fn the_server_offers_exactly_the_twenty_board_tools() {
     assert_eq!(by_name("ticket_move")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_route")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_spec")["annotations"]["idempotentHint"], true);
+    // Creating a ticket and moving one are not destructive, so they say so and clients need not confirm them.
+    assert_eq!(by_name("ticket_create")["annotations"]["destructiveHint"], false);
+    assert_eq!(by_name("ticket_move")["annotations"]["destructiveHint"], false);
+    // The other changing tools keep the MCP default (destructive unless told otherwise).
+    assert_ne!(by_name("job_dispatch")["annotations"]["destructiveHint"], false);
+    assert_ne!(by_name("ticket_spec")["annotations"]["destructiveHint"], false);
 
     let stations = by_name("ticket_move")["inputSchema"]["properties"]["station"]["enum"]
         .as_array()

@@ -291,8 +291,11 @@ Milestones follow [design.md](design.md) section 15.
 
 ## MCP polish
 
-- [ ] `ticket_create` and `ticket_move` carry no `destructiveHint: false`; the MCP default for a non-read-only tool
-      is destructive, so clients may ask for confirmation more often than needed (MCP)
+- [x] `ticket_create` and `ticket_move` carry no `destructiveHint: false`; the MCP default for a non-read-only tool
+      is destructive, so clients may ask for confirmation more often than needed (MCP). Delivered 2026-12-09: both
+      tools now declare `annotations(destructive_hint = false)` (rmcp `#[tool]` macro), so `tools/list` advertises
+      `destructiveHint: false`; the other changing tools keep the default. Test: `tests/api/mcp.rs` tools/list
+      assertions
 - [ ] Optional tool inputs are advertised as `"type": ["integer", "null"]` (schemars 1.x default); check stricter
       clients (MCP)
 - [ ] The store-failure path (JSON-RPC `-32603`) has no test; it could not be triggered in tests or the smoke (MCP)

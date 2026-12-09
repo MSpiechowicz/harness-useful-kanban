@@ -441,14 +441,18 @@ impl Kanban {
         reply(self.list_tickets(args).await)
     }
 
-    #[tool(description = "Create a ticket in the backlog.")]
+    #[tool(
+        description = "Create a ticket in the backlog.",
+        // Not destructive: it only adds a ticket, so clients need not ask for confirmation.
+        annotations(destructive_hint = false)
+    )]
     async fn ticket_create(&self, Parameters(args): Parameters<NewTicket>) -> Result<CallToolResult, ErrorData> {
         reply(self.create(args).await)
     }
 
     #[tool(
         description = "Move a ticket along the train: one step forward, or back to dev from test, review, security_review, awaiting_approval or merge — a move back to dev starts a new round and is logged with it; a ticket runs at most 3 rounds, and past the cap the move is refused so the PM re-plans or escalates. Moving it to the station it is in changes nothing.",
-        annotations(idempotent_hint = true)
+        annotations(idempotent_hint = true, destructive_hint = false)
     )]
     async fn ticket_move(&self, Parameters(args): Parameters<MoveTicket>) -> Result<CallToolResult, ErrorData> {
         reply(self.move_to(args).await)
