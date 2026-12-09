@@ -245,7 +245,18 @@ Milestones follow [design.md](design.md) section 15.
       configured secret the endpoint answers 401 and the 10 s poll stays the only way. Polling still runs as the
       fallback, since a webhook can be lost. Tests: `tests/api/webhooks.rs`, `forge/webhook.rs` unit tests, config
       parse cases.
-- [ ] Team databases, multi-user sign-in (WS, design 12)
+- [x] Multi-user sign-in (WS, design 12). Delivered 2026-12-09: migration 021 adds the `users` table (username
+      unique, Argon2id PHC hash, never returned) and `sessions.user_id`; `POST /api/session` takes `{"token": …}`
+      as before or `{"username": …, "password": …}` — a password session belongs to the user, a token session to
+      no one, and a wrong password and an unknown username answer the same 401; `GET /api/session` returns who the
+      session is. `GET /api/users` lists names for any sign-in; `POST /api/users` creates one with the bearer token
+      only (a cookie session gets 403; taken username 409, invalid username or empty password 400). CLI:
+      `harness-useful-kanban user add NAME` (password from stdin) and `user list`. The board's sign-in page has a
+      Token/Password switch. Passwords cross only while the daemon is loopback-only — TLS below. Tests:
+      `tests/api/users.rs`, `tests/startup/db.rs` migration twenty-one, `tests/startup/binary.rs` user commands,
+      `web` SignIn tests, `password.rs` unit tests. Still open: activity rows do not name the user yet, and there
+      is no Users settings page.
+- [ ] Team databases: the board store on PostgreSQL, MongoDB / DocumentDB or libSQL instead of SQLite (WS, design 12)
 - [ ] CLI container images (WS, design 14)
 - [ ] `release.yml`, `.releaserc.json`, `set-version.ts`, install scripts (WS, design 14)
 - [x] Settings pages other than Appearance: Squad, MCP servers, Projects, Data (WS, design 11). Delivered

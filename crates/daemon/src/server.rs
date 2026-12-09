@@ -55,6 +55,9 @@ pub enum ServeError {
 
     #[error("the server stopped: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error("{0}")]
+    User(String),
 }
 
 /// Runs the daemon until Ctrl-C or SIGTERM.
@@ -158,6 +161,48 @@ pub fn print_token(config: &Config) -> Result<(), ServeError> {
     println!("{}", token::resolve(&config.data_dir, config.token.as_deref())?);
 
     Ok(())
+}
+
+/// `user add`: creates a board user in the data dir's database. The password is read from standard input, one
+/// line, so it never sits in the process's arguments or the shell history.
+pub async fn user_add(config: &Config, username: &str) -> Result<(), ServeError> {
+    prepare_data_dir(&config.data_dir)?;
+
+    let mut password = String::new();
+    std::io::stdin().read_line(&mut password).map_err(ServeError::Io)?;
+    let password = password.trim_end_matches(['\r', '\n']);
+
+    if password.is_empty() {
+        return Err(ServeError::User("the password is empty".to_owned()));
+    }
+
+    let store = open_store(config)?;
+    let user = store.create_user(username, password).await?;
+    println!("added #{} `{}`", user.id, user.username);
+
+    Ok(())
+}
+
+/// `user list`: prints the board's users, one per line, oldest first.
+pub async fn user_list(config: &Config) -> Result<(), ServeError> {
+    prepare_data_dir(&config.data_dir)?;
+
+    for user in open_store(config)?.users().await? {
+        println!("#{}\t{}", user.id, user.username);
+    }
+
+    Ok(())
+}
+
+/// Opens the data dir's database (migrating it), seeded from the config file when fresh — the same store the
+/// daemon and the `mcp` command open.
+fn open_store(config: &Config) -> Result<Store, ServeError> {
+    Ok(Store::open(
+        &config.data_dir.join(DATABASE_FILE),
+        EventHub::new(),
+        config.squad.clone(),
+        config.project.clone(),
+    )?)
 }
 
 /// Runs the MCP server over stdio (the `mcp` command): opens the same database the daemon uses and serves the

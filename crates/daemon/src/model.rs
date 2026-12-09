@@ -247,6 +247,14 @@ pub struct Ticket {
     pub created_at: String,
 }
 
+/// A board user (multi-user sign-in, design 12): the username only, never the password hash.
+#[derive(Debug, Clone, Serialize)]
+pub struct User {
+    pub id: i64,
+    pub username: String,
+    pub created_at: String,
+}
+
 /// One row of the append-only activity log.
 #[derive(Debug, Clone, Serialize)]
 pub struct Activity {

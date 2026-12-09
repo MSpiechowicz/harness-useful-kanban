@@ -19,6 +19,21 @@ harness-useful-kanban serve
 harness-useful-kanban token
 ```
 
+## Sign in
+
+The board signs in with the daemon token (`harness-useful-kanban token` prints it), or with a board user's
+username and password. Add a user with the password on standard input (pipe it, so it stays out of the shell
+history), list the users with:
+
+```sh
+printf '%s\n' 'the-password' | harness-useful-kanban user add alice
+harness-useful-kanban user list
+```
+
+Passwords are stored as Argon2id hashes; only hashes are kept. Creating users over the API
+(`POST /api/users`) needs the daemon token as a bearer header — a password session cannot add users. Password
+sign-in crosses the wire only while the daemon is loopback-only; TLS is a separate item (docs/backlog.md).
+
 ## Configure the squad
 
 The squad has nine roles: `pm`, `scout`, `planner`, `designer`, `backend`, `frontend`, `tester`, `reviewer` and

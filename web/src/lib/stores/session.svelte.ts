@@ -1,4 +1,5 @@
 import { api, UnauthorizedError } from '$lib/api/client';
+import type { SignInBody } from '$lib/api/types';
 
 export type SessionState = 'unknown' | 'signed-in' | 'signed-out';
 
@@ -13,13 +14,20 @@ class SessionStore {
   }
 
   async signIn(token: string): Promise<void> {
+    await this.submit({ token: token.trim() }, 'That token was not accepted.');
+  }
+
+  async signInPassword(username: string, password: string): Promise<void> {
+    await this.submit({ username: username.trim(), password }, 'That username or password was not accepted.');
+  }
+
+  private async submit(body: SignInBody, rejected: string): Promise<void> {
     this.error = null;
 
     try {
-      await api.createSession(token.trim());
+      await api.createSession(body);
     } catch (error) {
-      this.error =
-        error instanceof UnauthorizedError ? 'That token was not accepted.' : 'Could not reach the daemon.';
+      this.error = error instanceof UnauthorizedError ? rejected : 'Could not reach the daemon.';
     }
   }
 

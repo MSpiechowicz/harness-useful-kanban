@@ -12,6 +12,7 @@ mod session;
 mod squad;
 mod sse;
 mod tickets;
+mod users;
 mod version;
 
 use axum::Router;
@@ -23,7 +24,11 @@ pub use error::ApiError;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/session", post(session::sign_in).delete(session::sign_out))
+        .route(
+            "/session",
+            post(session::sign_in).delete(session::sign_out).get(session::whoami),
+        )
+        .route("/users", get(users::list).post(users::create))
         .route("/version", get(version::show))
         .route("/board", get(tickets::board))
         .route("/tickets", get(tickets::list).post(tickets::create))

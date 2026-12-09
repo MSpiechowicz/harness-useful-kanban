@@ -155,7 +155,7 @@ impl Auth {
     }
 
     /// True when the request carries the token as a bearer header; a cookie never counts.
-    fn has_bearer(&self, headers: &HeaderMap) -> bool {
+    pub fn has_bearer(&self, headers: &HeaderMap) -> bool {
         headers
             .get(AUTHORIZATION)
             .and_then(|value| value.to_str().ok())

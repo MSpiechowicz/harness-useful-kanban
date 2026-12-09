@@ -13,6 +13,7 @@ mod preferences;
 mod prs;
 mod sessions;
 mod tickets;
+mod users;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,12 +27,13 @@ pub use activity::Actor;
 pub use comments::MAX_COMMENTS_PER_JOB;
 pub use job_events::{MAX_EVENT_BYTES, MAX_EVENTS_PER_JOB};
 pub use prs::PrRow;
+pub use users::{MAX_USERNAME_CHARS, is_valid_username};
 
 use crate::db::{self, DbError};
 use crate::events::EventHub;
 use crate::model::{
     Activity, ActivityEvent, ActivityPage, Board, Comment, CommentPage, Job, JobEventNotice, JobEventPage, JobEventRow,
-    JobPage, JobState, Preferences, PreferencesUpdate, SquadStatus, Ticket, TicketSummary, now_millis,
+    JobPage, JobState, Preferences, PreferencesUpdate, SquadStatus, Ticket, TicketSummary, User, now_millis,
 };
 use crate::project::{Project, ProjectPayload};
 use crate::squad::Squad;
@@ -829,8 +831,15 @@ impl Store {
     }
 
     /// Stores a session (by the hash of its id) that lasts until `expires_at`, and prunes the expired ones.
+    /// Stores a session made from the daemon token: it belongs to no user.
     pub async fn create_session(&self, id_hash: String, expires_at: i64) -> Result<(), StoreError> {
-        self.run(move |conn, _| sessions::create(conn, &id_hash, now_millis(), expires_at))
+        self.run(move |conn, _| sessions::create(conn, &id_hash, now_millis(), expires_at, None))
+            .await
+    }
+
+    /// Stores a session made by a password sign-in, belonging to `user_id`.
+    pub async fn create_user_session(&self, user_id: i64, id_hash: String, expires_at: i64) -> Result<(), StoreError> {
+        self.run(move |conn, _| sessions::create(conn, &id_hash, now_millis(), expires_at, Some(user_id)))
             .await
     }
 
@@ -840,8 +849,42 @@ impl Store {
             .await
     }
 
+    /// The user a live session belongs to (a password sign-in); none for a token session.
+    pub async fn session_user(&self, id_hash: String) -> Result<Option<User>, StoreError> {
+        self.run(move |conn, _| sessions::user_of(conn, &id_hash, now_millis()))
+            .await
+    }
+
     pub async fn delete_session(&self, id_hash: String) -> Result<(), StoreError> {
         self.run(move |conn, _| sessions::delete(conn, &id_hash)).await
+    }
+
+    /// Creates a board user with `password` (stored as an Argon2id hash); an invalid or taken username is a conflict.
+    pub async fn create_user(&self, username: &str, password: &str) -> Result<User, StoreError> {
+        if !users::is_valid_username(username) {
+            return Err(StoreError::Conflict(format!(
+                "username must be 1 to {} characters of letters, digits and `- _ .`, not starting with `-`, not `{username}`",
+                users::MAX_USERNAME_CHARS
+            )));
+        }
+
+        let username = username.to_owned();
+        let password = password.to_owned();
+
+        self.run(move |conn, _| users::create(conn, &username, &password)).await
+    }
+
+    /// The user when `username` and `password` match; none otherwise (the answer never tells which failed).
+    pub async fn verify_user(&self, username: &str, password: &str) -> Result<Option<User>, StoreError> {
+        let username = username.to_owned();
+        let password = password.to_owned();
+
+        self.run(move |conn, _| users::verify(conn, &username, &password)).await
+    }
+
+    /// Every board user, oldest first; names only, never hashes.
+    pub async fn users(&self) -> Result<Vec<User>, StoreError> {
+        self.run(|conn, _| users::list(conn)).await
     }
 
     /// Runs `work` on a blocking thread with the connection locked.

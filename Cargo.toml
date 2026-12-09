@@ -26,6 +26,8 @@ thiserror = "2.0.21"
 toml = { version = "1.1.8", default-features = false, features = ["parse", "serde", "std"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 getrandom = "0.4.4"
+# Password hashing (Argon2id) for the board users' sign-in (design 12, multi-user).
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash", "getrandom"] }
 sha2 = "0.11.0"
 nix = { version = "0.31.3", default-features = false, features = ["user", "signal", "process", "fs"] }
 # The version axum 0.8.9 `ws` uses, so the daemon and the runner share one tungstenite.

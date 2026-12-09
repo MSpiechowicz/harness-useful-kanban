@@ -16,5 +16,6 @@ mod runner;
 mod squad;
 mod support;
 mod tickets;
+mod users;
 mod web;
 mod webhooks;

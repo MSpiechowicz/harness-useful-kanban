@@ -164,6 +164,21 @@ export interface ColumnStyle {
   color: string;
 }
 
+/** A board user (multi-user sign-in): the username only, never a password hash. */
+export interface User {
+  id: number;
+  username: string;
+  created_at: string;
+}
+
+/** `GET /api/session`: who the current session belongs to; `user` is null for a token session. */
+export interface SessionInfo {
+  user: User | null;
+}
+
+/** The `POST /api/session` body: the daemon token, or a username and password. */
+export type SignInBody = { token: string } | { username: string; password: string };
+
 /** `GET /api/preferences`: the theme and the per-column overrides (only columns the user changed are present). */
 export interface Preferences {
   theme: ThemePref;

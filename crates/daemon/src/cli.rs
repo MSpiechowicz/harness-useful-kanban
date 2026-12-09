@@ -12,6 +12,8 @@ pub enum Command {
     Serve(Flags),
     Token(Flags),
     Mcp(Flags),
+    UserAdd(Flags, String),
+    UserList(Flags),
     Version,
     Help,
 }
@@ -40,12 +42,17 @@ pub const USAGE: &str = "\
 Usage: harness-useful-kanban [serve] [--config PATH] [--listen ADDR] [--data-dir DIR]
        harness-useful-kanban token [--config PATH] [--data-dir DIR]
        harness-useful-kanban mcp [--config PATH] [--data-dir DIR]
+       harness-useful-kanban user add USERNAME [--config PATH] [--data-dir DIR]
+       harness-useful-kanban user list [--config PATH] [--data-dir DIR]
        harness-useful-kanban --version | --help
 
 Commands:
-  serve    Run the daemon and the board (the default).
-  token    Print the token that signs in to the board, making it first when there is none.
-  mcp      Serve the board's MCP tools over stdio, for a local agent that spawns this command.
+  serve       Run the daemon and the board (the default).
+  token       Print the token that signs in to the board, making it first when there is none.
+  mcp         Serve the board's MCP tools over stdio, for a local agent that spawns this command.
+  user add    Add a board user; the password is read from standard input (pipe it, so it stays out of the
+              shell history). The username signs in on the board with that password.
+  user list   Print the board's users, one per line.
 
 Options:
   --config PATH    TOML config file (default: <data dir>/config.toml).
@@ -70,6 +77,23 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         Some("serve") => Ok(Command::Serve(parse_flags(&args[1..], true)?)),
         Some("token") => Ok(Command::Token(parse_flags(&args[1..], false)?)),
         Some("mcp") => Ok(Command::Mcp(parse_flags(&args[1..], false)?)),
+        Some("user") => match args.get(1).map(String::as_str) {
+            Some("add") => {
+                let Some(username) = args.get(2) else {
+                    return Err(UsageError("`user add` needs a username".to_owned()));
+                };
+                if args.len() > 3 && args[3].starts_with('-') {
+                    return Ok(Command::UserAdd(parse_flags(&args[3..], false)?, username.clone()));
+                }
+                if args.len() > 3 {
+                    return Err(UsageError("too many arguments for `user add`".to_owned()));
+                }
+
+                Ok(Command::UserAdd(parse_flags(&[], false)?, username.clone()))
+            }
+            Some("list") => Ok(Command::UserList(parse_flags(&args[2..], false)?)),
+            _ => Err(UsageError("`user` needs `add USERNAME` or `list`".to_owned())),
+        },
         Some(arg) if !arg.starts_with('-') => Err(UsageError(format!("unknown command `{arg}`"))),
         _ => Ok(Command::Serve(parse_flags(args, true)?)),
     }

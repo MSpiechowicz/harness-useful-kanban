@@ -423,3 +423,76 @@ fn the_mcp_command_serves_the_tools_over_stdio() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn the_user_add_and_list_commands_manage_board_users() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+
+    // `user add alice` reads the password from stdin.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harness-useful-kanban"))
+        .args(["user", "add", "alice", "--data-dir", data.to_str().unwrap()])
+        .env_remove("HARNESS_KANBAN_CONFIG")
+        .env_remove("HARNESS_KANBAN_LISTEN")
+        .env_remove("HARNESS_KANBAN_DATA_DIR")
+        .env_remove("HARNESS_KANBAN_TOKEN")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write as _;
+    child.stdin.take().unwrap().write_all(b"s3cret\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(stdout(&output), "added #1 `alice`");
+
+    // The password is stored as an Argon2id hash, never in the clear.
+    let conn = rusqlite::Connection::open(data.join("kanban.sqlite3")).unwrap();
+    let hash: String = conn
+        .query_row("SELECT password_hash FROM users WHERE username = 'alice'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(hash.starts_with("$argon2id$"), "{hash}");
+    assert!(!hash.contains("s3cret"));
+
+    // Adding the same username again fails and changes nothing.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harness-useful-kanban"))
+        .args(["user", "add", "alice", "--data-dir", data.to_str().unwrap()])
+        .env_remove("HARNESS_KANBAN_CONFIG")
+        .env_remove("HARNESS_KANBAN_LISTEN")
+        .env_remove("HARNESS_KANBAN_DATA_DIR")
+        .env_remove("HARNESS_KANBAN_TOKEN")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"other\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("taken"));
+
+    // `user list` prints the users.
+    let output = run(&["user", "list", "--data-dir", data.to_str().unwrap()], &[]);
+    assert!(output.status.success());
+    assert_eq!(stdout(&output), "#1\talice");
+
+    // An empty password is refused.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harness-useful-kanban"))
+        .args(["user", "add", "bob", "--data-dir", data.to_str().unwrap()])
+        .env_remove("HARNESS_KANBAN_CONFIG")
+        .env_remove("HARNESS_KANBAN_LISTEN")
+        .env_remove("HARNESS_KANBAN_DATA_DIR")
+        .env_remove("HARNESS_KANBAN_TOKEN")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("empty"));
+}

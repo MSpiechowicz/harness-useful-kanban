@@ -13,6 +13,8 @@ import type {
   PreferencesUpdate,
   ProjectInfo,
   ProjectPayload,
+  SessionInfo,
+  SignInBody,
   SquadPayload,
   SquadStatus,
   StationId,
@@ -165,8 +167,12 @@ export class ApiClient {
     return this.request('PUT', '/api/preferences', { body: preferences });
   }
 
-  async createSession(token: string): Promise<void> {
-    await this.request('POST', '/api/session', { body: { token } });
+  async createSession(body: SignInBody): Promise<void> {
+    await this.request('POST', '/api/session', { body });
+  }
+
+  session(): Promise<SessionInfo> {
+    return this.request('GET', '/api/session');
   }
 
   async deleteSession(): Promise<void> {

@@ -14,6 +14,7 @@ pub mod forge;
 mod headers;
 pub mod mcp;
 pub mod model;
+pub mod password;
 pub mod project;
 pub mod retention;
 pub mod runner;

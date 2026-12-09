@@ -140,7 +140,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 20);
+    assert_eq!(db::supported_version(), 21);
 }
 
 #[test]
@@ -1118,4 +1118,83 @@ fn migration_twenty_relaxes_the_activity_delete_trigger_but_not_the_update_one()
     )
     .unwrap();
     assert!(conn.execute("UPDATE activity SET summary = 'x'", []).is_err());
+}
+
+#[test]
+fn migration_twenty_one_adds_the_users_table_and_the_sessions_user_column() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+        include_str!("../../src/db/migrations/006_spec.sql"),
+        include_str!("../../src/db/migrations/007_stations.sql"),
+        include_str!("../../src/db/migrations/008_route.sql"),
+        include_str!("../../src/db/migrations/009_roles.sql"),
+        include_str!("../../src/db/migrations/010_squad.sql"),
+        include_str!("../../src/db/migrations/011_labels.sql"),
+        include_str!("../../src/db/migrations/012_limits.sql"),
+        include_str!("../../src/db/migrations/013_job_tokens.sql"),
+        include_str!("../../src/db/migrations/014_env.sql"),
+        include_str!("../../src/db/migrations/015_prs.sql"),
+        include_str!("../../src/db/migrations/016_comments.sql"),
+        include_str!("../../src/db/migrations/017_project.sql"),
+        include_str!("../../src/db/migrations/018_usage.sql"),
+        include_str!("../../src/db/migrations/019_runner.sql"),
+        include_str!("../../src/db/migrations/020_retention.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO sessions (id_hash, created_at, expires_at) VALUES ('abc', 1, 999)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 20).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    // The old session survived with no user.
+    let user_id: Option<i64> = conn
+        .query_row("SELECT user_id FROM sessions WHERE id_hash = 'abc'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(user_id, None);
+
+    // A user can be made and a session can belong to it.
+    conn.execute(
+        "INSERT INTO users (username, password_hash, created_at) VALUES ('alice', '$argon2id$…', 1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sessions (id_hash, created_at, expires_at, user_id) VALUES ('def', 1, 999, 1)",
+        [],
+    )
+    .unwrap();
+    let username: String = conn
+        .query_row(
+            "SELECT u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = 'def'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(username, "alice");
+
+    // Usernames are unique.
+    assert!(
+        conn.execute(
+            "INSERT INTO users (username, password_hash, created_at) VALUES ('alice', 'x', 1)",
+            []
+        )
+        .is_err()
+    );
 }
