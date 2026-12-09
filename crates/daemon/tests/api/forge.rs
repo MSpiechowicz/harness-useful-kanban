@@ -129,6 +129,7 @@ async fn ticket_with_finished_job(daemon: &Daemon, repo: &Path) -> (i64, String)
             JobOutcome::Done {
                 summary: "Done.".to_owned(),
                 head: head.clone(),
+                usage: None,
             },
         )
         .await

@@ -345,7 +345,16 @@ Milestones follow [design.md](design.md) section 15.
 ## Data
 
 - [ ] Retention (Settings → Data): needs a migration that relaxes the append-only triggers on `activity` (WS risks)
-- [ ] Section-12 fields in activity (who, where, cost, secrets used, links) in `data` or later migrations (WS)
+- [x] Section-12 fields in activity (who, where, cost, secrets used, links) in `data` or later migrations (WS).
+      Delivered 2026-12-09 for cost, the one field that was missing: the runner now sends the run's final `usage`
+      (input/output tokens, cost_usd, turns, duration_ms) with the `done` frame (protocol `Usage`, additive — an
+      older runner sends none), migration 018 adds a `usage` JSON column to `jobs`, and `job.done`/`job.failed`
+      rows carry it inside the embedded job in `data`. Who (seat, harness, model — on the job), where (branch,
+      head, PR url in the forge rows), secrets used (the job's `env` references) and links were already in
+      `data.job`. Tests: protocol round-trip, `tests/api/runner.rs::the_done_frames_usage_lands_on_the_job_and_in_the_activity_log`,
+      `tests/startup/db.rs::migration_eighteen_adds_the_usage_column_to_jobs`.
+- [ ] Runner identity on jobs and activity (section 12 "where: runner (machine)"): the hello carries no runner id
+      and `jobs` has no runner column; adding one is a protocol change (WS)
 
 ## Open checks
 

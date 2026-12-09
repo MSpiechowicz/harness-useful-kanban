@@ -124,10 +124,15 @@ pub struct JobQuery {
 }
 
 /// How a running job ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum JobOutcome {
-    /// It finished; `summary` becomes the job's `result` and `head` the commit its branch points at.
-    Done { summary: String, head: String },
+    /// It finished; `summary` becomes the job's `result` and `head` the commit its branch points at. `usage` is
+    /// what the run cost, when the CLI reported it (design 12), and lands on the job row and in the activity.
+    Done {
+        summary: String,
+        head: String,
+        usage: Option<harness_useful_kanban_protocol::Usage>,
+    },
     /// It failed; `message` becomes the job's `result`.
     Failed { message: String },
 }

@@ -2071,6 +2071,7 @@ async fn a_job_token_dies_with_its_job_and_never_opens_the_rest_api_or_the_runne
             harness_useful_kanban::store::JobOutcome::Done {
                 summary: "done".to_owned(),
                 head: "abc123".to_owned(),
+                usage: None,
             },
         )
         .await

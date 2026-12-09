@@ -7,7 +7,9 @@ use std::error::Error;
 use std::str::FromStr;
 
 use harness_useful_kanban_protocol::runner::Limits;
-use harness_useful_kanban_protocol::{AgentConfig, Effort, Harness, JobKey, Role, Runtime, RuntimeKind, Station};
+use harness_useful_kanban_protocol::{
+    AgentConfig, Effort, Harness, JobKey, Role, Runtime, RuntimeKind, Station, Usage,
+};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::json;
@@ -19,7 +21,7 @@ use crate::model::{ActivityEvent, Job, JobPage, JobState, RoleStatus, SeatStatus
 use crate::squad::{Squad, seat_ids};
 
 const JOB_COLUMNS: &str = "id, ticket_id, station, role, round, attempt, seat, harness, model, state, result, \
-                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image, agent, limits, env";
+                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image, agent, limits, env, usage";
 
 /// A job after a mutation, and the row that logged it (none when nothing changed).
 pub(super) struct Changed {
@@ -52,6 +54,12 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let agent: String = row.get(20)?;
     let limits: String = row.get(21)?;
     let env: String = row.get(22)?;
+    let usage: Option<String> = row.get(23)?;
+
+    let usage: Option<Usage> = usage
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(23, Type::Text, Box::new(error)))?;
 
     let agent: AgentConfig = serde_json::from_str(&agent)
         .map_err(|error| rusqlite::Error::FromSqlConversionFailure(20, Type::Text, Box::new(error)))?;
@@ -91,6 +99,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         result: row.get(10)?,
         branch: row.get(15)?,
         head: row.get(16)?,
+        usage,
         created_at: rfc3339(row.get(11)?),
         started_at: started_at.map(rfc3339),
         finished_at: finished_at.map(rfc3339),
@@ -596,12 +605,13 @@ fn settle(
     outcome: JobOutcome,
     now: i64,
 ) -> Result<Changed, StoreError> {
-    let (state, kind, result, head, summary) = match outcome {
-        JobOutcome::Done { summary, head } => (
+    let (state, kind, result, head, usage, summary) = match outcome {
+        JobOutcome::Done { summary, head, usage } => (
             JobState::Done,
             "job.done",
             summary,
             Some(head),
+            usage,
             format!("Finished {}", running.key),
         ),
         JobOutcome::Failed { message } => (
@@ -609,13 +619,21 @@ fn settle(
             "job.failed",
             message,
             None,
+            None,
             format!("{} failed", running.key),
         ),
     };
 
     conn.execute(
-        "UPDATE jobs SET state = ?1, result = ?2, head = ?3, finished_at = ?4, updated_at = ?4 WHERE id = ?5",
-        params![state.as_str(), result, head, now, running.id],
+        "UPDATE jobs SET state = ?1, result = ?2, head = ?3, usage = ?4, finished_at = ?5, updated_at = ?5 WHERE id = ?6",
+        params![
+            state.as_str(),
+            result,
+            head,
+            usage.map(|usage| serde_json::to_string(&usage).expect("usage serializes")),
+            now,
+            running.id
+        ],
     )?;
 
     let job = get(conn, running.id)?;

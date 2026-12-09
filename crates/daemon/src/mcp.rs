@@ -932,6 +932,7 @@ impl Kanban {
                 JobOutcome::Done {
                     summary: args.summary,
                     head,
+                    usage: None,
                 },
             )
             .await

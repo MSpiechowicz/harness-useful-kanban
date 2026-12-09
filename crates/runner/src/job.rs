@@ -5,7 +5,7 @@ use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use harness_useful_kanban_protocol::{JobEvent, JobStart, RunnerMessage, Runtime};
+use harness_useful_kanban_protocol::{JobEvent, JobStart, RunnerMessage, Runtime, Usage};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStderr;
 use tokio::sync::{Semaphore, mpsc, watch};
@@ -54,12 +54,14 @@ pub enum Out {
 }
 
 /// How a job ended.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Outcome {
     Done {
         branch: String,
         head: String,
         summary: String,
+        /// What the run cost, as the CLI's result line reported it; the daemon logs it with the job (design 12).
+        usage: Option<Usage>,
     },
     Failed(String),
     /// The daemon cancelled it; nothing is reported.
@@ -147,11 +149,17 @@ pub async fn run(
     };
 
     let frame = match outcome {
-        Outcome::Done { branch, head, summary } => Some(RunnerMessage::Done {
+        Outcome::Done {
+            branch,
+            head,
+            summary,
+            usage,
+        } => Some(RunnerMessage::Done {
             job_id,
             branch,
             head,
             summary,
+            usage,
         }),
         Outcome::Failed(message) => Some(RunnerMessage::Error { job_id, message }),
         Outcome::Cancelled => None,
@@ -192,11 +200,11 @@ async fn execute(
         Err(message) => return Outcome::Failed(message),
     };
 
-    let agent = run_agent(shared, start, secrets, &worktree, cancel, reporter).await;
+    let (agent, usage) = run_agent(shared, start, secrets, &worktree, cancel, reporter).await;
     let head = worktree.head().await;
     let cleanup = worktree.finish().await;
 
-    conclude(start, agent, head, &cleanup, secrets)
+    conclude(start, agent, head, &cleanup, secrets, usage)
 }
 
 /// How the agent's run ended.
@@ -281,9 +289,9 @@ async fn run_agent(
     worktree: &Worktree,
     cancel: &mut watch::Receiver<bool>,
     reporter: &Reporter,
-) -> Agent {
+) -> (Agent, Option<Usage>) {
     if *cancel.borrow() {
-        return Agent::Cancelled;
+        return (Agent::Cancelled, None);
     }
 
     // The job's scoped MCP token (design 6) and its resolved secret values (design 9) join the allowlisted
@@ -293,7 +301,7 @@ async fn run_agent(
 
     let plan = match launch(shared, start, worktree, &env).await {
         Ok(plan) => plan,
-        Err(message) => return Agent::Failed(message),
+        Err(message) => return (Agent::Failed(message), None),
     };
 
     let (process, pipes) =
@@ -302,7 +310,10 @@ async fn run_agent(
             Err(error) => {
                 remove_container(shared, &plan).await;
 
-                return Agent::Failed(format!("cannot start {}: {error}", plan.program.display()));
+                return (
+                    Agent::Failed(format!("cannot start {}: {error}", plan.program.display())),
+                    None,
+                );
             }
         };
 
@@ -324,6 +335,8 @@ async fn run_agent(
     let mut finished = None;
     // The most the agent reported spending; the result line carries the run's cumulative cost.
     let mut spent = 0.0f64;
+    // The last usage the agent reported, sent with the done frame so the board can log the run's cost.
+    let mut usage: Option<Usage> = None;
     let deadline = sleep(Duration::from_secs(start.limits.timeout_secs.max(1)));
     tokio::pin!(deadline);
 
@@ -350,7 +363,7 @@ async fn run_agent(
             End::TimedOut
         }
 
-        status = read(&mut reader, &process, reporter, &mut finished, start.limits.max_cost_usd, &mut spent) => {
+        status = read(&mut reader, &process, reporter, &mut finished, start.limits.max_cost_usd, &mut spent, &mut usage) => {
             match status {
                 ReadEnd::Exited(status) => End::Exited(status),
                 ReadEnd::OverBudget => End::OverBudget {
@@ -384,7 +397,7 @@ async fn run_agent(
     // a timeout the `docker run` client was killed and cannot remove its own container.
     remove_container(shared, &plan).await;
 
-    agent
+    (agent, usage)
 }
 
 /// Removes a docker job's container and per-job home folder, if it had them.
@@ -414,6 +427,7 @@ async fn read(
     finished: &mut Option<Finished>,
     max_cost_usd: Option<f64>,
     spent: &mut f64,
+    usage: &mut Option<Usage>,
 ) -> ReadEnd {
     let mut skipped = 0u64;
 
@@ -422,10 +436,13 @@ async fn read(
             Ok(Some(Line::Text(text))) => {
                 for item in stream::parse(&text) {
                     match item {
-                        Item::Event(JobEvent::Usage {
-                            cost_usd: Some(cost), ..
-                        }) => {
+                        Item::Event(
+                            event @ JobEvent::Usage {
+                                cost_usd: Some(cost), ..
+                            },
+                        ) => {
                             *spent = spent.max(cost);
+                            *usage = event.as_usage();
                         }
                         Item::Event(event) => reporter.event(event).await,
                         Item::Finished(result) => *finished = Some(result),
@@ -492,6 +509,7 @@ fn conclude(
     head: Result<String, String>,
     cleanup: &Cleanup,
     secrets: &crate::secrets::Resolved,
+    usage: Option<Usage>,
 ) -> Outcome {
     let note = cleanup.note();
     // Everything the job reports is masked before it leaves the runner (design 9).
@@ -531,6 +549,7 @@ fn conclude(
                 branch: start.branch.clone(),
                 head,
                 summary: with_note(finished.text),
+                usage,
             },
             Err(message) => Outcome::Failed(with_note(message)),
         },
@@ -586,11 +605,19 @@ mod tests {
         });
 
         assert_eq!(
-            conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed, &secrets()),
+            conclude(
+                &start(),
+                agent,
+                Ok("abc".to_owned()),
+                &Cleanup::Removed,
+                &secrets(),
+                None
+            ),
             Outcome::Done {
                 branch: "kanban/1".to_owned(),
                 head: "abc".to_owned(),
-                summary: "All done.".to_owned()
+                summary: "All done.".to_owned(),
+                usage: None,
             }
         );
     }
@@ -602,7 +629,8 @@ mod tests {
             text: "All done.".to_owned(),
         });
 
-        let Outcome::Done { summary, .. } = conclude(&start(), agent, Ok("abc".to_owned()), &kept(), &secrets()) else {
+        let Outcome::Done { summary, .. } = conclude(&start(), agent, Ok("abc".to_owned()), &kept(), &secrets(), None)
+        else {
             panic!("not done");
         };
 
@@ -619,7 +647,14 @@ mod tests {
         });
 
         assert_eq!(
-            conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed, &secrets()),
+            conclude(
+                &start(),
+                agent,
+                Ok("abc".to_owned()),
+                &Cleanup::Removed,
+                &secrets(),
+                None
+            ),
             Outcome::Failed("Claude Code ended with error_max_turns".to_owned())
         );
     }
@@ -631,8 +666,14 @@ mod tests {
             stderr: "boom: not logged in\n".to_owned(),
         };
 
-        let Outcome::Failed(message) = conclude(&start(), agent, Ok("abc".to_owned()), &Cleanup::Removed, &secrets())
-        else {
+        let Outcome::Failed(message) = conclude(
+            &start(),
+            agent,
+            Ok("abc".to_owned()),
+            &Cleanup::Removed,
+            &secrets(),
+            None,
+        ) else {
             panic!("not failed");
         };
 
@@ -651,7 +692,8 @@ mod tests {
                 },
                 Ok("abc".to_owned()),
                 &Cleanup::Removed,
-                &secrets()
+                &secrets(),
+                None
             ),
             Outcome::Failed("the job's cost budget is spent: $0.6200 of $0.5000".to_owned())
         );
@@ -665,7 +707,8 @@ mod tests {
                 Agent::TimedOut,
                 Err("x".to_owned()),
                 &Cleanup::Removed,
-                &secrets()
+                &secrets(),
+                None
             ),
             Outcome::Failed("the job timed out after 1800 s".to_owned())
         );
@@ -675,7 +718,8 @@ mod tests {
                 Agent::Cancelled,
                 Err("x".to_owned()),
                 &Cleanup::Removed,
-                &secrets()
+                &secrets(),
+                None
             ),
             Outcome::Cancelled
         );

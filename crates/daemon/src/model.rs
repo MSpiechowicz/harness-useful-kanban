@@ -7,7 +7,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use harness_useful_kanban_protocol::runner::Limits;
-use harness_useful_kanban_protocol::{AgentConfig, Effort, JobKey, Role, RuntimeKind, Station};
+use harness_useful_kanban_protocol::{AgentConfig, Effort, JobKey, Role, RuntimeKind, Station, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -146,6 +146,9 @@ pub struct Job {
     pub branch: Option<String>,
     /// The commit the branch pointed at when the job finished as `done`.
     pub head: Option<String>,
+    /// What the run cost, as the CLI reported it with the done frame (design 12); none when it reported nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,

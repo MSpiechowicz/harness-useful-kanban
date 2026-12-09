@@ -398,6 +398,7 @@ async fn a_finished_job_cannot_be_cancelled() {
             JobOutcome::Done {
                 summary: "Shipped".to_owned(),
                 head: "abc123".to_owned(),
+                usage: None,
             },
         )
         .await
@@ -506,6 +507,7 @@ async fn a_finished_job_does_not_block_a_move_and_logs_no_cancel() {
             JobOutcome::Done {
                 summary: "Done".to_owned(),
                 head: "abc123".to_owned(),
+                usage: None,
             },
         )
         .await
@@ -724,6 +726,7 @@ async fn a_seat_runs_one_job_at_a_time_in_fifo_order() {
             JobOutcome::Done {
                 summary: "Added the form".to_owned(),
                 head: "abc123".to_owned(),
+                usage: None,
             },
         )
         .await
@@ -761,6 +764,7 @@ async fn only_a_running_job_can_be_finished() {
     let outcome = || JobOutcome::Done {
         summary: "x".to_owned(),
         head: "abc123".to_owned(),
+        usage: None,
     };
 
     let queued = store.finish_job(1, outcome()).await;
@@ -957,6 +961,7 @@ async fn a_role_with_two_seats_runs_two_of_its_jobs_at_once_on_separate_seats() 
             JobOutcome::Done {
                 summary: "ok".to_owned(),
                 head: "abc".to_owned(),
+                usage: None,
             },
         )
         .await
@@ -1000,6 +1005,7 @@ async fn failing_running_jobs_is_the_daemons_doing_and_leaves_the_rest_alone() {
             JobOutcome::Done {
                 summary: "ok".to_owned(),
                 head: "abc".to_owned(),
+                usage: None,
             },
         )
         .await
@@ -1040,6 +1046,7 @@ async fn the_queue_runs_rework_on_tickets_in_flight_before_new_tickets_and_stays
             JobOutcome::Done {
                 summary: "First pass".to_owned(),
                 head: "abc".to_owned(),
+                usage: None,
             },
         )
         .await
@@ -1074,6 +1081,7 @@ async fn the_queue_runs_rework_on_tickets_in_flight_before_new_tickets_and_stays
             JobOutcome::Done {
                 summary: "done".to_owned(),
                 head: "h".to_owned(),
+                usage: None,
             },
         )
         .await
@@ -1091,6 +1099,7 @@ async fn the_queue_runs_rework_on_tickets_in_flight_before_new_tickets_and_stays
             JobOutcome::Done {
                 summary: "x".to_owned(),
                 head: "h".to_owned(),
+                usage: None,
             },
         )
         .await
@@ -1138,6 +1147,7 @@ async fn claiming_a_job_mints_a_scoped_token_that_dies_with_the_job() {
             JobOutcome::Done {
                 summary: "done".to_owned(),
                 head: "abc123".to_owned(),
+                usage: None,
             },
         )
         .await

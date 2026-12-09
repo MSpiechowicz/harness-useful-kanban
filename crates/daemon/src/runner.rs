@@ -284,11 +284,16 @@ impl Session {
                 Ok(())
             }
             RunnerMessage::Done {
-                job_id, head, summary, ..
+                job_id,
+                head,
+                summary,
+                usage,
+                ..
             } => {
                 let outcome = JobOutcome::Done {
                     summary: cut(summary, MAX_RESULT_BYTES),
                     head: cut(head, MAX_HEAD_BYTES),
+                    usage,
                 };
 
                 self.on_end(job_id, outcome).await

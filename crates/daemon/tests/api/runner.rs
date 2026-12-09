@@ -728,6 +728,53 @@ async fn closing_the_socket_fails_the_running_job_as_the_daemons_doing() {
 }
 
 #[tokio::test]
+async fn the_done_frames_usage_lands_on_the_job_and_in_the_activity_log() {
+    let daemon = daemon();
+    let mut client = runner(daemon.listen().await).await;
+    let ticket = ticket_at(&daemon, "dev").await;
+    let running = dispatch(&daemon, ticket).await;
+    next(&mut client).await.unwrap();
+
+    send(
+        &mut client,
+        &json!({
+            "type": "done", "job_id": running.id, "branch": "kanban/1", "head": "abc", "summary": "ok",
+            "usage": { "input_tokens": 10, "output_tokens": 2, "cost_usd": 0.25, "turns": 3, "duration_ms": 1200 }
+        }),
+    )
+    .await;
+    until_state(&daemon, running.id, "done").await;
+
+    // The job row carries it (design 12: cost is tracked).
+    let done_job = job(&daemon, running.id).await;
+    assert_eq!(
+        done_job["usage"],
+        json!({ "input_tokens": 10, "output_tokens": 2, "cost_usd": 0.25, "turns": 3, "duration_ms": 1200 })
+    );
+
+    // And the activity row's embedded job, so the ticket timeline shows it.
+    let rows = activity(&daemon, ticket).await;
+    let done = rows
+        .iter()
+        .find(|row| row["kind"] == "job.done")
+        .expect("a job.done row");
+    assert_eq!(done["data"]["job"]["usage"]["cost_usd"], 0.25);
+    assert_eq!(done["data"]["job"]["usage"]["duration_ms"], 1200);
+
+    // A done frame without usage (an older runner) leaves it out.
+    let second_ticket = ticket_at(&daemon, "dev").await;
+    let second = dispatch(&daemon, second_ticket).await;
+    next(&mut client).await.unwrap();
+    send(
+        &mut client,
+        &json!({ "type": "done", "job_id": second.id, "branch": "kanban/2", "head": "def", "summary": "ok" }),
+    )
+    .await;
+    until_state(&daemon, second.id, "done").await;
+    assert!(job(&daemon, second.id).await.get("usage").is_none());
+}
+
+#[tokio::test]
 async fn a_job_that_already_ended_is_not_failed_by_the_disconnect() {
     let daemon = daemon();
     let mut client = runner(daemon.listen().await).await;

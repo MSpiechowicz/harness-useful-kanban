@@ -21,11 +21,14 @@ pub enum RunnerMessage {
     /// Something the job's agent did.
     Event { job_id: i64, event: JobEvent },
     /// The job finished on `branch`, which now points at `head`; `summary` is the agent's closing words.
+    /// `usage` is what the whole run cost, when the CLI reports it; additive, so an older peer sends none.
     Done {
         job_id: i64,
         branch: String,
         head: String,
         summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
     },
     /// The job failed, or the runner cannot run it.
     Error { job_id: i64, message: String },
@@ -116,6 +119,42 @@ pub struct JobStart {
     /// sends none).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mcp_token: String,
+}
+
+/// What a whole run cost, as the CLI reports it (design 12: tokens, money, duration land in the activity log).
+/// Input counts every kind of input token (fresh, cache writes and cache reads).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+impl JobEvent {
+    /// The usage of a `Usage` event, when this is one.
+    pub fn as_usage(&self) -> Option<Usage> {
+        match self {
+            Self::Usage {
+                input_tokens,
+                output_tokens,
+                cost_usd,
+                turns,
+                duration_ms,
+            } => Some(Usage {
+                input_tokens: *input_tokens,
+                output_tokens: *output_tokens,
+                cost_usd: *cost_usd,
+                turns: *turns,
+                duration_ms: *duration_ms,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// One thing a job's agent did, as the board shows it.
@@ -395,8 +434,29 @@ mod tests {
                 branch: "kanban/12".to_owned(),
                 head: "abc123".to_owned(),
                 summary: "Done.".to_owned(),
+                usage: None,
             }),
             json!({ "type": "done", "job_id": 7, "branch": "kanban/12", "head": "abc123", "summary": "Done." })
+        );
+        // The usage rides along when the CLI reports it, and is left out when it does not.
+        assert_eq!(
+            round_trip(&RunnerMessage::Done {
+                job_id: 7,
+                branch: "kanban/12".to_owned(),
+                head: "abc123".to_owned(),
+                summary: "Done.".to_owned(),
+                usage: Some(Usage {
+                    input_tokens: 10,
+                    output_tokens: 2,
+                    cost_usd: Some(0.25),
+                    turns: Some(3),
+                    duration_ms: Some(1200),
+                }),
+            }),
+            json!({
+                "type": "done", "job_id": 7, "branch": "kanban/12", "head": "abc123", "summary": "Done.",
+                "usage": { "input_tokens": 10, "output_tokens": 2, "cost_usd": 0.25, "turns": 3, "duration_ms": 1200 }
+            })
         );
         assert_eq!(
             round_trip(&RunnerMessage::Error {
