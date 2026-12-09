@@ -306,8 +306,12 @@ Milestones follow [design.md](design.md) section 15.
       service-level failure is now `ApiError::Internal` instead of a bare 500. Tests: `tests/api/mcp.rs` — 405 with
       `Allow` and JSON body, 406, 413, and a new 415 (a body not declared `application/json`) all assert the
       `{"error", "message"}` shape
-- [ ] Tests for a chunked body over the limit and for a cookie on `/mcp/` sub-paths; both verified by hand only (MCP
-      security review)
+- [x] Tests for a chunked body over the limit and for a cookie on `/mcp/` sub-paths; both verified by hand only (MCP
+      security review). Delivered 2026-12-09: `tests/api/mcp.rs` gained
+      `a_chunked_body_over_the_limit_is_refused_and_a_small_chunked_one_is_answered` (100 KiB in 1 KiB chunks with no
+      content-length → 413 `payload_too_large` in the API's JSON shape; a small chunked ping → 200) and
+      `a_session_cookie_is_refused_on_mcp_sub_paths_too` (a session cookie on `POST`/`GET /mcp/deeper`, with or without
+      the CSRF header → 401 `unauthorized`; the bearer alone on a sub-path → 404 `not_found`, never the board)
 - [x] The `/mcp` Origin check accepts any port on localhost; consider requiring the listen port (MCP security
       review). Delivered 2026-12-09: `Auth::mcp_origin_allowed` — a present `Origin` on `/mcp` must name a loopback
       host or the listen address on the port the daemon listens on (an origin without a port counts as the scheme's

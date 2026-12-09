@@ -148,6 +148,34 @@ async fn a_session_cookie_is_not_enough() {
 }
 
 #[tokio::test]
+async fn a_session_cookie_is_refused_on_mcp_sub_paths_too() {
+    let daemon = Daemon::new();
+    let session = daemon.sign_in().await;
+    let cookie = format!("harness_kanban={session}");
+
+    // A cookie never authenticates anything under /mcp/, with or without the CSRF header — only the bearer does.
+    for (method, uri) in [("POST", "/mcp/deeper"), ("GET", "/mcp/deeper")] {
+        let with_csrf = daemon
+            .send(mcp_with(
+                request(method, uri)
+                    .header(COOKIE, &cookie)
+                    .header("x-harness-kanban", "1"),
+            ))
+            .await;
+
+        assert_eq!(with_csrf.status(), StatusCode::UNAUTHORIZED, "{method} {uri}");
+        assert_eq!(json_body(with_csrf).await["error"], "unauthorized", "{method} {uri}");
+    }
+
+    // The bearer on a sub-path is judged by it alone (and the path itself is no route: 404, not the board).
+    let bearer = daemon
+        .send(mcp_with(authed("POST", "/mcp/deeper").header(COOKIE, &cookie)))
+        .await;
+    assert_eq!(bearer.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json_body(bearer).await["error"], "not_found");
+}
+
+#[tokio::test]
 async fn a_foreign_host_or_origin_is_refused() {
     let daemon = Daemon::new();
 
@@ -278,6 +306,43 @@ async fn a_body_over_the_limit_is_refused() {
 
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(json_body(response).await["error"], "payload_too_large");
+}
+
+#[tokio::test]
+async fn a_chunked_body_over_the_limit_is_refused_and_a_small_chunked_one_is_answered() {
+    use futures_util::stream;
+
+    let daemon = Daemon::new();
+    let chunked = |chunks: usize| {
+        let chunk = vec![b'x'; 1024];
+        authed("POST", "/mcp")
+            .header(ACCEPT, ACCEPT_BOTH)
+            .header("content-type", "application/json")
+            .header("transfer-encoding", "chunked")
+            .body(axum::body::Body::from_stream(stream::iter(
+                (0..chunks).map(move |_| Ok::<_, std::io::Error>(chunk.clone())),
+            )))
+            .unwrap()
+    };
+
+    // 100 KiB in 1 KiB chunks, no content-length: over the 64 KiB limit, refused in the API's error shape.
+    let response = daemon.send(chunked(100)).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(json_body(response).await["error"], "payload_too_large");
+
+    // A chunked body under the limit is answered like any other.
+    let ping = rpc("ping", json!({})).to_string();
+    let small = authed("POST", "/mcp")
+        .header(ACCEPT, ACCEPT_BOTH)
+        .header("content-type", "application/json")
+        .header("transfer-encoding", "chunked")
+        .body(axum::body::Body::from_stream(stream::iter(vec![
+            Ok::<_, std::io::Error>(ping.into_bytes()),
+        ])))
+        .unwrap();
+    let response = daemon.send(small).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(json_body(response).await["result"].is_object());
 }
 
 #[tokio::test]
