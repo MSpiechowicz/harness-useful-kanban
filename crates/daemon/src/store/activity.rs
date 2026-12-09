@@ -142,6 +142,15 @@ pub(super) fn prune_retention(conn: &Connection, days: Option<u32>) -> Result<Pr
     })
 }
 
+/// Every row, oldest first — the export behind Settings → Data.
+pub(super) fn all(conn: &Connection) -> Result<Vec<Activity>, StoreError> {
+    let mut statement = conn.prepare(&format!("SELECT {ACTIVITY_COLUMNS} FROM activity ORDER BY id ASC"))?;
+
+    Ok(statement
+        .query_map([], |row| activity_from_row(row, 0))?
+        .collect::<Result<_, _>>()?)
+}
+
 /// A page of rows newest first, from below `before`, for one ticket or all.
 pub(super) fn page(conn: &Connection, query: ActivityQuery) -> Result<ActivityPage, StoreError> {
     let mut statement = conn.prepare(&format!(

@@ -351,7 +351,12 @@ Milestones follow [design.md](design.md) section 15.
       prunes at start and hourly (`retention::spawn_pruner`), both logged as `retention.pruned` with the count and
       cutoff when rows went, and the change itself as `retention.updated`. Tests: `tests/startup/db.rs` migration
       twenty, `tests/api/data.rs`, the Data settings tests. Export stays open below.
-- [ ] Export the activity log (JSON, CSV) from Settings → Data (WS, design 12)
+- [x] Export the activity log (JSON, CSV) from Settings → Data (WS, design 12). Delivered 2026-12-09:
+      `GET /api/activity/export?format=json|csv` returns the whole log oldest first as a file download
+      (`Content-Disposition: attachment`, `activity-<utc>.json`/`.csv`; unknown format is a 400; token required).
+      CSV is RFC 4180 (header row, cells with comma/quote/line break quoted with doubled quotes); JSON is
+      `{"items": […]}` like the paged feed. Settings → Data has an Export group with JSON/CSV links. Tests:
+      `tests/api/activity.rs` export cases, `csv_cell`/`render_csv` unit tests, the Data settings tests.
 - [x] Section-12 fields in activity (who, where, cost, secrets used, links) in `data` or later migrations (WS).
       Delivered 2026-12-09 for cost, the one field that was missing: the runner now sends the run's final `usage`
       (input/output tokens, cost_usd, turns, duration_ms) with the `done` frame (protocol `Usage`, additive — an

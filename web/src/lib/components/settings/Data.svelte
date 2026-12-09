@@ -108,9 +108,18 @@
       </SettingRow>
     </SettingsGroup>
 
+    <SettingsGroup title="Export">
+      <SettingRow label="Activity log" description="The whole log, oldest first, as a file download." control={false} layout="value">
+        <div class="flex gap-2">
+          <a class="btn btn-sm" href="/api/activity/export?format=json" download>JSON</a>
+          <a class="btn btn-sm" href="/api/activity/export?format=csv" download>CSV</a>
+        </div>
+      </SettingRow>
+    </SettingsGroup>
+
     <p class="text-xs text-fg-3">
       The token file is 0600 on Unix; <code class="font-mono">harness-useful-kanban token</code> prints the token.
-      The activity log is append-only except for the retention prune — export is not available yet.
+      The activity log is append-only except for the retention prune above.
     </p>
   {/if}
 </section>

@@ -253,6 +253,22 @@ describe('Data settings', () => {
     expect(screen.getByText(/append-only/i)).toBeInTheDocument();
   });
 
+  it('offers the activity log as a JSON or CSV download', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) =>
+        path === '/api/data'
+          ? jsonResponse(DATA)
+          : jsonResponse({ error: 'not-found', message: 'no stub' }, 404),
+      ),
+    );
+
+    render(Data);
+
+    expect(await screen.findByRole('link', { name: 'JSON' })).toHaveAttribute('href', '/api/activity/export?format=json');
+    expect(screen.getByRole('link', { name: 'CSV' })).toHaveAttribute('href', '/api/activity/export?format=csv');
+  });
+
   it('saves the retention when it changes', async () => {
     const calls: { method: string; path: string; body: unknown }[] = [];
     vi.stubGlobal(

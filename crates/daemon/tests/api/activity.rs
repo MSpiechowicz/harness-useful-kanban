@@ -1,9 +1,11 @@
 //! The append-only activity log and its paging.
 
+use axum::http::StatusCode;
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::support::{Daemon, authed, json_body, without_body};
+use crate::support::{Daemon, authed, json_body, request, text_body, without_body};
 
 async fn page(daemon: &Daemon, query: &str) -> Value {
     let response = daemon
@@ -100,4 +102,76 @@ async fn the_database_refuses_to_change_a_logged_row_and_leaves_deletes_to_the_r
         .query_row("SELECT COUNT(*) FROM activity", [], |row| row.get(0))
         .unwrap();
     assert_eq!(left, 0);
+}
+
+async fn export(daemon: &Daemon, query: &str) -> (StatusCode, axum::http::HeaderMap, String) {
+    let response = daemon
+        .send(without_body(authed("GET", &format!("/api/activity/export{query}"))))
+        .await;
+    let status = response.status();
+    let headers = response.headers().clone();
+
+    (status, headers, text_body(response).await)
+}
+
+#[tokio::test]
+async fn the_export_returns_every_row_oldest_first_as_json_by_default() {
+    let daemon = Daemon::new();
+    daemon.create("First").await;
+    daemon.create("Second").await;
+
+    let (status, headers, body) = export(&daemon, "").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[CONTENT_TYPE], "application/json; charset=utf-8");
+    assert!(
+        headers[CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment; filename=\"activity-")
+    );
+    assert!(headers[CONTENT_DISPOSITION].to_str().unwrap().ends_with(".json\""));
+
+    let page: Value = serde_json::from_str(&body).unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], 1);
+    assert_eq!(items[1]["id"], 2);
+    assert_eq!(items[0]["kind"], "ticket.created");
+    assert_eq!(items[1]["summary"], "Created #2 \"Second\"");
+}
+
+#[tokio::test]
+async fn the_export_renders_csv_with_a_header_and_escaped_cells() {
+    let daemon = Daemon::new();
+    let title = "Login, \"with extras\"";
+    daemon.create(title).await;
+
+    let (status, headers, body) = export(&daemon, "?format=csv").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[CONTENT_TYPE], "text/csv; charset=utf-8");
+    assert!(headers[CONTENT_DISPOSITION].to_str().unwrap().ends_with(".csv\""));
+
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines[0], "id,at,ticket_id,kind,actor,station,round,summary,data");
+    assert_eq!(lines.len(), 2);
+    // The summary holds a comma and quotes, so its cell is quoted with the quotes doubled (RFC 4180).
+    let summary = format!("Created #1 \"{title}\"");
+    let escaped = format!("\"{}\"", summary.replace('"', "\"\""));
+    assert!(lines[1].contains(&escaped), "expected {escaped} in {}", lines[1]);
+    assert!(lines[1].starts_with("1,"), "{}", lines[1]);
+    assert!(lines[1].ends_with(",{}"), "{}", lines[1]);
+}
+
+#[tokio::test]
+async fn the_export_refuses_an_unknown_format_and_needs_the_token() {
+    let daemon = Daemon::new();
+
+    let (status, _, body) = export(&daemon, "?format=xml").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("format must be json or csv"), "{body}");
+
+    let response = daemon.send(without_body(request("GET", "/api/activity/export"))).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

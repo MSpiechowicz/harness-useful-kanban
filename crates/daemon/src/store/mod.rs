@@ -683,6 +683,11 @@ impl Store {
         self.run(move |conn, _| activity::page(conn, query)).await
     }
 
+    /// Every activity row, oldest first — the export behind Settings → Data.
+    pub async fn all_activity(&self) -> Result<Vec<Activity>, StoreError> {
+        self.run(|conn, _| activity::all(conn)).await
+    }
+
     /// As [`Self::activity`] for one ticket, or [`StoreError::NotFound`] when it does not exist.
     pub async fn ticket_activity(
         &self,
