@@ -40,6 +40,9 @@ use crate::store::activity::NewActivity;
 /// How many missed rows an event stream replays before it asks the board to reload instead.
 pub const REPLAY_CAP: usize = 500;
 
+/// The longest activity retention in days (Settings → Data): 100 years. None keeps the log forever.
+pub const MAX_RETENTION_DAYS: u32 = 36_500;
+
 /// Why a store call failed.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -741,6 +744,83 @@ impl Store {
     /// stored.
     pub async fn set_preferences(&self, update: PreferencesUpdate) -> Result<Preferences, StoreError> {
         self.run(move |conn, _| preferences::set(conn, update)).await
+    }
+
+    /// The activity retention in days (Settings → Data); none when it is not set, which keeps the log forever.
+    pub async fn retention_days(&self) -> Result<Option<u32>, StoreError> {
+        self.run(|conn, _| preferences::retention_days(conn)).await
+    }
+
+    /// Sets the activity retention in days (none keeps the log forever), logged as `actor`'s `retention.updated`,
+    /// and prunes at once — the prune is logged as the daemon's `retention.pruned` when rows went. Returns how many
+    /// rows the prune deleted.
+    pub async fn set_retention(&self, actor: Actor, days: Option<u32>) -> Result<u64, StoreError> {
+        if let Some(days) = days
+            && (days == 0 || days > MAX_RETENTION_DAYS)
+        {
+            return Err(StoreError::Conflict(format!(
+                "retention_days must be null or 1 to {MAX_RETENTION_DAYS} days, not {days}"
+            )));
+        }
+
+        self.run(move |conn, hub| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+            preferences::set_retention_days(&tx, days)?;
+
+            let updated = activity::insert(
+                &tx,
+                now_millis(),
+                &NewActivity {
+                    actor,
+                    ticket_id: None,
+                    kind: "retention.updated",
+                    station: None,
+                    round: None,
+                    summary: match days {
+                        Some(days) => format!("Set the activity retention to {days} days"),
+                        None => "Set the activity retention to keep forever".to_owned(),
+                    },
+                    data: json!({ "retention_days": days }),
+                },
+            )?;
+
+            let pruned = activity::prune_retention(&tx, days)?;
+
+            tx.commit()?;
+
+            hub.publish(ActivityEvent {
+                activity: updated,
+                ticket: None,
+            });
+
+            if let Some(event) = pruned.event {
+                hub.publish(event);
+            }
+
+            Ok(pruned.deleted)
+        })
+        .await
+    }
+
+    /// Prunes the activity rows past the stored retention (nothing when none is set), logged as the daemon's
+    /// `retention.pruned` when rows went. Runs at daemon start and then periodically. Returns how many rows went.
+    pub async fn prune_activity(&self) -> Result<u64, StoreError> {
+        self.run(move |conn, hub| {
+            let days = preferences::retention_days(conn)?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+            let pruned = activity::prune_retention(&tx, days)?;
+
+            tx.commit()?;
+
+            if let Some(event) = pruned.event {
+                hub.publish(event);
+            }
+
+            Ok(pruned.deleted)
+        })
+        .await
     }
 
     /// Stores a session (by the hash of its id) that lasts until `expires_at`, and prunes the expired ones.

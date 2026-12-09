@@ -227,17 +227,20 @@ describe('Projects settings', () => {
 });
 
 describe('Data settings', () => {
-  it('shows where the daemon keeps its files', async () => {
+  const DATA = {
+    data_dir: '/home/me/.local/share/harness-useful-kanban',
+    database: '/home/me/.local/share/harness-useful-kanban/kanban.sqlite3',
+    token_file: '/home/me/.local/share/harness-useful-kanban/token',
+    config_file: null,
+    retention_days: null,
+  };
+
+  it('shows where the daemon keeps its files and the retention', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (path: string) =>
         path === '/api/data'
-          ? jsonResponse({
-              data_dir: '/home/me/.local/share/harness-useful-kanban',
-              database: '/home/me/.local/share/harness-useful-kanban/kanban.sqlite3',
-              token_file: '/home/me/.local/share/harness-useful-kanban/token',
-              config_file: null,
-            })
+          ? jsonResponse(DATA)
           : jsonResponse({ error: 'not-found', message: 'no stub' }, 404),
       ),
     );
@@ -246,6 +249,37 @@ describe('Data settings', () => {
 
     await waitFor(() => expect(screen.getByText('/home/me/.local/share/harness-useful-kanban/kanban.sqlite3')).toBeInTheDocument());
     expect(screen.getByText('/home/me/.local/share/harness-useful-kanban/token')).toBeInTheDocument();
+    expect(await screen.findByRole('combobox', { name: 'Activity log' })).toHaveTextContent(/keep forever/i);
     expect(screen.getByText(/append-only/i)).toBeInTheDocument();
+  });
+
+  it('saves the retention when it changes', async () => {
+    const calls: { method: string; path: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string, init?: RequestInit) => {
+        if (path === '/api/data' && init?.method === 'GET') {
+          return jsonResponse(DATA);
+        }
+
+        calls.push({
+          method: init?.method ?? 'GET',
+          path,
+          body: init?.body ? JSON.parse(init.body as string) : undefined,
+        });
+
+        return jsonResponse({ ...DATA, retention_days: 30 });
+      }),
+    );
+
+    render(Data);
+
+    await fireEvent.click(await screen.findByRole('combobox', { name: 'Activity log' }));
+    await fireEvent.click(await screen.findByRole('option', { name: '30 days' }));
+
+    await waitFor(() =>
+      expect(calls).toEqual([{ method: 'PUT', path: '/api/data', body: { retention_days: 30 } }]),
+    );
+    expect(await screen.findByRole('combobox', { name: 'Activity log' })).toHaveTextContent('30 days');
   });
 });

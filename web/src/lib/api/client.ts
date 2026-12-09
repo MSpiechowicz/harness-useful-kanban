@@ -5,6 +5,7 @@ import type {
   Comment,
   CommentPage,
   DataInfo,
+  DataUpdate,
   Job,
   JobEventPage,
   JobPage,
@@ -150,6 +151,10 @@ export class ApiClient {
   /** Where the daemon keeps its files: data dir, database, token file, config file. */
   data(): Promise<DataInfo> {
     return this.request('GET', '/api/data');
+  }
+
+  updateData(update: DataUpdate): Promise<DataInfo> {
+    return this.request('PUT', '/api/data', { body: update });
   }
 
   preferences(): Promise<Preferences> {

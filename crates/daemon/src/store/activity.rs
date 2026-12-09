@@ -3,11 +3,14 @@
 use harness_useful_kanban_protocol::Station;
 use rusqlite::types::Type;
 use rusqlite::{Connection, Row, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::tickets::{SUMMARY_COLUMNS, SUMMARY_JOIN, summary_from_row};
 use super::{ActivityQuery, REPLAY_CAP, Replay, StoreError};
-use crate::model::{Activity, ActivityEvent, ActivityPage, TicketSummary, rfc3339};
+use crate::model::{Activity, ActivityEvent, ActivityPage, TicketSummary, now_millis, rfc3339};
+
+/// Milliseconds in a day, for the retention cutoff.
+const MILLIS_PER_DAY: i64 = 86_400_000;
 
 /// Who made a change; the activity log stores it as text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +87,58 @@ pub(super) fn insert(conn: &Connection, at: i64, row: &NewActivity) -> Result<Ac
         round: row.round,
         summary: row.summary.clone(),
         data: row.data.clone(),
+    })
+}
+
+/// Deletes the rows older than `cutoff` (unix millis) and returns how many went. The only delete on the log:
+/// migration 020 dropped the append-only delete trigger for this prune (Settings → Data retention).
+pub(super) fn prune(conn: &Connection, cutoff: i64) -> Result<u64, StoreError> {
+    Ok(conn.execute("DELETE FROM activity WHERE at < ?1", params![cutoff])? as u64)
+}
+
+/// What a retention prune did: how many rows went, and the `retention.pruned` row when any did.
+pub(super) struct Pruned {
+    pub deleted: u64,
+    pub event: Option<ActivityEvent>,
+}
+
+/// Prunes the rows older than `days` days; none prunes nothing (the log is kept forever). When rows went, the
+/// `retention.pruned` row is appended in the same transaction, as the daemon.
+pub(super) fn prune_retention(conn: &Connection, days: Option<u32>) -> Result<Pruned, StoreError> {
+    let Some(days) = days else {
+        return Ok(Pruned {
+            deleted: 0,
+            event: None,
+        });
+    };
+
+    let cutoff = now_millis() - i64::from(days) * MILLIS_PER_DAY;
+    let deleted = prune(conn, cutoff)?;
+
+    if deleted == 0 {
+        return Ok(Pruned { deleted, event: None });
+    }
+
+    let row = insert(
+        conn,
+        now_millis(),
+        &NewActivity {
+            actor: Actor::Daemon,
+            ticket_id: None,
+            kind: "retention.pruned",
+            station: None,
+            round: None,
+            summary: format!("Pruned {deleted} activity rows older than {days} days"),
+            data: json!({ "deleted": deleted, "retention_days": days, "cutoff": rfc3339(cutoff) }),
+        },
+    )?;
+
+    Ok(Pruned {
+        deleted,
+        event: Some(ActivityEvent {
+            activity: row,
+            ticket: None,
+        }),
     })
 }
 

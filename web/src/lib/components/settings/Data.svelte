@@ -3,12 +3,24 @@
   import type { DataInfo } from '$lib/api/types';
 
   import CopyValue from '../ui/CopyValue.svelte';
+  import Select, { type SelectOption } from '../ui/Select.svelte';
   import SettingRow from './SettingRow.svelte';
   import SettingsGroup from './SettingsGroup.svelte';
   import SettingsHeader from './SettingsHeader.svelte';
 
+  const RETENTION_OPTIONS: SelectOption[] = [
+    { value: '', label: 'Keep forever' },
+    { value: '7', label: '7 days' },
+    { value: '30', label: '30 days' },
+    { value: '90', label: '90 days' },
+    { value: '365', label: '365 days' },
+  ];
+
   let data = $state<DataInfo | null>(null);
   let error = $state<string | null>(null);
+  let saving = $state(false);
+
+  const retentionValue = $derived(data === null || data.retention_days === null ? '' : String(data.retention_days));
 
   $effect(() => {
     if (data === null) {
@@ -21,6 +33,29 @@
       data = await api.data();
     } catch (loadError) {
       error = loadError instanceof Error ? loadError.message : 'Could not load the data locations.';
+    }
+  }
+
+  async function saveRetention(value: string): Promise<void> {
+    if (data === null || saving) {
+      return;
+    }
+
+    const days = value === '' ? null : Number(value);
+
+    if (data.retention_days === days) {
+      return;
+    }
+
+    saving = true;
+    error = null;
+
+    try {
+      data = await api.updateData({ retention_days: days });
+    } catch (saveError) {
+      error = saveError instanceof Error ? saveError.message : 'Could not save the retention.';
+    } finally {
+      saving = false;
     }
   }
 </script>
@@ -55,9 +90,27 @@
       </SettingRow>
     </SettingsGroup>
 
+    <SettingsGroup title="Retention">
+      <SettingRow
+        label="Activity log"
+        description="Rows older than this are pruned by the daemon, at start and hourly."
+      >
+        {#snippet children({ id, labelId })}
+          <Select
+            {id}
+            labelledby={labelId}
+            options={RETENTION_OPTIONS}
+            value={retentionValue}
+            disabled={saving}
+            onchange={saveRetention}
+          />
+        {/snippet}
+      </SettingRow>
+    </SettingsGroup>
+
     <p class="text-xs text-fg-3">
       The token file is 0600 on Unix; <code class="font-mono">harness-useful-kanban token</code> prints the token.
-      The activity log is append-only — retention and export are not available yet.
+      The activity log is append-only except for the retention prune — export is not available yet.
     </p>
   {/if}
 </section>

@@ -10,6 +10,8 @@ use crate::model::{ColumnStyle, Preferences, PreferencesUpdate, Theme};
 
 const THEME_KEY: &str = "theme";
 const COLUMNS_KEY: &str = "columns";
+/// The activity retention in days, stored as text; absent means keep forever (Settings → Data).
+const RETENTION_DAYS_KEY: &str = "retention_days";
 
 /// The stored preferences; the theme is `system` and no column has a style until they are set. A stored column style
 /// that is not valid any more is left out.
@@ -47,6 +49,25 @@ pub(super) fn set(conn: &mut Connection, update: PreferencesUpdate) -> Result<Pr
     tx.commit()?;
 
     Ok(stored)
+}
+
+/// The activity retention in days; none when it is not set, which keeps the log forever.
+pub(super) fn retention_days(conn: &Connection) -> Result<Option<u32>, StoreError> {
+    Ok(read(conn, RETENTION_DAYS_KEY)?
+        .and_then(|stored| stored.parse::<u32>().ok())
+        .filter(|days| *days >= 1))
+}
+
+/// Stores the activity retention in days; none removes the setting, so the log is kept forever.
+pub(super) fn set_retention_days(conn: &Connection, days: Option<u32>) -> Result<(), StoreError> {
+    match days {
+        Some(days) => write(conn, RETENTION_DAYS_KEY, &days.to_string()),
+        None => {
+            conn.execute("DELETE FROM preferences WHERE key = ?1", [RETENTION_DAYS_KEY])?;
+
+            Ok(())
+        }
+    }
 }
 
 fn read(conn: &Connection, key: &str) -> Result<Option<String>, StoreError> {

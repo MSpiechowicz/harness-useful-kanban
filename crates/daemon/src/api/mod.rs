@@ -40,7 +40,7 @@ pub fn routes() -> Router<AppState> {
         .route("/squad/import", post(squad::import))
         .route("/project", get(project::show).put(project::update))
         .route("/project/import", post(project::import))
-        .route("/data", get(data::show))
+        .route("/data", get(data::show).put(data::update))
         .route("/preferences", get(preferences::show).put(preferences::update))
         .route("/events", get(sse::stream))
 }

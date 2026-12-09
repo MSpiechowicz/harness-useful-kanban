@@ -2,6 +2,7 @@
 
 mod activity;
 mod auth;
+mod data;
 mod events;
 mod forge;
 mod forge_gitea;

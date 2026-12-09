@@ -106,6 +106,9 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         .with_config_file(config.config_file.clone())
         .with_data_dir(config.data_dir.clone());
 
+    // Prune the activity log past the stored retention — at start and then hourly (Settings → Data).
+    let pruner = crate::retention::spawn_pruner(state.clone());
+
     // Watch open PRs on an API forge until the daemon stops — by webhook when the forge can reach the daemon, and
     // every 10 s regardless, since a webhook may be lost or the secret unconfigured.
     let poller = if crate::forge::flow::has_api_forge(&state) {
@@ -139,6 +142,8 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
             shutdown.trigger();
         })
         .await?;
+
+    pruner.abort();
 
     if let Some(poller) = poller {
         poller.abort();

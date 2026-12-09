@@ -344,7 +344,14 @@ Milestones follow [design.md](design.md) section 15.
 
 ## Data
 
-- [ ] Retention (Settings → Data): needs a migration that relaxes the append-only triggers on `activity` (WS risks)
+- [x] Retention (Settings → Data): needs a migration that relaxes the append-only triggers on `activity` (WS risks).
+      Delivered 2026-12-09: migration 020 drops the `activity_no_delete` trigger (the update one stays), the setting
+      lives in the `preferences` table (`retention_days`, null = keep forever) and is shown and changed on Settings →
+      Data (`GET`/`PUT /api/data`, 1..=36500 days or null, a 400 changes nothing); `PUT` prunes at once and the daemon
+      prunes at start and hourly (`retention::spawn_pruner`), both logged as `retention.pruned` with the count and
+      cutoff when rows went, and the change itself as `retention.updated`. Tests: `tests/startup/db.rs` migration
+      twenty, `tests/api/data.rs`, the Data settings tests. Export stays open below.
+- [ ] Export the activity log (JSON, CSV) from Settings → Data (WS, design 12)
 - [x] Section-12 fields in activity (who, where, cost, secrets used, links) in `data` or later migrations (WS).
       Delivered 2026-12-09 for cost, the one field that was missing: the runner now sends the run's final `usage`
       (input/output tokens, cost_usd, turns, duration_ms) with the `done` frame (protocol `Usage`, additive — an

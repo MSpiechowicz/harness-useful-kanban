@@ -78,20 +78,26 @@ async fn the_log_can_be_narrowed_to_one_ticket() {
 }
 
 #[tokio::test]
-async fn the_database_refuses_to_change_or_remove_a_logged_row() {
+async fn the_database_refuses_to_change_a_logged_row_and_leaves_deletes_to_the_retention_prune() {
     let daemon = Daemon::new();
     daemon.create("Logged").await;
 
     let conn = Connection::open(daemon.dir.path().join("kanban.sqlite3")).unwrap();
 
+    // The update trigger stays; migration 020 dropped the delete trigger for the retention prune.
     let update = conn.execute("UPDATE activity SET summary = 'rewritten' WHERE id = 1", []);
     assert!(update.is_err());
-
-    let delete = conn.execute("DELETE FROM activity WHERE id = 1", []);
-    assert!(delete.is_err());
 
     let summary: String = conn
         .query_row("SELECT summary FROM activity WHERE id = 1", [], |row| row.get(0))
         .unwrap();
     assert_ne!(summary, "rewritten");
+
+    let delete = conn.execute("DELETE FROM activity WHERE id = 1", []);
+    assert!(delete.is_ok());
+
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM activity", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
 }

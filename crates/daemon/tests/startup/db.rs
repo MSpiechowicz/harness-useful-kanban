@@ -140,7 +140,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 19);
+    assert_eq!(db::supported_version(), 20);
 }
 
 #[test]
@@ -1061,4 +1061,61 @@ fn migration_nineteen_adds_the_runner_column_to_jobs() {
         .query_row("SELECT runner FROM jobs WHERE id = 1", [], |row| row.get(0))
         .unwrap();
     assert_eq!(runner, "gpu-box");
+}
+
+#[test]
+fn migration_twenty_relaxes_the_activity_delete_trigger_but_not_the_update_one() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+        include_str!("../../src/db/migrations/006_spec.sql"),
+        include_str!("../../src/db/migrations/007_stations.sql"),
+        include_str!("../../src/db/migrations/008_route.sql"),
+        include_str!("../../src/db/migrations/009_roles.sql"),
+        include_str!("../../src/db/migrations/010_squad.sql"),
+        include_str!("../../src/db/migrations/011_labels.sql"),
+        include_str!("../../src/db/migrations/012_limits.sql"),
+        include_str!("../../src/db/migrations/013_job_tokens.sql"),
+        include_str!("../../src/db/migrations/014_env.sql"),
+        include_str!("../../src/db/migrations/015_prs.sql"),
+        include_str!("../../src/db/migrations/016_comments.sql"),
+        include_str!("../../src/db/migrations/017_project.sql"),
+        include_str!("../../src/db/migrations/018_usage.sql"),
+        include_str!("../../src/db/migrations/019_runner.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO activity (at, ticket_id, kind, actor, summary, data) VALUES (1, NULL, 'test', 'daemon', 'row', '{}')",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 19).unwrap();
+
+    // At version 19 the log is append-only: the delete is refused.
+    assert!(old.execute("DELETE FROM activity", []).is_err());
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    // Migration 020 dropped the delete trigger for the retention prune; the update one stays.
+    conn.execute("DELETE FROM activity", []).unwrap();
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM activity", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+    conn.execute(
+        "INSERT INTO activity (at, ticket_id, kind, actor, summary, data) VALUES (2, NULL, 'test', 'daemon', 'row', '{}')",
+        [],
+    )
+    .unwrap();
+    assert!(conn.execute("UPDATE activity SET summary = 'x'", []).is_err());
 }

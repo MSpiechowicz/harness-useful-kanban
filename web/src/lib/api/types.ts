@@ -292,12 +292,19 @@ export interface ProjectPayload {
   webhook_secret?: string;
 }
 
-/** `GET /api/data`: where the daemon keeps its files. */
+/** `GET /api/data`: where the daemon keeps its files, and the activity retention. */
 export interface DataInfo {
   data_dir: string;
   database: string;
   token_file: string;
   config_file: string | null;
+  /** How many days of activity are kept; null keeps the log forever. */
+  retention_days: number | null;
+}
+
+/** The body of `PUT /api/data`: the activity retention in days; null keeps the log forever. */
+export interface DataUpdate {
+  retention_days: number | null;
 }
 
 /** The payload of one SSE event: the new activity row and the ticket it changed. */
