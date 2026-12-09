@@ -1,7 +1,8 @@
 //! The `prs` table: one pull request per ticket on a forge adapter (design 10), opened at `awaiting_approval` and
 //! watched by the poller until the forge merges or closes it.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::db::{Connection, OptionalExtension};
+use crate::params;
 
 use super::StoreError;
 

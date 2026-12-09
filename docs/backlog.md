@@ -256,7 +256,17 @@ Milestones follow [design.md](design.md) section 15.
       `tests/api/users.rs`, `tests/startup/db.rs` migration twenty-one, `tests/startup/binary.rs` user commands,
       `web` SignIn tests, `password.rs` unit tests. Still open: activity rows do not name the user yet, and there
       is no Users settings page.
-- [ ] Team databases: the board store on PostgreSQL, MongoDB / DocumentDB or libSQL instead of SQLite (WS, design 12)
+- [ ] Team databases: the board store on PostgreSQL and MongoDB / DocumentDB instead of SQLite (WS, design 12).
+      The libSQL slice is delivered — see the checked item below.
+- [x] Team databases, the libSQL slice: the board store on a remote libSQL database (`libsql://` / `https://`,
+      plain `http://` on loopback only) instead of the local SQLite file (WS, design 12). Delivered 2026-12-09:
+      `db::Backend` picks the local file (the default, unchanged) or a remote libSQL URL from `[database] url` /
+      `HARNESS_KANBAN_DATABASE_URL`, with the token from `HARNESS_KANBAN_DATABASE_TOKEN` or an `env://NAME`
+      reference in the file; one rusqlite-shaped `db::Connection` API serves both drivers, so the whole store runs
+      on either. `GET /api/data` reports `database_kind`, the redacted location and `database_reachable`.
+      Tests: `tests/team/main.rs` against a real libSQL server when `HARNESS_KANBAN_TEAM_LIBSQL_URL` is set (the
+      `team-backends` CI job starts one), endpoint rules and config resolution in `tests/startup`, the
+      `db::endpoint` unit tests.
 - [ ] CLI container images (WS, design 14)
 - [ ] `release.yml`, `.releaserc.json`, `set-version.ts`, install scripts (WS, design 14)
 - [x] Settings pages other than Appearance: Squad, MCP servers, Projects, Data (WS, design 11). Delivered

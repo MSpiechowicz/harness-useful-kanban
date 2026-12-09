@@ -13,6 +13,8 @@ fn run(args: &[&str], env: &[(&str, &str)]) -> Output {
         "HARNESS_KANBAN_LISTEN",
         "HARNESS_KANBAN_DATA_DIR",
         "HARNESS_KANBAN_TOKEN",
+        "HARNESS_KANBAN_DATABASE_URL",
+        "HARNESS_KANBAN_DATABASE_TOKEN",
     ] {
         command.env_remove(name);
     }
@@ -260,14 +262,14 @@ fn serve_fails_the_jobs_that_were_running_when_the_daemon_last_stopped() {
     seeded
         .execute(
             "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
-            [],
+            (),
         )
         .unwrap();
     seeded
         .execute(
             "INSERT INTO jobs (ticket_id, station, role, round, attempt, seat, harness, state, created_at, started_at, updated_at)
              VALUES (1, 'dev', 'backend', 0, 1, 'backend-1', 'claude', 'running', 1, 1, 1)",
-            [],
+            (),
         )
         .unwrap();
     drop(seeded);
@@ -495,4 +497,24 @@ fn the_user_add_and_list_commands_manage_board_users() {
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("empty"));
+}
+
+#[test]
+fn serve_refuses_an_invalid_team_database_url_and_names_the_problem() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+
+    let output = run(
+        &["serve", "--listen", "127.0.0.1:0", "--data-dir", data.to_str().unwrap()],
+        &[("HARNESS_KANBAN_DATABASE_URL", "postgres://db/team")],
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.contains("team database"), "{stderr}");
+    assert!(stderr.contains("libsql://"), "{stderr}");
+    assert!(
+        !data.join("kanban.sqlite3").exists(),
+        "it refused before opening any database"
+    );
 }

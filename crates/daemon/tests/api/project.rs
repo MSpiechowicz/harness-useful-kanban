@@ -298,4 +298,6 @@ async fn the_data_endpoint_names_the_files_in_the_data_dir() {
     assert_eq!(body["database"], data_dir.join("kanban.sqlite3").display().to_string());
     assert_eq!(body["token_file"], data_dir.join("token").display().to_string());
     assert_eq!(body["config_file"], Value::Null);
+    assert_eq!(body["database_kind"], "local");
+    assert_eq!(body["database_reachable"], true);
 }

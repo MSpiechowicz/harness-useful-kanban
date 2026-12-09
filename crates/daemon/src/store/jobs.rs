@@ -6,12 +6,13 @@
 use std::error::Error;
 use std::str::FromStr;
 
+use crate::db::{Connection, OptionalExtension, Row, TransactionBehavior};
+use crate::params;
 use harness_useful_kanban_protocol::runner::Limits;
 use harness_useful_kanban_protocol::{
     AgentConfig, Effort, Harness, JobKey, Role, Runtime, RuntimeKind, Station, Usage,
 };
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::json;
 
 use super::activity::{self, Actor, NewActivity};
@@ -32,18 +33,23 @@ pub(super) struct Changed {
 }
 
 /// Reads a text column and parses it; a value the database should never hold is a conversion error.
-pub(super) fn parsed<T>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
+pub(super) fn parsed<T>(row: &Row<'_>, index: usize) -> crate::db::Result<T>
 where
     T: FromStr,
     T::Err: Error + Send + Sync + 'static,
 {
     let text: String = row.get(index)?;
 
-    text.parse()
-        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(error)))
+    text.parse().map_err(|error| {
+        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+            index,
+            Type::Text,
+            Box::new(error),
+        ))
+    })
 }
 
-fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
+fn job_from_row(row: &Row<'_>) -> crate::db::Result<Job> {
     let ticket_id: i64 = row.get(1)?;
     let station: Station = parsed(row, 2)?;
     let round: i64 = row.get(4)?;
@@ -60,14 +66,35 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let usage: Option<Usage> = usage
         .map(|text| serde_json::from_str(&text))
         .transpose()
-        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(23, Type::Text, Box::new(error)))?;
+        .map_err(|error| {
+            crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                23,
+                Type::Text,
+                Box::new(error),
+            ))
+        })?;
 
-    let agent: AgentConfig = serde_json::from_str(&agent)
-        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(20, Type::Text, Box::new(error)))?;
-    let limits: Limits = serde_json::from_str(&limits)
-        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(21, Type::Text, Box::new(error)))?;
-    let env: std::collections::BTreeMap<String, String> = serde_json::from_str(&env)
-        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(22, Type::Text, Box::new(error)))?;
+    let agent: AgentConfig = serde_json::from_str(&agent).map_err(|error| {
+        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+            20,
+            Type::Text,
+            Box::new(error),
+        ))
+    })?;
+    let limits: Limits = serde_json::from_str(&limits).map_err(|error| {
+        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+            21,
+            Type::Text,
+            Box::new(error),
+        ))
+    })?;
+    let env: std::collections::BTreeMap<String, String> = serde_json::from_str(&env).map_err(|error| {
+        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+            22,
+            Type::Text,
+            Box::new(error),
+        ))
+    })?;
 
     Ok(Job {
         id: row.get(0)?,
@@ -87,8 +114,13 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         model: row.get(8)?,
         effort: effort
             .map(|text| {
-                text.parse()
-                    .map_err(|error| rusqlite::Error::FromSqlConversionFailure(17, Type::Text, Box::new(error)))
+                text.parse().map_err(|error| {
+                    crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                        17,
+                        Type::Text,
+                        Box::new(error),
+                    ))
+                })
             })
             .transpose()?,
         runtime: parsed(row, 18)?,
@@ -215,7 +247,7 @@ pub(super) fn resume(
 
     let busy: Vec<String> = conn
         .prepare("SELECT seat FROM jobs WHERE state = 'running' AND seat IS NOT NULL")?
-        .query_map([], |row| row.get(0))?
+        .query_map((), |row| row.get(0))?
         .collect::<Result<_, _>>()?;
 
     let Some(seat) = seat_ids(job.role, squad.role(job.role).seats).find(|seat| !busy.contains(seat)) else {
@@ -479,7 +511,7 @@ pub(super) fn claim_next(
 
     let busy: Vec<String> = tx
         .prepare("SELECT seat FROM jobs WHERE state = 'running' AND seat IS NOT NULL")?
-        .query_map([], |row| row.get(0))?
+        .query_map((), |row| row.get(0))?
         .collect::<Result<_, _>>()?;
 
     let queued: Vec<(i64, i64, Role, String, RuntimeKind)> = tx
@@ -488,7 +520,7 @@ pub(super) fn claim_next(
              WHERE state = 'queued'
              ORDER BY EXISTS(SELECT 1 FROM jobs other WHERE other.ticket_id = jobs.ticket_id AND other.id != jobs.id) DESC, id",
         )?
-        .query_map([], |row| {
+        .query_map((), |row| {
             Ok((row.get(0)?, row.get(1)?, parsed(row, 2)?, row.get(3)?, parsed(row, 4)?))
         })?
         .collect::<Result<_, _>>()?;
@@ -582,7 +614,7 @@ pub(super) fn fail_running(
         .prepare(&format!(
             "SELECT {JOB_COLUMNS} FROM jobs WHERE state = 'running' ORDER BY id"
         ))?
-        .query_map([], job_from_row)?
+        .query_map((), job_from_row)?
         .collect::<Result<_, _>>()?;
 
     let mut failed = Vec::new();
@@ -655,12 +687,12 @@ pub(super) fn squad_status(conn: &Connection, squad: &Squad) -> Result<SquadStat
         .prepare(&format!(
             "SELECT {JOB_COLUMNS} FROM jobs WHERE state = 'running' ORDER BY id"
         ))?
-        .query_map([], job_from_row)?
+        .query_map((), job_from_row)?
         .collect::<Result<_, _>>()?;
 
     let waiting: Vec<(String, i64)> = conn
         .prepare("SELECT role, COUNT(*) FROM jobs WHERE state = 'queued' GROUP BY role")?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
 
     let roles = Role::ALL

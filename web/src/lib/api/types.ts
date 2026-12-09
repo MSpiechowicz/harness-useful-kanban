@@ -310,7 +310,12 @@ export interface ProjectPayload {
 /** `GET /api/data`: where the daemon keeps its files, and the activity retention. */
 export interface DataInfo {
   data_dir: string;
+  /** The database: its file path when local, the redacted URL when a libSQL team database. */
   database: string;
+  /** The kind of database: `local` (the SQLite file) or `libsql` (a remote team database). */
+  database_kind: string;
+  /** Whether the database answered a `SELECT 1` when the page loaded. */
+  database_reachable: boolean;
   token_file: string;
   config_file: string | null;
   /** How many days of activity are kept; null keeps the log forever. */

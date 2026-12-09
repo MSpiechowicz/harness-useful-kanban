@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use super::ApiError;
 use super::extract::ApiJson;
-use crate::server::DATABASE_FILE;
 use crate::state::AppState;
 use crate::store::{Actor, MAX_RETENTION_DAYS};
 use crate::token;
@@ -16,8 +15,12 @@ use crate::token;
 #[derive(Debug, Serialize)]
 pub struct DataInfo {
     pub data_dir: String,
-    /// The SQLite database: tickets, jobs, the squad, the activity log.
+    /// The database: its file path when local, the redacted URL when a libSQL team database.
     pub database: String,
+    /// The kind of database: `local` (the SQLite file) or `libsql` (a remote team database).
+    pub database_kind: String,
+    /// Whether the database answered a `SELECT 1` when this was built.
+    pub database_reachable: bool,
     /// The daemon token, 0600 on Unix; `harness-useful-kanban token` prints it.
     pub token_file: String,
     /// The config file the daemon was started with, when there is one.
@@ -30,7 +33,9 @@ impl DataInfo {
     async fn of(state: &AppState) -> Result<Self, ApiError> {
         Ok(Self {
             data_dir: state.data_dir.display().to_string(),
-            database: state.data_dir.join(DATABASE_FILE).display().to_string(),
+            database: state.database.describe(),
+            database_kind: state.database.kind().to_owned(),
+            database_reachable: state.store.ping().await,
             token_file: state.data_dir.join(token::FILE_NAME).display().to_string(),
             config_file: state.config_file.as_ref().map(|path| path.display().to_string()),
             retention_days: state.store.retention_days().await?,

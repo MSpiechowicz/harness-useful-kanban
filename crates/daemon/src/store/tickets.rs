@@ -1,7 +1,8 @@
 //! Ticket queries and the two mutations, each of which writes its activity rows in the same transaction.
 
+use crate::db::{Connection, OptionalExtension, Row, TransactionBehavior};
+use crate::params;
 use harness_useful_kanban_protocol::{JobKey, MAX_ROUNDS, Role, Station};
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::json;
 
 use super::StoreError;
@@ -503,13 +504,13 @@ pub(super) fn board(conn: &Connection) -> Result<Board, StoreError> {
         }
     }
 
-    let cursor = conn.query_row("SELECT COALESCE(MAX(id), 0) FROM activity", [], |row| row.get(0))?;
+    let cursor = conn.query_row("SELECT COALESCE(MAX(id), 0) FROM activity", (), |row| row.get(0))?;
 
     Ok(Board { stations, cursor })
 }
 
 /// Reads the [`SUMMARY_COLUMNS`] that start at column `offset`.
-pub(super) fn summary_from_row(row: &Row<'_>, offset: usize) -> rusqlite::Result<TicketSummary> {
+pub(super) fn summary_from_row(row: &Row<'_>, offset: usize) -> crate::db::Result<TicketSummary> {
     let id: i64 = row.get(offset)?;
 
     Ok(TicketSummary {
@@ -534,8 +535,8 @@ fn pr_from_row(row: &Row<'_>, offset: usize) -> Option<PrBadge> {
 }
 
 /// The badge columns of [`SUMMARY_COLUMNS`] from `offset` on: none when the ticket has no job at its station.
-fn badge_from_row(row: &Row<'_>, offset: usize, ticket_id: i64) -> rusqlite::Result<Option<JobBadge>> {
-    let Some(id) = row.get::<_, Option<i64>>(offset)? else {
+fn badge_from_row(row: &Row<'_>, offset: usize, ticket_id: i64) -> crate::db::Result<Option<JobBadge>> {
+    let Some(id) = row.get::<Option<i64>>(offset)? else {
         return Ok(None);
     };
 

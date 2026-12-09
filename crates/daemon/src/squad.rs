@@ -8,10 +8,11 @@
 pub use harness_useful_kanban_protocol::Harness;
 use std::collections::BTreeMap;
 
+use crate::db::Connection;
+use crate::params;
 use harness_useful_kanban_protocol::handshake::is_valid_label;
 use harness_useful_kanban_protocol::runner::Limits;
 use harness_useful_kanban_protocol::{AgentConfig, AgentError, Effort, McpServer, Role, Runtime, RuntimeKind};
-use rusqlite::{Connection, params};
 use serde::Deserialize;
 
 use crate::project::is_ref_name;
@@ -261,49 +262,77 @@ impl Squad {
     }
 
     /// Reads the squad from the database.
-    pub fn load(conn: &Connection) -> Result<Self, rusqlite::Error> {
+    pub fn load(conn: &Connection) -> Result<Self, crate::db::Error> {
         let mut rows = conn.prepare(
             "SELECT role, harness, model, effort, runtime, image, agent, seats, requires, limits, env FROM squad ORDER BY role",
         )?;
         let mut by_role: Vec<(Role, RoleConfig)> = rows
-            .query_map([], |row| {
+            .query_map((), |row| {
                 let role: String = row.get(0)?;
                 let config = RoleConfig {
-                    harness: row.get::<_, String>(1)?.parse().map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error))
+                    harness: row.get::<String>(1)?.parse().map_err(|error| {
+                        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                            1,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        ))
                     })?,
                     model: row.get(2)?,
                     effort: row
-                        .get::<_, Option<String>>(3)?
+                        .get::<Option<String>>(3)?
                         .map(|value| value.parse())
                         .transpose()
                         .map_err(|error| {
-                            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(error))
+                            crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                                3,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            ))
                         })?,
-                    runtime: match row.get::<_, String>(4)?.as_str() {
+                    runtime: match row.get::<String>(4)?.as_str() {
                         "docker" => Runtime::Docker {
-                            image: row.get::<_, String>(5)?,
+                            image: row.get::<String>(5)?,
                         },
                         _ => Runtime::Process,
                     },
-                    agent: serde_json::from_str(&row.get::<_, String>(6)?).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(error))
+                    agent: serde_json::from_str(&row.get::<String>(6)?).map_err(|error| {
+                        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                            6,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        ))
                     })?,
                     seats: row.get(7)?,
-                    requires: serde_json::from_str(&row.get::<_, String>(8)?).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(error))
+                    requires: serde_json::from_str(&row.get::<String>(8)?).map_err(|error| {
+                        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                            8,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        ))
                     })?,
-                    limits: serde_json::from_str(&row.get::<_, String>(9)?).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
+                    limits: serde_json::from_str(&row.get::<String>(9)?).map_err(|error| {
+                        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                            9,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        ))
                     })?,
-                    env: serde_json::from_str(&row.get::<_, String>(10)?).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(error))
+                    env: serde_json::from_str(&row.get::<String>(10)?).map_err(|error| {
+                        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                            10,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        ))
                     })?,
                 };
 
                 Ok((
                     role.parse().map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+                        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        ))
                     })?,
                     config,
                 ))
@@ -336,8 +365,8 @@ impl Squad {
     }
 
     /// Replaces every role's row, inside the caller's transaction.
-    pub(super) fn replace(conn: &Connection, squad: &Squad) -> Result<(), rusqlite::Error> {
-        conn.execute("DELETE FROM squad", [])?;
+    pub(super) fn replace(conn: &Connection, squad: &Squad) -> Result<(), crate::db::Error> {
+        conn.execute("DELETE FROM squad", ())?;
 
         for (role, config) in squad.roles() {
             let (runtime, image) = match &config.runtime {

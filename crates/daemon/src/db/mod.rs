@@ -1,15 +1,22 @@
-//! Opens the SQLite database and brings its schema up to date.
+//! Opens the board's database and brings its schema up to date — a local SQLite file by default, or a remote libSQL
+//! team database (`libsql://`, the "team databases" item of docs/backlog.md).
 //!
-//! The file is private (0600 on Unix), runs in WAL mode with foreign keys on, and waits up to 5 s for a lock.
+//! The local file is private (0600 on Unix), runs in WAL mode with foreign keys on, and waits up to 5 s for a lock.
 //! Migrations are tracked by `PRAGMA user_version`: migration `n` (1-based) leaves it at `n`. A database written by a
-//! newer build is refused.
+//! newer build is refused. Both backends share the same migrations and the same [`Connection`] API (see `conn`).
 
-use std::path::Path;
+mod conn;
+pub mod endpoint;
+
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, TransactionBehavior};
+pub use conn::{
+    Connection, DbParams, Error, OptionalExtension, Result, Row, Statement, Transaction, TransactionBehavior, Value,
+};
+pub use endpoint::Endpoint;
 
-/// How long a statement waits for another connection's lock.
+/// How long a statement waits for another connection's lock (local file).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The migrations in order; the schema version is the number of them applied.
@@ -37,6 +44,51 @@ const MIGRATIONS: [&str; 21] = [
     include_str!("migrations/021_users.sql"),
 ];
 
+/// Which database the board uses.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Backend {
+    /// The SQLite file in the data dir (the default).
+    Local(PathBuf),
+    /// A remote libSQL team database; the token goes in the `Authorization` header, never in the URL.
+    Libsql { endpoint: Endpoint, token: Option<String> },
+}
+
+impl std::fmt::Debug for Backend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(path) => f.debug_tuple("Local").field(path).finish(),
+            // The token is a secret: it never appears in logs or the `Debug` output.
+            Self::Libsql { endpoint, token } => f
+                .debug_struct("Libsql")
+                .field("endpoint", endpoint)
+                .field("token", &token.as_ref().map(|_| "<set>"))
+                .finish(),
+        }
+    }
+}
+
+impl Backend {
+    pub fn local(path: PathBuf) -> Self {
+        Self::Local(path)
+    }
+
+    /// The location as shown to the user (never with credentials).
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Local(path) => path.display().to_string(),
+            Self::Libsql { endpoint, .. } => format!("libSQL at {}", endpoint.display()),
+        }
+    }
+
+    /// The kind of backend, as `GET /api/data` reports it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Local(_) => "local",
+            Self::Libsql { .. } => "libsql",
+        }
+    }
+}
+
 /// Why the database could not be opened.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -44,7 +96,13 @@ pub enum DbError {
     Create(#[source] std::io::Error),
 
     #[error("database error: {0}")]
-    Sql(#[from] rusqlite::Error),
+    Sql(#[from] conn::Error),
+
+    #[error("the team database URL is not valid: {0}")]
+    Endpoint(String),
+
+    #[error("the database task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
 
     #[error(
         "the database has schema version {found}, but this build only knows version {supported}; update the daemon"
@@ -52,20 +110,55 @@ pub enum DbError {
     Newer { found: i64, supported: i64 },
 }
 
-/// Opens (creating when missing) the database at `path` and migrates it to the schema of this build.
-pub fn open(path: &Path) -> Result<Connection, DbError> {
+/// Opens (creating when missing) the local database at `path` and migrates it to the schema of this build.
+pub fn open(path: &Path) -> std::result::Result<Connection, DbError> {
     create_private_file(path).map_err(DbError::Create)?;
 
-    let mut conn = Connection::open(path)?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
-    conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
-    // Migrations may rebuild a table (007 does); foreign keys are off while they run and on for the connection after.
-    conn.pragma_update(None, "foreign_keys", "OFF")?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    let conn = rusqlite::Connection::open(path).map_err(conn::Error::from)?;
+    let conn = Connection::Local(conn);
 
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.pragma_update_and_check("journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+    // Migrations may rebuild a table (007 does); foreign keys are off while they run and on for the connection after.
+    conn.pragma_update("foreign_keys", "OFF")?;
+    conn.pragma_update("synchronous", "NORMAL")?;
+
+    let mut conn = conn;
     migrate(&mut conn)?;
 
-    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update("foreign_keys", "ON")?;
+
+    Ok(conn)
+}
+
+/// Opens the backend's database and migrates it. Remote (libSQL) connections are made asynchronously, so this is
+/// async; the returned [`Connection`] is driven synchronously by the store afterwards.
+pub async fn open_backend(backend: &Backend) -> std::result::Result<Connection, DbError> {
+    match backend {
+        Backend::Local(path) => open(path),
+        Backend::Libsql { endpoint, token } => {
+            // The remote driver is async and the store drives the connection synchronously, so the open runs
+            // on a blocking thread, where `block_on` is allowed — not on a runtime worker, where it panics.
+            let endpoint = endpoint.clone();
+            let token = token.clone();
+            tokio::task::spawn_blocking(move || open_libsql(&endpoint, &token))
+                .await
+                .map_err(DbError::Task)?
+        }
+    }
+}
+
+/// Opens and migrates the remote libSQL team database. Runs on a blocking thread (see [`open_backend`]).
+fn open_libsql(endpoint: &Endpoint, token: &Option<String>) -> std::result::Result<Connection, DbError> {
+    let database = conn::block_on(
+        libsql::Builder::new_remote(endpoint.url().to_owned(), token.clone().unwrap_or_default()).build(),
+    )
+    .map_err(conn::Error::Remote)?;
+    let mut conn = Connection::Remote(database.connect().map_err(conn::Error::Remote)?);
+
+    // The server manages its own journal and lock; foreign keys and the schema version are plain PRAGMAs.
+    let _ = conn.execute("PRAGMA foreign_keys = ON", ());
+    migrate(&mut conn)?;
 
     Ok(conn)
 }
@@ -76,13 +169,13 @@ pub fn supported_version() -> i64 {
 }
 
 /// Applies every migration the database has not seen yet, each in its own transaction.
-fn migrate(conn: &mut Connection) -> Result<(), DbError> {
+fn migrate(conn: &mut Connection) -> std::result::Result<(), DbError> {
     for (index, sql) in MIGRATIONS.iter().enumerate() {
         let version = index as i64 + 1;
 
         // Immediate, and the version is read inside it: two daemons starting together run each migration once.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let current: i64 = tx.pragma_query_value("user_version", |row| row.get(0))?;
 
         if current > supported_version() {
             return Err(DbError::Newer {
@@ -92,11 +185,12 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
         }
 
         if current >= version {
+            tx.commit()?;
             continue;
         }
 
         tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", version)?;
+        tx.pragma_update("user_version", version)?;
         tx.commit()?;
     }
 

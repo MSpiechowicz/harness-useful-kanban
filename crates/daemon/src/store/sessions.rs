@@ -1,7 +1,8 @@
 //! Browser sessions: the SHA-256 hash of each session id, with its lifetime — and the user it belongs to, when it
 //! was made by a password sign-in (a session made from the daemon token has none).
 
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::db::{Connection, OptionalExtension};
+use crate::params;
 
 use super::StoreError;
 use crate::model::{User, rfc3339};

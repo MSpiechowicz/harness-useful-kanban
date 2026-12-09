@@ -2,7 +2,8 @@
 //! while the job is open (queued, running or parked). The lookup's join on the job's state enforces that, so a
 //! token dies with its job without any cleanup.
 
-use rusqlite::{Connection, OptionalExtension};
+use crate::db::{Connection, OptionalExtension};
+use crate::params;
 
 use crate::auth;
 use crate::store::StoreError;
@@ -16,7 +17,7 @@ pub(super) fn mint(conn: &Connection, job_id: i64, now: i64) -> Result<String, S
 
     conn.execute(
         "INSERT INTO job_tokens (token_hash, job_id, created_at) VALUES (?1, ?2, ?3)",
-        rusqlite::params![hash, job_id, now],
+        params![hash, job_id, now],
     )?;
 
     Ok(token)

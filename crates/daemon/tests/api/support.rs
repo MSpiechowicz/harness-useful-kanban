@@ -52,7 +52,10 @@ impl Daemon {
                 "127.0.0.1:4327".parse().unwrap(),
                 Shutdown::new(),
             )
-            .with_data_dir(dir.path().to_path_buf()),
+            .with_data_dir(dir.path().to_path_buf())
+            .with_database(harness_useful_kanban::db::Backend::Local(
+                dir.path().join("kanban.sqlite3"),
+            )),
         );
 
         Self {

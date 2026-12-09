@@ -13,7 +13,8 @@
 
 use std::path::PathBuf;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use crate::db::{Connection, OptionalExtension, Transaction};
+use crate::params;
 use serde::{Deserialize, Serialize};
 
 /// The longest `base_ref`, in characters.
@@ -129,21 +130,29 @@ impl Default for Project {
 
 impl Project {
     /// Reads the project from the database's single row; a database without one (not seeded yet) gets the defaults.
-    pub fn load(conn: &Connection) -> Result<Self, rusqlite::Error> {
+    pub fn load(conn: &Connection) -> Result<Self, crate::db::Error> {
         conn.query_row(
             "SELECT repo, base_ref, remote, base_branch, secrets, forge FROM project WHERE id = 1",
-            [],
+            (),
             |row| {
                 Ok(Project {
-                    repo: row.get::<_, Option<String>>(0)?.map(PathBuf::from),
+                    repo: row.get::<Option<String>>(0)?.map(PathBuf::from),
                     base_ref: row.get(1)?,
                     remote: row.get(2)?,
                     base_branch: row.get(3)?,
-                    secrets: serde_json::from_str(&row.get::<_, String>(4)?).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(error))
+                    secrets: serde_json::from_str(&row.get::<String>(4)?).map_err(|error| {
+                        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                            4,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        ))
                     })?,
-                    forge: serde_json::from_str(&row.get::<_, String>(5)?).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(error))
+                    forge: serde_json::from_str(&row.get::<String>(5)?).map_err(|error| {
+                        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                            5,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        ))
                     })?,
                 })
             },
@@ -153,7 +162,7 @@ impl Project {
     }
 
     /// Replaces the single row, inside the caller's transaction.
-    pub(crate) fn replace(tx: &Transaction, project: &Project) -> Result<(), rusqlite::Error> {
+    pub(crate) fn replace(tx: &Transaction, project: &Project) -> Result<(), crate::db::Error> {
         tx.execute(
             "INSERT INTO project (id, repo, base_ref, remote, base_branch, secrets, forge)
              VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)

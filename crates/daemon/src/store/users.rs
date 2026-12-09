@@ -1,7 +1,7 @@
 //! The board users (multi-user sign-in, design 12): created with an Argon2id hash of the password, listed and
 //! verified by username. The hash never leaves the store.
 
-use rusqlite::{Connection, OptionalExtension};
+use crate::db::{Connection, OptionalExtension};
 
 use super::StoreError;
 use crate::model::{User, now_millis, rfc3339};
@@ -32,7 +32,7 @@ pub(super) fn create(conn: &Connection, username: &str, password: &str) -> Resul
     match inserted {
         Ok(_) => {}
         // A UNIQUE violation on the username.
-        Err(rusqlite::Error::SqliteFailure(code, _)) if code.code == rusqlite::ErrorCode::ConstraintViolation => {
+        Err(error) if error.is_constraint() => {
             return Err(StoreError::Conflict(format!("the username `{username}` is taken")));
         }
         Err(error) => return Err(error.into()),
@@ -76,7 +76,7 @@ pub(super) fn list(conn: &Connection) -> Result<Vec<User>, StoreError> {
     let mut statement = conn.prepare("SELECT id, username, created_at FROM users ORDER BY id ASC")?;
 
     Ok(statement
-        .query_map([], |row| {
+        .query_map((), |row| {
             Ok(User {
                 id: row.get(0)?,
                 username: row.get(1)?,

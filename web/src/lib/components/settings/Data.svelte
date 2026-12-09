@@ -73,8 +73,18 @@
         <CopyValue value={data.data_dir} label="data directory" />
       </SettingRow>
 
-      <SettingRow label="Database" description="Tickets, jobs and activity." control={false} layout="value">
-        <CopyValue value={data.database} label="database path" />
+      <SettingRow
+        label="Database"
+        description={data.database_kind === 'libsql' ? 'The libSQL team database — tickets, jobs and activity.' : 'Tickets, jobs and activity.'}
+        control={false}
+        layout="value"
+      >
+        <CopyValue value={data.database} label="database location" />
+        {#if data.database_kind === 'libsql'}
+          <span class="text-sm {data.database_reachable ? 'text-fg-3' : 'notice-error'}">
+            {data.database_reachable ? 'reachable' : 'unreachable'}
+          </span>
+        {/if}
       </SettingRow>
 
       <SettingRow label="Token file" description="The sign-in token, owner-only." control={false} layout="value">

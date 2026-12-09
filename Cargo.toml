@@ -24,7 +24,12 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 thiserror = "2.0.21"
 toml = { version = "1.1.8", default-features = false, features = ["parse", "serde", "std"] }
+# The database driver: libSQL is a SQLite fork, so the same SQL runs on a local file (default) and on a remote
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+# The remote team-database driver (libsql:// URLs, the "team databases" item of docs/backlog.md);
+# local files stay on rusqlite, the two are unified behind crate::db::Connection. Remote-only features:
+# the bundled C SQLite of libsql-sys would clash with rusqlite's bundled copy at link time.
+libsql = { version = "0.10.0", default-features = false, features = ["remote", "tls"] }
 getrandom = "0.4.4"
 # Password hashing (Argon2id) for the board users' sign-in (design 12, multi-user).
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash", "getrandom"] }

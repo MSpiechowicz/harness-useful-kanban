@@ -66,12 +66,13 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
 
     prepare_data_dir(&config.data_dir)?;
     let token = token::resolve(&config.data_dir, config.token.as_deref())?;
-    let store = Store::open(
-        &config.data_dir.join(DATABASE_FILE),
+    let store = Store::open_backend(
+        &config.database,
         EventHub::new(),
         config.squad.clone(),
         config.project.clone(),
-    )?;
+    )
+    .await?;
 
     // The database is the source of truth for the project (migration 017): it was seeded from the config file
     // while fresh, so read it back and run with what it holds.
@@ -107,7 +108,8 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     let state = AppState::new(store, token, config.listen, shutdown.clone())
         .with_project(project.clone())
         .with_config_file(config.config_file.clone())
-        .with_data_dir(config.data_dir.clone());
+        .with_data_dir(config.data_dir.clone())
+        .with_database(config.database.clone());
 
     // Prune the activity log past the stored retention — at start and then hourly (Settings → Data).
     let pruner = crate::retention::spawn_pruner(state.clone());
@@ -176,7 +178,7 @@ pub async fn user_add(config: &Config, username: &str) -> Result<(), ServeError>
         return Err(ServeError::User("the password is empty".to_owned()));
     }
 
-    let store = open_store(config)?;
+    let store = open_store(config).await?;
     let user = store.create_user(username, password).await?;
     println!("added #{} `{}`", user.id, user.username);
 
@@ -187,7 +189,7 @@ pub async fn user_add(config: &Config, username: &str) -> Result<(), ServeError>
 pub async fn user_list(config: &Config) -> Result<(), ServeError> {
     prepare_data_dir(&config.data_dir)?;
 
-    for user in open_store(config)?.users().await? {
+    for user in open_store(config).await?.users().await? {
         println!("#{}\t{}", user.id, user.username);
     }
 
@@ -196,13 +198,14 @@ pub async fn user_list(config: &Config) -> Result<(), ServeError> {
 
 /// Opens the data dir's database (migrating it), seeded from the config file when fresh — the same store the
 /// daemon and the `mcp` command open.
-fn open_store(config: &Config) -> Result<Store, ServeError> {
-    Ok(Store::open(
-        &config.data_dir.join(DATABASE_FILE),
+async fn open_store(config: &Config) -> Result<Store, ServeError> {
+    Ok(Store::open_backend(
+        &config.database,
         EventHub::new(),
         config.squad.clone(),
         config.project.clone(),
-    )?)
+    )
+    .await?)
 }
 
 /// Runs the MCP server over stdio (the `mcp` command): opens the same database the daemon uses and serves the
@@ -212,18 +215,20 @@ fn open_store(config: &Config) -> Result<Store, ServeError> {
 pub async fn serve_mcp_stdio(config: Config) -> Result<(), ServeError> {
     prepare_data_dir(&config.data_dir)?;
     let token = token::resolve(&config.data_dir, config.token.as_deref())?;
-    let store = Store::open(
-        &config.data_dir.join(DATABASE_FILE),
+    let store = Store::open_backend(
+        &config.database,
         EventHub::new(),
         config.squad.clone(),
         config.project.clone(),
-    )?;
+    )
+    .await?;
     let project = store.project().await?;
 
     let state = AppState::new(store, token, config.listen, Shutdown::new())
         .with_project(project)
         .with_config_file(config.config_file.clone())
-        .with_data_dir(config.data_dir.clone());
+        .with_data_dir(config.data_dir.clone())
+        .with_database(config.database.clone());
 
     crate::mcp::serve_stdio(state).await.map_err(ServeError::Mcp)
 }

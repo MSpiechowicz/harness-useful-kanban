@@ -4,9 +4,10 @@
 //! [`MAX_EVENT_BYTES`] as JSON (longer text is cut), a job keeps at most [`MAX_EVENTS_PER_JOB`] events, and the first one
 //! over the cap is replaced by one note that the log was cut.
 
+use crate::db::{Connection, Row};
+use crate::params;
 use harness_useful_kanban_protocol::JobEvent;
 use rusqlite::types::Type;
-use rusqlite::{Connection, Row, params};
 
 use super::StoreError;
 use super::jobs;
@@ -48,8 +49,7 @@ pub(super) fn append(
         return Ok(None);
     };
 
-    let data =
-        serde_json::to_string(&event).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    let data = serde_json::to_string(&event).map_err(|error| crate::db::Error::Conversion(error.to_string()))?;
 
     conn.execute(
         "INSERT INTO job_events (job_id, at, kind, data) VALUES (?1, ?2, ?3, ?4)",
@@ -97,7 +97,7 @@ pub(super) fn page(
     Ok(JobEventPage { items, next_after })
 }
 
-fn row_from_row(row: &Row<'_>) -> rusqlite::Result<JobEventRow> {
+fn row_from_row(row: &Row<'_>) -> crate::db::Result<JobEventRow> {
     let data: String = row.get(4)?;
 
     Ok(JobEventRow {
@@ -105,8 +105,13 @@ fn row_from_row(row: &Row<'_>) -> rusqlite::Result<JobEventRow> {
         job_id: row.get(1)?,
         at: rfc3339(row.get(2)?),
         kind: row.get(3)?,
-        data: serde_json::from_str(&data)
-            .map_err(|error| rusqlite::Error::FromSqlConversionFailure(4, Type::Text, Box::new(error)))?,
+        data: serde_json::from_str(&data).map_err(|error| {
+            crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                4,
+                Type::Text,
+                Box::new(error),
+            ))
+        })?,
     })
 }
 

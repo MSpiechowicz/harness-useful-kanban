@@ -667,3 +667,115 @@ fn mcp_servers_are_read_per_role_from_the_agent_table() {
         assert!(error.to_string().contains("squad.backend.agent"), "{text}: {error}");
     }
 }
+
+#[test]
+fn the_database_defaults_to_the_local_file_in_the_data_dir() {
+    let dir = TempDir::new().unwrap();
+    let env = [("HARNESS_KANBAN_DATA_DIR", dir.path().to_str().unwrap())];
+
+    let config = resolve(&Flags::default(), &env).unwrap();
+
+    assert_eq!(
+        config.database,
+        harness_useful_kanban::db::Backend::Local(dir.path().join("kanban.sqlite3"))
+    );
+    assert_eq!(config.database.kind(), "local");
+}
+
+#[test]
+fn a_libsql_url_selects_the_team_database_and_the_environment_beats_the_file() {
+    let dir = TempDir::new().unwrap();
+    let file = write(
+        &dir,
+        "config.toml",
+        "[database]\nurl = \"libsql://db.example.com:8080/team\"\ntoken = \"env://DB_TOKEN\"\n",
+    );
+    let data = dir.path().join("data");
+    let env = [
+        ("HARNESS_KANBAN_CONFIG", file.to_str().unwrap()),
+        ("HARNESS_KANBAN_DATA_DIR", data.to_str().unwrap()),
+        ("DB_TOKEN", "secret-from-env"),
+    ];
+
+    // The file's URL, the reference resolved from the environment.
+    let config = resolve(&Flags::default(), &env).unwrap();
+    let harness_useful_kanban::db::Backend::Libsql { endpoint, token } = &config.database else {
+        panic!("expected a libSQL backend, got {:?}", config.database);
+    };
+    assert_eq!(endpoint.url(), "libsql://db.example.com:8080/team");
+    assert_eq!(token.as_deref(), Some("secret-from-env"));
+    assert_eq!(config.database.kind(), "libsql");
+    // The token never shows up in the debug output.
+    assert!(!format!("{:?}", config.database).contains("secret-from-env"));
+
+    // The environment's URL and literal token win over the file.
+    let env = [
+        ("HARNESS_KANBAN_CONFIG", file.to_str().unwrap()),
+        ("HARNESS_KANBAN_DATA_DIR", data.to_str().unwrap()),
+        ("HARNESS_KANBAN_DATABASE_URL", "https://other.example.com/db"),
+        ("HARNESS_KANBAN_DATABASE_TOKEN", "literal-from-env"),
+    ];
+    let config = resolve(&Flags::default(), &env).unwrap();
+    let harness_useful_kanban::db::Backend::Libsql { endpoint, token } = &config.database else {
+        panic!("expected a libSQL backend, got {:?}", config.database);
+    };
+    assert_eq!(endpoint.url(), "https://other.example.com/db");
+    assert_eq!(token.as_deref(), Some("literal-from-env"));
+}
+
+#[test]
+fn an_invalid_team_database_url_is_refused_with_the_reason() {
+    let dir = TempDir::new().unwrap();
+    let data_dir = dir.path().join("data");
+    let data_dir = data_dir.to_str().unwrap();
+    let file = write(&dir, "config.toml", "[database]\nurl = \"postgres://db/team\"\n");
+    let env = [
+        ("HARNESS_KANBAN_CONFIG", file.to_str().unwrap()),
+        ("HARNESS_KANBAN_DATA_DIR", data_dir),
+    ];
+
+    let error = resolve(&Flags::default(), &env).unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("team database"), "{text}");
+    assert!(text.contains("libsql://"), "{text}");
+
+    // A plain http:// URL off loopback is refused too.
+    let env = [
+        ("HARNESS_KANBAN_DATA_DIR", data_dir),
+        ("HARNESS_KANBAN_DATABASE_URL", "http://db.example.com:8080"),
+    ];
+    let error = resolve(&Flags::default(), &env).unwrap_err();
+    assert!(error.to_string().contains("localhost"), "{}", error.to_string());
+}
+
+#[test]
+fn a_token_in_the_config_file_must_be_an_env_reference() {
+    let dir = TempDir::new().unwrap();
+    let data_dir = dir.path().join("data");
+    let data_dir = data_dir.to_str().unwrap();
+    let file = write(
+        &dir,
+        "config.toml",
+        "[database]\nurl = \"libsql://db.example.com/team\"\ntoken = \"literal-in-file\"\n",
+    );
+    let env = [
+        ("HARNESS_KANBAN_CONFIG", file.to_str().unwrap()),
+        ("HARNESS_KANBAN_DATA_DIR", data_dir),
+    ];
+
+    let error = resolve(&Flags::default(), &env).unwrap_err();
+    assert!(error.to_string().contains("env://"), "{}", error.to_string());
+
+    // And the referenced variable must be set.
+    let file = write(
+        &dir,
+        "config2.toml",
+        "[database]\nurl = \"libsql://db.example.com/team\"\ntoken = \"env://MISSING_TOKEN\"\n",
+    );
+    let env = [
+        ("HARNESS_KANBAN_CONFIG", file.to_str().unwrap()),
+        ("HARNESS_KANBAN_DATA_DIR", data_dir),
+    ];
+    let error = resolve(&Flags::default(), &env).unwrap_err();
+    assert!(error.to_string().contains("MISSING_TOKEN"), "{}", error.to_string());
+}

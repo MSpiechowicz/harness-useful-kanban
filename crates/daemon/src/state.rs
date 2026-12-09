@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 use crate::auth::Auth;
+use crate::db::Backend;
 use crate::events::Shutdown;
 use crate::forge::{self, Forge};
 use crate::project::{Project, ProjectPayload};
@@ -36,6 +37,8 @@ pub struct AppState {
     /// The config file the daemon was started with, when there is one; `POST /api/squad/import` and
     /// `POST /api/project/import` re-read it.
     pub config_file: Option<PathBuf>,
+    /// Which database the board uses (the local file, or a remote libSQL team database); `GET /api/data` shows it.
+    pub database: Backend,
 }
 
 impl AppState {
@@ -57,6 +60,7 @@ impl AppState {
             forge_lock: Arc::new(Mutex::new(())),
             hello_timeout: HELLO_TIMEOUT,
             config_file: None,
+            database: Backend::Local(PathBuf::new()),
         }
     }
 
@@ -116,6 +120,13 @@ impl AppState {
     /// The same state with the data folder the daemon was started with.
     pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
         self.data_dir = data_dir;
+
+        self
+    }
+
+    /// The same state with the database backend the daemon was started with.
+    pub fn with_database(mut self, database: Backend) -> Self {
+        self.database = database;
 
         self
     }

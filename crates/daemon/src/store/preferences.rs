@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::db::{Connection, OptionalExtension, TransactionBehavior};
 use harness_useful_kanban_protocol::Station;
-use rusqlite::{Connection, OptionalExtension};
 
 use super::StoreError;
 use crate::model::{ColumnStyle, Preferences, PreferencesUpdate, Theme};
@@ -33,13 +33,13 @@ pub(super) fn get(conn: &Connection) -> Result<Preferences, StoreError> {
 
 /// Stores the theme, and the column styles when the update has them, in one transaction; returns what is stored.
 pub(super) fn set(conn: &mut Connection, update: PreferencesUpdate) -> Result<Preferences, StoreError> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     write(&tx, THEME_KEY, update.theme.as_str())?;
 
     if let Some(columns) = &update.columns {
         let columns =
-            serde_json::to_string(columns).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            serde_json::to_string(columns).map_err(|error| crate::db::Error::Conversion(error.to_string()))?;
 
         write(&tx, COLUMNS_KEY, &columns)?;
     }

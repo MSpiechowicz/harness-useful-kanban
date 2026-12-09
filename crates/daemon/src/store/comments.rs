@@ -1,6 +1,7 @@
 //! Comments on tickets: written in one transaction with their `comment.created` activity row, read oldest first.
 
-use rusqlite::{Connection, Row, TransactionBehavior, params};
+use crate::db::{Connection, Row, TransactionBehavior};
+use crate::params;
 use serde_json::json;
 
 use super::activity::{self, Actor, NewActivity};
@@ -136,7 +137,7 @@ pub(super) fn page(
     Ok(CommentPage { items, next_after })
 }
 
-fn comment_from_row(row: &Row<'_>) -> rusqlite::Result<Comment> {
+fn comment_from_row(row: &Row<'_>) -> crate::db::Result<Comment> {
     Ok(Comment {
         id: row.get(0)?,
         ticket_id: row.get(1)?,

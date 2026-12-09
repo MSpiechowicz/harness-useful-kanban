@@ -18,8 +18,8 @@ mod users;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::db::{Connection, TransactionBehavior};
 use harness_useful_kanban_protocol::{Harness, JobEvent, Role, RuntimeKind, Station};
-use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -56,7 +56,7 @@ pub enum StoreError {
     Conflict(String),
 
     #[error("database error: {0}")]
-    Sql(#[from] rusqlite::Error),
+    Sql(#[from] crate::db::Error),
 
     #[error("a store task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
@@ -164,26 +164,60 @@ impl Store {
     /// has no squad or project yet, `seed_squad` and `seed_project` — the config file's `[squad]` and `[project]`
     /// tables — are imported into it (the TOML import).
     pub fn open(path: &Path, hub: EventHub, seed_squad: Squad, seed_project: Project) -> Result<Self, DbError> {
-        let mut conn = db::open(path)?;
-
-        {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let empty: i64 = tx.query_row("SELECT COUNT(*) FROM squad", [], |row| row.get(0))?;
-
-            if empty == 0 {
-                Squad::replace(&tx, &seed_squad)?;
-            }
-
-            let empty: i64 = tx.query_row("SELECT COUNT(*) FROM project", [], |row| row.get(0))?;
-
-            if empty == 0 {
-                Project::replace(&tx, &seed_project)?;
-            }
-
-            tx.commit()?;
-        }
+        let conn = db::open(path)?;
+        Self::seed(&conn, &seed_squad, &seed_project)?;
 
         Ok(Self::new(conn, hub))
+    }
+
+    /// Opens the backend's database — the local file, or a remote libSQL team database — migrates it and publishes
+    /// changes to `hub`, seeding the squad and the project when the database is fresh. Remote connections are made
+    /// asynchronously, hence the `async`.
+    pub async fn open_backend(
+        backend: &db::Backend,
+        hub: EventHub,
+        seed_squad: Squad,
+        seed_project: Project,
+    ) -> Result<Self, DbError> {
+        let conn = db::open_backend(backend).await?;
+
+        // The seed runs on a blocking thread for the same reason the open does: a remote transaction is
+        // driven with `block_on`, which panics on a runtime worker.
+        let conn = tokio::task::spawn_blocking(move || -> Result<Connection, DbError> {
+            Self::seed(&conn, &seed_squad, &seed_project)?;
+
+            Ok(conn)
+        })
+        .await??;
+
+        Ok(Self::new(conn, hub))
+    }
+
+    /// Imports the config file's `[squad]` and `[project]` tables when the database has neither yet.
+    fn seed(conn: &Connection, seed_squad: &Squad, seed_project: &Project) -> Result<(), DbError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let empty: i64 = tx.query_row("SELECT COUNT(*) FROM squad", (), |row| row.get(0))?;
+
+        if empty == 0 {
+            Squad::replace(&tx, seed_squad)?;
+        }
+
+        let empty: i64 = tx.query_row("SELECT COUNT(*) FROM project", (), |row| row.get(0))?;
+
+        if empty == 0 {
+            Project::replace(&tx, seed_project)?;
+        }
+
+        tx.commit()?;
+
+        Ok(())
+    }
+
+    /// Whether the database answers a `SELECT 1` right now; `GET /api/data` reports this.
+    pub async fn ping(&self) -> bool {
+        self.run(|conn, _| Ok(conn.query_row("SELECT 1", (), |row| row.get::<i64>(0))?))
+            .await
+            .is_ok()
     }
 
     /// Receives every activity row committed from now on.
@@ -285,7 +319,7 @@ impl Store {
     /// [`StoreError::Conflict`] or [`StoreError::NotFound`].
     pub async fn ask_job(&self, actor: Actor, job_id: i64, question: String) -> Result<(JobEventRow, Job), StoreError> {
         self.run(move |conn, hub| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
             let job = jobs::get(&tx, job_id)?;
 
@@ -475,7 +509,7 @@ impl Store {
             .map_err(|error| StoreError::Conflict(error.to_string()))?;
 
         self.run(move |conn, hub| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
             Squad::replace(&tx, &squad)?;
 
@@ -522,7 +556,7 @@ impl Store {
             .map_err(|error| StoreError::Conflict(error.to_string()))?;
 
         self.run(move |conn, hub| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
             let previous = Project::load(&tx)?;
             Project::replace(&tx, &project)?;
@@ -771,7 +805,7 @@ impl Store {
         }
 
         self.run(move |conn, hub| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
             preferences::set_retention_days(&tx, days)?;
 
@@ -815,7 +849,7 @@ impl Store {
     pub async fn prune_activity(&self) -> Result<u64, StoreError> {
         self.run(move |conn, hub| {
             let days = preferences::retention_days(conn)?;
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
             let pruned = activity::prune_retention(&tx, days)?;
 

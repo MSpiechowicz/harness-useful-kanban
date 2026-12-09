@@ -230,6 +230,8 @@ describe('Data settings', () => {
   const DATA = {
     data_dir: '/home/me/.local/share/harness-useful-kanban',
     database: '/home/me/.local/share/harness-useful-kanban/kanban.sqlite3',
+    database_kind: 'local',
+    database_reachable: true,
     token_file: '/home/me/.local/share/harness-useful-kanban/token',
     config_file: null,
     retention_days: null,

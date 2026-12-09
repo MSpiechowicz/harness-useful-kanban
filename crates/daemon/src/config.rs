@@ -10,13 +10,17 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::cli::Flags;
+use crate::db::{Backend, Endpoint};
 use crate::project::{Project, ProjectError, ProjectPayload};
+use crate::server::DATABASE_FILE;
 use crate::squad::{Squad, SquadError, SquadFile};
 
 pub const ENV_CONFIG: &str = "HARNESS_KANBAN_CONFIG";
 pub const ENV_LISTEN: &str = "HARNESS_KANBAN_LISTEN";
 pub const ENV_DATA_DIR: &str = "HARNESS_KANBAN_DATA_DIR";
 pub const ENV_TOKEN: &str = "HARNESS_KANBAN_TOKEN";
+pub const ENV_DATABASE_URL: &str = "HARNESS_KANBAN_DATABASE_URL";
+pub const ENV_DATABASE_TOKEN: &str = "HARNESS_KANBAN_DATABASE_TOKEN";
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:4327";
 
@@ -34,6 +38,17 @@ struct FileConfig {
     data_dir: Option<PathBuf>,
     squad: Option<SquadFile>,
     project: Option<ProjectPayload>,
+    database: Option<DatabaseFile>,
+}
+
+/// The config file's `[database]` table: a remote team database instead of the local SQLite file. The token in the
+/// file is a secret reference (`env://NAME`), never a literal — the environment variable of the same name may hold
+/// the literal.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DatabaseFile {
+    url: Option<String>,
+    token: Option<String>,
 }
 
 /// The settings the daemon runs with.
@@ -49,6 +64,9 @@ pub struct Config {
     pub project: Project,
     /// The token `HARNESS_KANBAN_TOKEN` sets, if any. It is a secret: see the `Debug` impl.
     pub token: Option<String>,
+    /// Which database the board uses: the local SQLite file in the data dir, or a remote libSQL team database
+    /// (`[database] url` / `HARNESS_KANBAN_DATABASE_URL`). The token never appears in the `Debug` impl.
+    pub database: Backend,
     /// The config file that was read, when there is one; `POST /api/squad/import` and `POST /api/project/import`
     /// re-read it.
     pub config_file: Option<PathBuf>,
@@ -62,6 +80,7 @@ impl std::fmt::Debug for Config {
             .field("squad", &self.squad)
             .field("project", &self.project)
             .field("token", &self.token.as_ref().map(|_| "<set>"))
+            .field("database", &self.database.describe())
             .field("config_file", &self.config_file)
             .finish()
     }
@@ -90,6 +109,9 @@ pub enum ConfigError {
 
     #[error("refusing to listen on {0}: only loopback addresses are allowed until TLS is supported")]
     NonLoopback(SocketAddr),
+
+    #[error("the team database cannot be used: {0}")]
+    Database(String),
 }
 
 impl Config {
@@ -132,12 +154,15 @@ impl Config {
         let squad = file.squad.unwrap_or_default().resolve()?;
         let project = file.project.unwrap_or_default().resolve()?;
 
+        let database = resolve_database(var(ENV_DATABASE_URL), file.database, &data_dir, &var)?;
+
         Ok(Self {
             listen,
             data_dir,
             squad,
             project,
             token: var(ENV_TOKEN),
+            database,
             config_file,
         })
     }
@@ -157,6 +182,33 @@ impl Config {
 /// because a SQLite database does not belong in a roaming profile.
 fn default_data_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|dir| dir.join(APP_FOLDER))
+}
+
+/// The board's database: a libSQL team database when a URL is set (the environment wins over the file), else the
+/// SQLite file in the data dir. The URL is validated here, so a typo fails the start with the reason; the token is
+/// a secret — from the environment as a literal, from the file only as an `env://NAME` reference.
+fn resolve_database(
+    env_url: Option<String>,
+    file: Option<DatabaseFile>,
+    data_dir: &std::path::Path,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Result<Backend, ConfigError> {
+    let Some(url) = env_url.or_else(|| file.as_ref().and_then(|db| db.url.clone())) else {
+        return Ok(Backend::Local(data_dir.join(DATABASE_FILE)));
+    };
+
+    let endpoint = Endpoint::parse(&url).map_err(|error| ConfigError::Database(error.to_string()))?;
+
+    // The environment variable holds the literal token; the file may only reference one (`env://NAME`).
+    let token = match var(ENV_DATABASE_TOKEN) {
+        Some(literal) => Some(literal),
+        None => file
+            .and_then(|db| db.token)
+            .map(|reference| crate::secrets::resolve(&reference, var).map_err(ConfigError::Database))
+            .transpose()?,
+    };
+
+    Ok(Backend::Libsql { endpoint, token })
 }
 
 /// Parses the `[squad]` tables of a TOML text, as the config file holds them — the TOML import behind

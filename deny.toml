@@ -2,6 +2,20 @@
 
 [advisories]
 yanked = "deny"
+# The libsql remote driver (the team database) pins hyper 0.14 / h2 0.3 / rustls 0.22 via hyper-rustls 0.25,
+# and no patched versions exist within libsql 0.10's constraints. This old TLS/HTTP client stack is reachable
+# only through the libSQL connection — the daemon's own HTTP client and forge adapters use the current
+# rustls 0.23 / hyper 1 stack. Re-check when libsql moves off hyper 0.14.
+ignore = [
+  "RUSTSEC-2026-0049", # rustls: CRLs not considered authoritative by Distribution Point
+  "RUSTSEC-2026-0098", # rustls: name constraints for URI names incorrectly accepted
+  "RUSTSEC-2026-0099", # rustls: name constraints accepted for wildcard names
+  "RUSTSEC-2026-0104", # rustls: reachable panic in CRL parsing
+  "RUSTSEC-2026-0258", # h2: unbounded empty DATA frames
+  "RUSTSEC-2026-0346", # rustls: Debug impls expose TLS session secrets
+  "RUSTSEC-2026-0349", # rustls: unauthenticated ServerHello downgrade
+  "RUSTSEC-2026-0382", # rustls-webpki: distrusted intermediates accepted
+]
 
 [licenses]
 confidence-threshold = 0.8

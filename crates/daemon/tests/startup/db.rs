@@ -1,11 +1,11 @@
 //! The database file: migrations run safely twice, and a database from a newer build is refused.
 
 use harness_useful_kanban::db::{self, DbError};
-use rusqlite::Connection;
+use rusqlite::Connection as RawConnection;
 use tempfile::TempDir;
 
-fn user_version(conn: &Connection) -> i64 {
-    conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap()
+fn user_version(conn: &db::Connection) -> i64 {
+    conn.pragma_query_value("user_version", |row| row.get(0)).unwrap()
 }
 
 #[test]
@@ -17,7 +17,7 @@ fn opening_twice_migrates_once_and_keeps_the_data() {
     first
         .execute(
             "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'backlog', 1, 1)",
-            [],
+            (),
         )
         .unwrap();
     assert_eq!(user_version(&first), db::supported_version());
@@ -25,7 +25,7 @@ fn opening_twice_migrates_once_and_keeps_the_data() {
 
     let second = db::open(&path).unwrap();
     let kept: i64 = second
-        .query_row("SELECT COUNT(*) FROM tickets", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM tickets", (), |row| row.get(0))
         .unwrap();
 
     assert_eq!(kept, 1);
@@ -37,8 +37,8 @@ fn a_new_database_uses_wal_with_foreign_keys_on() {
     let dir = TempDir::new().unwrap();
     let conn = db::open(&dir.path().join("kanban.sqlite3")).unwrap();
 
-    let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0)).unwrap();
-    let foreign_keys: i64 = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
+    let mode: String = conn.pragma_query_value("journal_mode", |row| row.get(0)).unwrap();
+    let foreign_keys: i64 = conn.pragma_query_value("foreign_keys", |row| row.get(0)).unwrap();
 
     assert_eq!(mode, "wal");
     assert_eq!(foreign_keys, 1);
@@ -46,7 +46,7 @@ fn a_new_database_uses_wal_with_foreign_keys_on() {
     // The reference from the log to its ticket is enforced.
     let orphan = conn.execute(
         "INSERT INTO activity (at, ticket_id, kind, actor, summary) VALUES (1, 42, 'x', 'user', 'orphan')",
-        [],
+        (),
     );
     assert!(orphan.is_err());
 }
@@ -58,14 +58,15 @@ fn a_database_from_a_newer_build_is_refused_and_left_alone() {
     let newer = db::supported_version() + 1;
 
     let conn = db::open(&path).unwrap();
-    conn.pragma_update(None, "user_version", newer).unwrap();
+    conn.pragma_update("user_version", newer).unwrap();
     drop(conn);
 
     let refused = db::open(&path);
     assert!(matches!(refused, Err(DbError::Newer { .. })));
 
-    let conn = Connection::open(&path).unwrap();
-    assert_eq!(user_version(&conn), newer);
+    let conn = RawConnection::open(&path).unwrap();
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+    assert_eq!(version, newer);
 }
 
 #[cfg(unix)]
@@ -87,12 +88,12 @@ fn migration_two_adds_sessions_to_a_version_one_database_and_keeps_its_data() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     old.execute_batch(include_str!("../../src/db/migrations/001_init.sql"))
         .unwrap();
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'backlog', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 1).unwrap();
@@ -100,10 +101,10 @@ fn migration_two_adds_sessions_to_a_version_one_database_and_keeps_its_data() {
 
     let conn = db::open(&path).unwrap();
     let kept: i64 = conn
-        .query_row("SELECT COUNT(*) FROM tickets", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM tickets", (), |row| row.get(0))
         .unwrap();
     let sessions: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM sessions", (), |row| row.get(0))
         .unwrap();
 
     assert_eq!(kept, 1);
@@ -116,14 +117,14 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     old.execute_batch(include_str!("../../src/db/migrations/001_init.sql"))
         .unwrap();
     old.execute_batch(include_str!("../../src/db/migrations/002_sessions.sql"))
         .unwrap();
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 2).unwrap();
@@ -131,10 +132,10 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
 
     let conn = db::open(&path).unwrap();
     let kept: i64 = conn
-        .query_row("SELECT COUNT(*) FROM tickets", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM tickets", (), |row| row.get(0))
         .unwrap();
     let jobs: i64 = conn
-        .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM jobs", (), |row| row.get(0))
         .unwrap();
 
     assert_eq!(kept, 1);
@@ -148,7 +149,7 @@ fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_data
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -158,13 +159,13 @@ fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_data
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
          VALUES (1, 'dev', 'developer', 0, 1, 'claude', 'queued', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 3).unwrap();
@@ -180,7 +181,7 @@ fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_data
     ) = conn
         .query_row(
             "SELECT runtime, branch, head, effort, image FROM jobs WHERE id = 1",
-            [],
+            (),
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )
         .unwrap();
@@ -193,7 +194,7 @@ fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_data
 
     conn.execute(
         "INSERT INTO job_events (job_id, at, kind, data) VALUES (1, 1, 'message', '{\"type\":\"message\"}')",
-        [],
+        (),
     )
     .unwrap();
 
@@ -201,26 +202,26 @@ fn migration_four_adds_the_runner_columns_and_job_events_to_a_version_three_data
     assert!(
         conn.execute(
             "INSERT INTO job_events (job_id, at, kind, data) VALUES (1, 1, 'chat', '{}')",
-            []
+            ()
         )
         .is_err()
     );
     assert!(
         conn.execute(
             "INSERT INTO job_events (job_id, at, kind, data) VALUES (1, 1, 'tool', 'not json')",
-            []
+            ()
         )
         .is_err()
     );
     assert!(
         conn.execute(
             "INSERT INTO job_events (job_id, at, kind, data) VALUES (9, 1, 'tool', '{}')",
-            []
+            ()
         )
         .is_err(),
         "a job event needs its job"
     );
-    assert!(conn.execute("UPDATE jobs SET runtime = 'vm' WHERE id = 1", []).is_err());
+    assert!(conn.execute("UPDATE jobs SET runtime = 'vm' WHERE id = 1", ()).is_err());
 }
 
 #[test]
@@ -228,7 +229,7 @@ fn migration_five_adds_the_agent_column_with_an_empty_default_and_keeps_the_jobs
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -239,13 +240,13 @@ fn migration_five_adds_the_agent_column_with_an_empty_default_and_keeps_the_jobs
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
          VALUES (1, 'dev', 'developer', 0, 1, 'claude', 'done', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 4).unwrap();
@@ -253,14 +254,14 @@ fn migration_five_adds_the_agent_column_with_an_empty_default_and_keeps_the_jobs
 
     let conn = db::open(&path).unwrap();
     let agent: String = conn
-        .query_row("SELECT agent FROM jobs WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT agent FROM jobs WHERE id = 1", (), |row| row.get(0))
         .unwrap();
 
     assert_eq!(user_version(&conn), db::supported_version());
     assert_eq!(agent, "{}");
     // The JSON check is enforced.
     assert!(
-        conn.execute("UPDATE jobs SET agent = 'not json' WHERE id = 1", [])
+        conn.execute("UPDATE jobs SET agent = 'not json' WHERE id = 1", ())
             .is_err()
     );
 }
@@ -271,7 +272,7 @@ fn the_database_rejects_a_second_open_job_for_a_ticket_but_not_a_second_finished
     let conn = db::open(&dir.path().join("kanban.sqlite3")).unwrap();
     conn.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
 
@@ -279,7 +280,7 @@ fn the_database_rejects_a_second_open_job_for_a_ticket_but_not_a_second_finished
         conn.execute(
             "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
              VALUES (1, 'dev', 'backend', 0, ?1, 'claude', ?2, 1, 1)",
-            rusqlite::params![attempt, state],
+            harness_useful_kanban::params![attempt, state],
         )
     };
 
@@ -299,7 +300,7 @@ fn the_database_rejects_a_second_open_job_for_a_ticket_but_not_a_second_finished
     let backlog = conn.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
          VALUES (1, 'backlog', 'backend', 0, 1, 'claude', 'done', 1, 1)",
-        [],
+        (),
     );
     assert!(backlog.is_err());
 }
@@ -309,7 +310,7 @@ fn migration_six_adds_the_spec_and_acceptance_columns_with_empty_defaults_and_ke
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -321,7 +322,7 @@ fn migration_six_adds_the_spec_and_acceptance_columns_with_empty_defaults_and_ke
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 5).unwrap();
@@ -329,7 +330,7 @@ fn migration_six_adds_the_spec_and_acceptance_columns_with_empty_defaults_and_ke
 
     let conn = db::open(&path).unwrap();
     let (spec, acceptance): (String, String) = conn
-        .query_row("SELECT spec, acceptance FROM tickets WHERE id = 1", [], |row| {
+        .query_row("SELECT spec, acceptance FROM tickets WHERE id = 1", (), |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .unwrap();
@@ -344,7 +345,7 @@ fn migration_seven_adds_security_review_and_cancelled_to_the_station_check_and_k
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -358,7 +359,7 @@ fn migration_seven_adds_security_review_and_cancelled_to_the_station_check_and_k
     old.execute(
         "INSERT INTO tickets (title, description, spec, acceptance, station, round, created_at, updated_at)
          VALUES ('Kept', '', '', '', 'review', 0, 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 6).unwrap();
@@ -369,7 +370,7 @@ fn migration_seven_adds_security_review_and_cancelled_to_the_station_check_and_k
 
     // The kept row survived the rebuild.
     let (title, station): (String, String) = conn
-        .query_row("SELECT title, station FROM tickets WHERE id = 1", [], |row| {
+        .query_row("SELECT title, station FROM tickets WHERE id = 1", (), |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .unwrap();
@@ -377,12 +378,12 @@ fn migration_seven_adds_security_review_and_cancelled_to_the_station_check_and_k
     assert_eq!(station, "review");
 
     // The new stations are accepted, an unknown one is still refused by the check.
-    conn.execute("UPDATE tickets SET station = 'security_review' WHERE id = 1", [])
+    conn.execute("UPDATE tickets SET station = 'security_review' WHERE id = 1", ())
         .unwrap();
-    conn.execute("UPDATE tickets SET station = 'cancelled' WHERE id = 1", [])
+    conn.execute("UPDATE tickets SET station = 'cancelled' WHERE id = 1", ())
         .unwrap();
     assert!(
-        conn.execute("UPDATE tickets SET station = 'limbo' WHERE id = 1", [])
+        conn.execute("UPDATE tickets SET station = 'limbo' WHERE id = 1", ())
             .is_err()
     );
 }
@@ -392,7 +393,7 @@ fn migration_eight_adds_the_route_column_with_an_empty_default_and_keeps_the_tic
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -406,7 +407,7 @@ fn migration_eight_adds_the_route_column_with_an_empty_default_and_keeps_the_tic
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 7).unwrap();
@@ -414,7 +415,7 @@ fn migration_eight_adds_the_route_column_with_an_empty_default_and_keeps_the_tic
 
     let conn = db::open(&path).unwrap();
     let (title, route): (String, String) = conn
-        .query_row("SELECT title, route FROM tickets WHERE id = 1", [], |row| {
+        .query_row("SELECT title, route FROM tickets WHERE id = 1", (), |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .unwrap();
@@ -429,7 +430,7 @@ fn migration_nine_rebuilds_the_jobs_checks_for_the_new_stations_and_roles_and_ke
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -444,13 +445,13 @@ fn migration_nine_rebuilds_the_jobs_checks_for_the_new_stations_and_roles_and_ke
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
          VALUES (1, 'dev', 'developer', 0, 1, 'claude', 'done', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 8).unwrap();
@@ -461,7 +462,7 @@ fn migration_nine_rebuilds_the_jobs_checks_for_the_new_stations_and_roles_and_ke
 
     // The old row survived; its role is still readable.
     let (station, role): (String, String) = conn
-        .query_row("SELECT station, role FROM jobs WHERE id = 1", [], |row| {
+        .query_row("SELECT station, role FROM jobs WHERE id = 1", (), |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .unwrap();
@@ -471,14 +472,14 @@ fn migration_nine_rebuilds_the_jobs_checks_for_the_new_stations_and_roles_and_ke
     // The new values are accepted, unknown ones refused.
     conn.execute(
         "UPDATE jobs SET station = 'security_review', role = 'security_reviewer' WHERE id = 1",
-        [],
+        (),
     )
     .unwrap();
-    conn.execute("UPDATE jobs SET role = 'frontend' WHERE id = 1", [])
+    conn.execute("UPDATE jobs SET role = 'frontend' WHERE id = 1", ())
         .unwrap();
-    assert!(conn.execute("UPDATE jobs SET role = 'chef' WHERE id = 1", []).is_err());
+    assert!(conn.execute("UPDATE jobs SET role = 'chef' WHERE id = 1", ()).is_err());
     assert!(
-        conn.execute("UPDATE jobs SET station = 'limbo' WHERE id = 1", [])
+        conn.execute("UPDATE jobs SET station = 'limbo' WHERE id = 1", ())
             .is_err()
     );
 }
@@ -488,7 +489,7 @@ fn migration_ten_creates_the_empty_squad_table_and_keeps_the_tickets() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -504,7 +505,7 @@ fn migration_ten_creates_the_empty_squad_table_and_keeps_the_tickets() {
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 9).unwrap();
@@ -515,10 +516,10 @@ fn migration_ten_creates_the_empty_squad_table_and_keeps_the_tickets() {
 
     // The squad table exists and is empty; Store::open seeds it from the config file.
     let squad_rows: i64 = conn
-        .query_row("SELECT COUNT(*) FROM squad", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM squad", (), |row| row.get(0))
         .unwrap();
     let tickets: i64 = conn
-        .query_row("SELECT COUNT(*) FROM tickets", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM tickets", (), |row| row.get(0))
         .unwrap();
 
     assert_eq!(squad_rows, 0);
@@ -527,13 +528,13 @@ fn migration_ten_creates_the_empty_squad_table_and_keeps_the_tickets() {
     // A well-formed row is accepted, a bad seats value refused.
     conn.execute(
         "INSERT INTO squad (role, harness, runtime, agent, seats) VALUES ('backend', 'claude', 'process', '{}', 2)",
-        [],
+        (),
     )
     .unwrap();
     assert!(
         conn.execute(
             "INSERT INTO squad (role, harness, runtime, agent, seats) VALUES ('pm', 'claude', 'process', '{}', 17)",
-            [],
+            (),
         )
         .is_err()
     );
@@ -544,7 +545,7 @@ fn migration_eleven_adds_the_requires_column_with_an_empty_default() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -561,7 +562,7 @@ fn migration_eleven_adds_the_requires_column_with_an_empty_default() {
     }
     old.execute(
         "INSERT INTO squad (role, harness, runtime, agent, seats) VALUES ('backend', 'claude', 'process', '{}', 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 10).unwrap();
@@ -571,7 +572,7 @@ fn migration_eleven_adds_the_requires_column_with_an_empty_default() {
     assert_eq!(user_version(&conn), db::supported_version());
 
     let requires: String = conn
-        .query_row("SELECT requires FROM squad WHERE role = 'backend'", [], |row| {
+        .query_row("SELECT requires FROM squad WHERE role = 'backend'", (), |row| {
             row.get(0)
         })
         .unwrap();
@@ -581,7 +582,7 @@ fn migration_eleven_adds_the_requires_column_with_an_empty_default() {
     conn.execute("UPDATE squad SET requires = ?1 WHERE role = 'backend'", ["[\"gpu\"]"])
         .unwrap();
     let requires: String = conn
-        .query_row("SELECT requires FROM squad WHERE role = 'backend'", [], |row| {
+        .query_row("SELECT requires FROM squad WHERE role = 'backend'", (), |row| {
             row.get(0)
         })
         .unwrap();
@@ -589,7 +590,7 @@ fn migration_eleven_adds_the_requires_column_with_an_empty_default() {
     assert_eq!(requires, "[\"gpu\"]");
     // Not JSON is refused.
     assert!(
-        conn.execute("UPDATE squad SET requires = 'gpu' WHERE role = 'backend'", [])
+        conn.execute("UPDATE squad SET requires = 'gpu' WHERE role = 'backend'", ())
             .is_err()
     );
 }
@@ -599,7 +600,7 @@ fn migration_twelve_adds_limits_to_the_squad_and_jobs_tables() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -617,13 +618,13 @@ fn migration_twelve_adds_limits_to_the_squad_and_jobs_tables() {
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
          VALUES (1, 'dev', 'backend', 0, 1, 'claude', 'queued', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 11).unwrap();
@@ -634,10 +635,10 @@ fn migration_twelve_adds_limits_to_the_squad_and_jobs_tables() {
 
     // Both tables got the column with the default; a job keeps its limits.
     let job_limits: String = conn
-        .query_row("SELECT limits FROM jobs WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT limits FROM jobs WHERE id = 1", (), |row| row.get(0))
         .unwrap();
     let squad_limits: String = conn
-        .query_row("SELECT limits FROM squad LIMIT 1", [], |row| row.get(0))
+        .query_row("SELECT limits FROM squad LIMIT 1", (), |row| row.get(0))
         .ok()
         .unwrap_or_else(|| "[]".to_owned());
 
@@ -650,7 +651,7 @@ fn migration_twelve_adds_limits_to_the_squad_and_jobs_tables() {
     )
     .unwrap();
     assert!(
-        conn.execute("UPDATE jobs SET limits = 'nope' WHERE id = 1", [])
+        conn.execute("UPDATE jobs SET limits = 'nope' WHERE id = 1", ())
             .is_err()
     );
 }
@@ -660,7 +661,7 @@ fn migration_thirteen_adds_job_tokens_to_a_version_twelve_database() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -679,13 +680,13 @@ fn migration_thirteen_adds_job_tokens_to_a_version_twelve_database() {
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
          VALUES (1, 'dev', 'backend', 0, 1, 'claude', 'queued', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 12).unwrap();
@@ -697,13 +698,13 @@ fn migration_thirteen_adds_job_tokens_to_a_version_twelve_database() {
     // The table is there and takes a token for the existing job; the job id is enforced.
     conn.execute(
         "INSERT INTO job_tokens (token_hash, job_id, created_at) VALUES ('abc', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     assert!(
         conn.execute(
             "INSERT INTO job_tokens (token_hash, job_id, created_at) VALUES ('def', 9, 1)",
-            []
+            ()
         )
         .is_err()
     );
@@ -714,7 +715,7 @@ fn migration_fourteen_adds_env_to_the_squad_and_jobs_tables() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -734,13 +735,13 @@ fn migration_fourteen_adds_env_to_the_squad_and_jobs_tables() {
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
          VALUES (1, 'dev', 'backend', 0, 1, 'claude', 'queued', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 13).unwrap();
@@ -751,7 +752,7 @@ fn migration_fourteen_adds_env_to_the_squad_and_jobs_tables() {
 
     // Both tables got the column with an empty-object default; the job keeps its references.
     let job_env: String = conn
-        .query_row("SELECT env FROM jobs WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT env FROM jobs WHERE id = 1", (), |row| row.get(0))
         .unwrap();
     assert_eq!(job_env, "{}");
 
@@ -760,7 +761,7 @@ fn migration_fourteen_adds_env_to_the_squad_and_jobs_tables() {
         [r#"{"DATABASE_URL":"op://Dev/app-db/url"}"#],
     )
     .unwrap();
-    assert!(conn.execute("UPDATE jobs SET env = 'nope' WHERE id = 1", []).is_err());
+    assert!(conn.execute("UPDATE jobs SET env = 'nope' WHERE id = 1", ()).is_err());
 }
 
 #[test]
@@ -768,7 +769,7 @@ fn migration_fifteen_creates_the_prs_table_and_keeps_the_tickets() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -789,7 +790,7 @@ fn migration_fifteen_creates_the_prs_table_and_keeps_the_tickets() {
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'awaiting_approval', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 14).unwrap();
@@ -802,16 +803,16 @@ fn migration_fifteen_creates_the_prs_table_and_keeps_the_tickets() {
     conn.execute(
         "INSERT INTO prs (ticket_id, number, url, head, state, created_at, updated_at)
          VALUES (1, 7, 'https://github.com/o/r/pull/7', 'abc', 'open', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     assert!(
-        conn.execute("UPDATE prs SET state = 'nope' WHERE ticket_id = 1", [])
+        conn.execute("UPDATE prs SET state = 'nope' WHERE ticket_id = 1", ())
             .is_err()
     );
 
     let title: String = conn
-        .query_row("SELECT title FROM tickets WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT title FROM tickets WHERE id = 1", (), |row| row.get(0))
         .unwrap();
     assert_eq!(title, "T");
 }
@@ -821,7 +822,7 @@ fn migration_sixteen_creates_the_comments_table_and_keeps_the_tickets() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -843,7 +844,7 @@ fn migration_sixteen_creates_the_comments_table_and_keeps_the_tickets() {
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 15).unwrap();
@@ -855,19 +856,19 @@ fn migration_sixteen_creates_the_comments_table_and_keeps_the_tickets() {
     // The comments table is there, refuses an empty body, and the ticket survived.
     conn.execute(
         "INSERT INTO comments (ticket_id, at, actor, body) VALUES (1, 1, 'user', 'Looks good')",
-        [],
+        (),
     )
     .unwrap();
     assert!(
         conn.execute(
             "INSERT INTO comments (ticket_id, at, actor, body) VALUES (1, 1, 'user', '')",
-            [],
+            (),
         )
         .is_err()
     );
 
     let title: String = conn
-        .query_row("SELECT title FROM tickets WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT title FROM tickets WHERE id = 1", (), |row| row.get(0))
         .unwrap();
     assert_eq!(title, "T");
 }
@@ -877,7 +878,7 @@ fn migration_seventeen_creates_the_project_table_and_keeps_the_tickets() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -900,7 +901,7 @@ fn migration_seventeen_creates_the_project_table_and_keeps_the_tickets() {
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 16).unwrap();
@@ -911,20 +912,20 @@ fn migration_seventeen_creates_the_project_table_and_keeps_the_tickets() {
 
     // The project table is there and empty (Store::open seeds it from the config file), holding one row at a time.
     let rows: i64 = conn
-        .query_row("SELECT COUNT(*) FROM project", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM project", (), |row| row.get(0))
         .unwrap();
     assert_eq!(rows, 0);
     conn.execute(
         "INSERT INTO project (id, repo, base_ref, remote, base_branch, secrets, forge)
          VALUES (1, '/work/app', 'HEAD', 'origin', 'main', '[\"env://APP_KEY\"]', '\"plain\"')",
-        [],
+        (),
     )
     .unwrap();
     assert!(
         conn.execute(
             "INSERT INTO project (id, base_ref, remote, base_branch, secrets, forge)
              VALUES (2, 'HEAD', 'origin', 'main', '[]', '\"plain\"')",
-            [],
+            (),
         )
         .is_err(),
         "only one project row"
@@ -933,14 +934,14 @@ fn migration_seventeen_creates_the_project_table_and_keeps_the_tickets() {
         conn.execute(
             "INSERT INTO project (id, base_ref, remote, base_branch, secrets, forge)
              VALUES (1, 'HEAD', 'origin', 'main', 'not json', '\"plain\"') ON CONFLICT(id) DO UPDATE SET secrets = excluded.secrets",
-            [],
+            (),
         )
         .is_err(),
         "secrets must be JSON"
     );
 
     let title: String = conn
-        .query_row("SELECT title FROM tickets WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT title FROM tickets WHERE id = 1", (), |row| row.get(0))
         .unwrap();
     assert_eq!(title, "T");
 }
@@ -950,7 +951,7 @@ fn migration_eighteen_adds_the_usage_column_to_jobs() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -974,13 +975,13 @@ fn migration_eighteen_adds_the_usage_column_to_jobs() {
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
          VALUES (1, 'dev', 'backend', 0, 1, 'claude', 'done', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 17).unwrap();
@@ -992,15 +993,15 @@ fn migration_eighteen_adds_the_usage_column_to_jobs() {
     // The usage column is there: JSON accepted, anything else refused, and the job survived.
     conn.execute(
         "UPDATE jobs SET usage = '{\"input_tokens\":10,\"output_tokens\":2,\"cost_usd\":0.25}' WHERE id = 1",
-        [],
+        (),
     )
     .unwrap();
     assert!(
-        conn.execute("UPDATE jobs SET usage = 'not json' WHERE id = 1", [])
+        conn.execute("UPDATE jobs SET usage = 'not json' WHERE id = 1", ())
             .is_err()
     );
     let state: String = conn
-        .query_row("SELECT state FROM jobs WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT state FROM jobs WHERE id = 1", (), |row| row.get(0))
         .unwrap();
     assert_eq!(state, "done");
 }
@@ -1010,7 +1011,7 @@ fn migration_nineteen_adds_the_runner_column_to_jobs() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -1035,13 +1036,13 @@ fn migration_nineteen_adds_the_runner_column_to_jobs() {
     }
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
          VALUES (1, 'dev', 'backend', 0, 1, 'claude', 'running', 1, 1)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 18).unwrap();
@@ -1052,13 +1053,13 @@ fn migration_nineteen_adds_the_runner_column_to_jobs() {
 
     // The runner column is there and nullable; the job survived.
     let runner: Option<String> = conn
-        .query_row("SELECT runner FROM jobs WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT runner FROM jobs WHERE id = 1", (), |row| row.get(0))
         .unwrap();
     assert_eq!(runner, None);
-    conn.execute("UPDATE jobs SET runner = 'gpu-box' WHERE id = 1", [])
+    conn.execute("UPDATE jobs SET runner = 'gpu-box' WHERE id = 1", ())
         .unwrap();
     let runner: String = conn
-        .query_row("SELECT runner FROM jobs WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT runner FROM jobs WHERE id = 1", (), |row| row.get(0))
         .unwrap();
     assert_eq!(runner, "gpu-box");
 }
@@ -1068,7 +1069,7 @@ fn migration_twenty_relaxes_the_activity_delete_trigger_but_not_the_update_one()
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -1094,30 +1095,30 @@ fn migration_twenty_relaxes_the_activity_delete_trigger_but_not_the_update_one()
     }
     old.execute(
         "INSERT INTO activity (at, ticket_id, kind, actor, summary, data) VALUES (1, NULL, 'test', 'daemon', 'row', '{}')",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 19).unwrap();
 
     // At version 19 the log is append-only: the delete is refused.
-    assert!(old.execute("DELETE FROM activity", []).is_err());
+    assert!(old.execute("DELETE FROM activity", ()).is_err());
     drop(old);
 
     let conn = db::open(&path).unwrap();
     assert_eq!(user_version(&conn), db::supported_version());
 
     // Migration 020 dropped the delete trigger for the retention prune; the update one stays.
-    conn.execute("DELETE FROM activity", []).unwrap();
+    conn.execute("DELETE FROM activity", ()).unwrap();
     let left: i64 = conn
-        .query_row("SELECT COUNT(*) FROM activity", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM activity", (), |row| row.get(0))
         .unwrap();
     assert_eq!(left, 0);
     conn.execute(
         "INSERT INTO activity (at, ticket_id, kind, actor, summary, data) VALUES (2, NULL, 'test', 'daemon', 'row', '{}')",
-        [],
+        (),
     )
     .unwrap();
-    assert!(conn.execute("UPDATE activity SET summary = 'x'", []).is_err());
+    assert!(conn.execute("UPDATE activity SET summary = 'x'", ()).is_err());
 }
 
 #[test]
@@ -1125,7 +1126,7 @@ fn migration_twenty_one_adds_the_users_table_and_the_sessions_user_column() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("kanban.sqlite3");
 
-    let old = Connection::open(&path).unwrap();
+    let old = RawConnection::open(&path).unwrap();
     for sql in [
         include_str!("../../src/db/migrations/001_init.sql"),
         include_str!("../../src/db/migrations/002_sessions.sql"),
@@ -1152,7 +1153,7 @@ fn migration_twenty_one_adds_the_users_table_and_the_sessions_user_column() {
     }
     old.execute(
         "INSERT INTO sessions (id_hash, created_at, expires_at) VALUES ('abc', 1, 999)",
-        [],
+        (),
     )
     .unwrap();
     old.pragma_update(None, "user_version", 20).unwrap();
@@ -1163,7 +1164,7 @@ fn migration_twenty_one_adds_the_users_table_and_the_sessions_user_column() {
 
     // The old session survived with no user.
     let user_id: Option<i64> = conn
-        .query_row("SELECT user_id FROM sessions WHERE id_hash = 'abc'", [], |row| {
+        .query_row("SELECT user_id FROM sessions WHERE id_hash = 'abc'", (), |row| {
             row.get(0)
         })
         .unwrap();
@@ -1172,18 +1173,18 @@ fn migration_twenty_one_adds_the_users_table_and_the_sessions_user_column() {
     // A user can be made and a session can belong to it.
     conn.execute(
         "INSERT INTO users (username, password_hash, created_at) VALUES ('alice', '$argon2id$…', 1)",
-        [],
+        (),
     )
     .unwrap();
     conn.execute(
         "INSERT INTO sessions (id_hash, created_at, expires_at, user_id) VALUES ('def', 1, 999, 1)",
-        [],
+        (),
     )
     .unwrap();
     let username: String = conn
         .query_row(
             "SELECT u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = 'def'",
-            [],
+            (),
             |row| row.get(0),
         )
         .unwrap();
@@ -1193,7 +1194,7 @@ fn migration_twenty_one_adds_the_users_table_and_the_sessions_user_column() {
     assert!(
         conn.execute(
             "INSERT INTO users (username, password_hash, created_at) VALUES ('alice', 'x', 1)",
-            []
+            ()
         )
         .is_err()
     );

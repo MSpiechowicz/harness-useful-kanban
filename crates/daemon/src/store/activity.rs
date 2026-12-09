@@ -1,8 +1,9 @@
 //! The append-only activity log: writing a row, paging it, and replaying what a stream missed.
 
+use crate::db::{Connection, Row};
+use crate::params;
 use harness_useful_kanban_protocol::Station;
 use rusqlite::types::Type;
-use rusqlite::{Connection, Row, params};
 use serde_json::{Value, json};
 
 use super::tickets::{SUMMARY_COLUMNS, SUMMARY_JOIN, summary_from_row};
@@ -93,7 +94,7 @@ pub(super) fn insert(conn: &Connection, at: i64, row: &NewActivity) -> Result<Ac
 /// Deletes the rows older than `cutoff` (unix millis) and returns how many went. The only delete on the log:
 /// migration 020 dropped the append-only delete trigger for this prune (Settings → Data retention).
 pub(super) fn prune(conn: &Connection, cutoff: i64) -> Result<u64, StoreError> {
-    Ok(conn.execute("DELETE FROM activity WHERE at < ?1", params![cutoff])? as u64)
+    Ok(conn.execute("DELETE FROM activity WHERE at < ?1", params![cutoff])?)
 }
 
 /// What a retention prune did: how many rows went, and the `retention.pruned` row when any did.
@@ -147,7 +148,7 @@ pub(super) fn all(conn: &Connection) -> Result<Vec<Activity>, StoreError> {
     let mut statement = conn.prepare(&format!("SELECT {ACTIVITY_COLUMNS} FROM activity ORDER BY id ASC"))?;
 
     Ok(statement
-        .query_map([], |row| activity_from_row(row, 0))?
+        .query_map((), |row| activity_from_row(row, 0))?
         .collect::<Result<_, _>>()?)
 }
 
@@ -202,7 +203,7 @@ pub(super) fn replay(conn: &Connection, after: i64) -> Result<Replay, StoreError
 }
 
 /// Reads the [`ACTIVITY_COLUMNS`] that start at column `offset`.
-fn activity_from_row(row: &Row<'_>, offset: usize) -> rusqlite::Result<Activity> {
+fn activity_from_row(row: &Row<'_>, offset: usize) -> crate::db::Result<Activity> {
     let data: String = row.get(offset + 8)?;
 
     Ok(Activity {
@@ -214,13 +215,18 @@ fn activity_from_row(row: &Row<'_>, offset: usize) -> rusqlite::Result<Activity>
         station: row.get(offset + 5)?,
         round: row.get(offset + 6)?,
         summary: row.get(offset + 7)?,
-        data: serde_json::from_str(&data)
-            .map_err(|error| rusqlite::Error::FromSqlConversionFailure(offset + 8, Type::Text, Box::new(error)))?,
+        data: serde_json::from_str(&data).map_err(|error| {
+            crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                offset + 8,
+                Type::Text,
+                Box::new(error),
+            ))
+        })?,
     })
 }
 
 /// A ticket summary from a left join: none when the row has no ticket.
-fn optional_summary(row: &Row<'_>, offset: usize) -> rusqlite::Result<Option<TicketSummary>> {
+fn optional_summary(row: &Row<'_>, offset: usize) -> crate::db::Result<Option<TicketSummary>> {
     let id: Option<i64> = row.get(offset)?;
 
     match id {

@@ -68,6 +68,48 @@ jobs:
             exit 1
           fi
 
+  # The team database (the "team databases" item of docs/backlog.md): the store on a remote libSQL server,
+  # run on loopback so the plain-http exception applies. The tests skip when no server is given.
+  team-backends:
+    name: Team databases (libSQL)
+    runs-on: ubuntu-22.04
+    services:
+      libsql:
+        image: ghcr.io/tursodatabase/libsql-server@sha256:24290ce518480cf8447d9acd6ada4ef2154081a423ee95f2d81d11ea3f9ab053 # v0.23.7
+        ports:
+          - 8080:8080
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: bun install --frozen-lockfile
+      # The daemon embeds web/dist at compile time.
+      - run: bun run build
+      - name: Wait for the libSQL server
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1 || (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null; then
+              echo "libsql-server is up"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "libsql-server did not come up" >&2
+          exit 1
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        with:
+          tool: cargo-nextest
+      - name: Run the team database tests against the server
+        env:
+          HARNESS_KANBAN_TEAM_LIBSQL_URL: http://127.0.0.1:8080
+        run: cargo nextest run --locked --test team
+
   web:
     name: Web
     runs-on: ubuntu-22.04

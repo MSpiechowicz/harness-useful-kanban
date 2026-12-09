@@ -34,6 +34,28 @@ Passwords are stored as Argon2id hashes; only hashes are kept. Creating users ov
 (`POST /api/users`) needs the daemon token as a bearer header — a password session cannot add users. Password
 sign-in crosses the wire only while the daemon is loopback-only; TLS is a separate item (docs/backlog.md).
 
+## Team database (libSQL)
+
+By default the board lives in a SQLite file in the data dir (`kanban.sqlite3`). To keep it on a remote libSQL
+team database instead — so several daemons share one board — set a URL in the config file or the environment:
+
+```toml
+# <data dir>/config.toml
+[database]
+url = "libsql://your-db.turso.io"   # https:// works too; plain http:// only on loopback
+token = "env://TURSO_TOKEN"          # a secret reference; the value never sits in the file
+```
+
+```sh
+export HARNESS_KANBAN_DATABASE_URL="libsql://your-db.turso.io"
+export HARNESS_KANBAN_DATABASE_TOKEN="…"   # the literal token; it wins over the file
+```
+
+The URL never carries credentials (a user, password, query or fragment is refused at startup, with the reason).
+The schema is migrated on the remote database like on the local file, and `GET /api/data` (Settings → Data) shows
+the backend, its redacted location and whether it answers right now. PostgreSQL and MongoDB / DocumentDB are
+separate backlog items (docs/backlog.md).
+
 ## Configure the squad
 
 The squad has nine roles: `pm`, `scout`, `planner`, `designer`, `backend`, `frontend`, `tester`, `reviewer` and
