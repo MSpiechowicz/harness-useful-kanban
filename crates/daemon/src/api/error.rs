@@ -20,6 +20,10 @@ pub enum ApiError {
     NotFound,
     /// 409: the board's state refuses the call, for example a second open job for a ticket.
     Conflict(String),
+    /// 405: only `POST` speaks MCP on this route.
+    MethodNotAllowed,
+    /// 406: the `Accept` header does not allow the server's answer.
+    NotAcceptable,
     /// 413.
     PayloadTooLarge,
     /// 415: a body that is not declared as `application/json`.
@@ -44,6 +48,16 @@ impl ApiError {
             Self::Forbidden(message) => (StatusCode::FORBIDDEN, "forbidden", (*message).to_owned()),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".to_owned()),
             Self::Conflict(message) => (StatusCode::CONFLICT, "conflict", message.clone()),
+            Self::MethodNotAllowed => (
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                "only POST is served here".to_owned(),
+            ),
+            Self::NotAcceptable => (
+                StatusCode::NOT_ACCEPTABLE,
+                "not_acceptable",
+                "the Accept header must allow application/json and text/event-stream".to_owned(),
+            ),
             Self::PayloadTooLarge => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",

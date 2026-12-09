@@ -9,6 +9,8 @@
 use std::sync::Arc;
 
 use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::http::header::ALLOW;
 use axum::response::{IntoResponse, Response};
 use harness_useful_kanban_protocol::{JobEvent, Role, Station};
 use rmcp::handler::server::wrapper::Parameters;
@@ -21,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::VERSION;
+use crate::api::ApiError;
 use crate::auth::McpScope;
 use crate::model::{ActivityPage, Comment, Job, JobEventRow, JobPage, JobState};
 use crate::project::Project;
@@ -85,6 +88,10 @@ fn service_with_scope(
 
 /// The `/mcp` route's handler: builds the service for the scope [`crate::auth::guard_mcp`] put in the request and
 /// answers the request with it.
+///
+/// rmcp answers its own rejections — 405, 406, 413, 415 — in plain text; the daemon answers every failure in its
+/// JSON error shape instead, so a client always reads one form (MCP security review). The 405 keeps its `Allow`
+/// header.
 pub async fn entry(state: AppState, scope: McpScope, max_body: usize, request: Request) -> Response {
     use tower::ServiceExt as _;
 
@@ -94,8 +101,37 @@ pub async fn entry(state: AppState, scope: McpScope, max_body: usize, request: R
     };
 
     match service.oneshot(request).await {
+        Ok(response)
+            if matches!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED
+                    | StatusCode::NOT_ACCEPTABLE
+                    | StatusCode::PAYLOAD_TOO_LARGE
+                    | StatusCode::UNSUPPORTED_MEDIA_TYPE
+            ) =>
+        {
+            let status = response.status();
+            let allow = (status == StatusCode::METHOD_NOT_ALLOWED)
+                .then(|| response.headers().get(ALLOW).cloned())
+                .flatten();
+
+            let error = match status {
+                StatusCode::METHOD_NOT_ALLOWED => ApiError::MethodNotAllowed,
+                StatusCode::NOT_ACCEPTABLE => ApiError::NotAcceptable,
+                StatusCode::PAYLOAD_TOO_LARGE => ApiError::PayloadTooLarge,
+                _ => ApiError::UnsupportedMediaType,
+            };
+
+            let mut mapped = error.into_response();
+
+            if let Some(allow) = allow {
+                mapped.headers_mut().insert(ALLOW, allow);
+            }
+
+            mapped
+        }
         Ok(response) => response.map(axum::body::Body::new),
-        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(_) => ApiError::Internal.into_response(),
     }
 }
 

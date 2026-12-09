@@ -222,6 +222,8 @@ async fn get_and_delete_are_not_allowed_and_never_serve_the_board() {
 
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED, "{method}");
         assert_eq!(response.headers().get(ALLOW).unwrap(), "POST");
+        // rmcp's plain-text refusal is answered in the daemon's JSON error shape.
+        assert_eq!(json_body(response).await["error"], "method_not_allowed");
     }
 
     // Without the token they are refused like any other call, not answered with the board's page.
@@ -246,6 +248,25 @@ async fn a_call_must_accept_json_and_event_streams() {
         .await;
 
     assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(json_body(response).await["error"], "not_acceptable");
+}
+
+#[tokio::test]
+async fn a_body_not_declared_as_json_is_refused_in_the_api_shape() {
+    let daemon = Daemon::new();
+
+    let response = daemon
+        .send(
+            authed("POST", "/mcp")
+                .header(ACCEPT, ACCEPT_BOTH)
+                .header("content-type", "text/plain")
+                .body(axum::body::Body::from(rpc("ping", json!({})).to_string()))
+                .unwrap(),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(json_body(response).await["error"], "unsupported_media_type");
 }
 
 #[tokio::test]
@@ -256,6 +277,7 @@ async fn a_body_over_the_limit_is_refused() {
     let response = daemon.send(mcp(&big)).await;
 
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(json_body(response).await["error"], "payload_too_large");
 }
 
 #[tokio::test]

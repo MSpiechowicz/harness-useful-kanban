@@ -294,7 +294,12 @@ Milestones follow [design.md](design.md) section 15.
       clients (MCP)
 - [ ] The store-failure path (JSON-RPC `-32603`) has no test; it could not be triggered in tests or the smoke (MCP)
 - [ ] Run a real Claude Code session against `/mcp` with the README snippet (MCP)
-- [ ] rmcp answers 405/406/413/415 in plain text, not the `ApiError` JSON shape (MCP security review)
+- [x] rmcp answers 405/406/413/415 in plain text, not the `ApiError` JSON shape (MCP security review). Delivered
+      2026-12-09: `mcp::entry` maps the MCP service's 405/406/413/415 answers to the daemon's JSON error shape
+      (`ApiError` gained `MethodNotAllowed` and `NotAcceptable`; the 405 keeps its `Allow: POST` header), and a
+      service-level failure is now `ApiError::Internal` instead of a bare 500. Tests: `tests/api/mcp.rs` — 405 with
+      `Allow` and JSON body, 406, 413, and a new 415 (a body not declared `application/json`) all assert the
+      `{"error", "message"}` shape
 - [ ] Tests for a chunked body over the limit and for a cookie on `/mcp/` sub-paths; both verified by hand only (MCP
       security review)
 - [x] The `/mcp` Origin check accepts any port on localhost; consider requiring the listen port (MCP security
