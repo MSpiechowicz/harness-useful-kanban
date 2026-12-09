@@ -153,11 +153,12 @@ mod tests {
 
     #[test]
     fn the_csv_has_a_header_and_one_quoted_row_per_activity() {
+        let at = rfc3339(now_millis());
         let summary = "Created #3 \"Login, with extras\"".to_owned();
         let data = json!({ "x": 1 });
         let rows = vec![Activity {
             id: 7,
-            at: rfc3339_for_test(),
+            at: at.clone(),
             ticket_id: Some(3),
             kind: "ticket.created".to_owned(),
             actor: "user".to_owned(),
@@ -177,15 +178,10 @@ mod tests {
         assert_eq!(
             lines[1],
             format!(
-                "7,{},3,ticket.created,user,backlog,0,{},{}",
-                rfc3339_for_test(),
+                "7,{at},3,ticket.created,user,backlog,0,{},{}",
                 cell(&summary),
                 cell(&data.to_string())
             )
         );
-    }
-
-    fn rfc3339_for_test() -> String {
-        rfc3339(now_millis())
     }
 }
