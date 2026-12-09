@@ -45,6 +45,8 @@ pub struct Settings {
     pub slots: u32,
     /// Labels this runner advertises; a role whose `requires` names them gets its jobs.
     pub labels: Vec<String>,
+    /// What this runner calls itself on the board (`--id`), sent in the hello; the daemon records it on its jobs.
+    pub id: Option<String>,
     /// Where jobs make their worktrees.
     pub work_dir: PathBuf,
     /// The machine owner's safety floor: what a job may ask for beyond the safe defaults (e.g. `bypassPermissions`

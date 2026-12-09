@@ -353,8 +353,12 @@ Milestones follow [design.md](design.md) section 15.
       head, PR url in the forge rows), secrets used (the job's `env` references) and links were already in
       `data.job`. Tests: protocol round-trip, `tests/api/runner.rs::the_done_frames_usage_lands_on_the_job_and_in_the_activity_log`,
       `tests/startup/db.rs::migration_eighteen_adds_the_usage_column_to_jobs`.
-- [ ] Runner identity on jobs and activity (section 12 "where: runner (machine)"): the hello carries no runner id
-      and `jobs` has no runner column; adding one is a protocol change (WS)
+- [x] Runner identity on jobs and activity (section 12 "where: runner (machine)"). Delivered 2026-12-09: the runner
+      takes `--id <name>` (validated like a label) and sends it in the hello (`RunnerHello.id`, additive — an older
+      runner sends none and an invalid id is refused at the socket); migration 019 adds a `runner` column to
+      `jobs`, set at claim time, so the job row and the `job.started`/`job.done` activity rows' embedded job name
+      the machine. Tests: protocol hello round-trip, `tests/api/runner.rs::the_runners_id_is_recorded_on_the_jobs_it_takes`
+      and `::a_hello_with_an_invalid_id_is_refused`, `tests/startup/db.rs::migration_nineteen_adds_the_runner_column_to_jobs`
 
 ## Open checks
 

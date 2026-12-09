@@ -775,6 +775,58 @@ async fn the_done_frames_usage_lands_on_the_job_and_in_the_activity_log() {
 }
 
 #[tokio::test]
+async fn the_runners_id_is_recorded_on_the_jobs_it_takes() {
+    let daemon = daemon();
+    let mut client = connect(daemon.listen().await).await;
+    let mut with_id = hello(1, &["claude"], &["process"]);
+    with_id["id"] = json!("gpu-box");
+    send(&mut client, &with_id).await;
+    assert_eq!(next(&mut client).await.unwrap()["type"], "welcome");
+
+    let ticket = ticket_at(&daemon, "dev").await;
+    let claimed = dispatch(&daemon, ticket).await;
+    let start = next(&mut client).await.unwrap();
+    assert_eq!(start["type"], "start");
+
+    // The job row names the runner, and so does the job.started activity row's embedded job (design 12, "where").
+    let claimed_job = job(&daemon, claimed.id).await;
+    assert_eq!(claimed_job["runner"], "gpu-box");
+    let rows = activity(&daemon, ticket).await;
+    let started = rows
+        .iter()
+        .find(|row| row["kind"] == "job.started")
+        .expect("a job.started row");
+    assert_eq!(started["data"]["job"]["runner"], "gpu-box");
+
+    // A hello without an id (an older runner) records none. The first job ends first, freeing the only seat.
+    send(
+        &mut client,
+        &json!({ "type": "done", "job_id": claimed.id, "branch": "kanban/1", "head": "abc", "summary": "ok" }),
+    )
+    .await;
+    until_state(&daemon, claimed.id, "done").await;
+    drop(client);
+
+    let mut plain = connect(daemon.listen().await).await;
+    send(&mut plain, &hello(1, &["claude"], &["process"])).await;
+    assert_eq!(next(&mut plain).await.unwrap()["type"], "welcome");
+    let second = dispatch(&daemon, ticket_at(&daemon, "dev").await).await;
+    next(&mut plain).await.unwrap();
+    assert!(job(&daemon, second.id).await.get("runner").is_none());
+}
+
+#[tokio::test]
+async fn a_hello_with_an_invalid_id_is_refused() {
+    let daemon = daemon();
+    let mut client = connect(daemon.listen().await).await;
+    let mut bad = hello(1, &["claude"], &["process"]);
+    bad["id"] = json!("-nope");
+    send(&mut client, &bad).await;
+
+    assert!(next(&mut client).await.is_none(), "the connection ends");
+}
+
+#[tokio::test]
 async fn a_job_that_already_ended_is_not_failed_by_the_disconnect() {
     let daemon = daemon();
     let mut client = runner(daemon.listen().await).await;

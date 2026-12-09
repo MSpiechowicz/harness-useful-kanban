@@ -27,7 +27,7 @@ fn daemon_with_codex_backend() -> Daemon {
 /// What a runner that offers every harness and plain processes takes.
 async fn claim(store: &Store) -> Option<Job> {
     store
-        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[], None)
         .await
         .unwrap()
         .map(|claimed| claimed.job)
@@ -698,7 +698,7 @@ async fn a_seat_runs_one_job_at_a_time_in_fifo_order() {
 
     assert!(
         store
-            .claim_next(&[Harness::Gemini], &[RuntimeKind::Process], &[])
+            .claim_next(&[Harness::Gemini], &[RuntimeKind::Process], &[], None)
             .await
             .unwrap()
             .is_none(),
@@ -875,7 +875,7 @@ async fn claim_next_takes_the_oldest_job_the_runner_can_run_on_a_free_seat() {
 
     // A process-only runner skips the older docker job.
     let taken = store
-        .claim_next(&[Harness::Claude], &[RuntimeKind::Process], &[])
+        .claim_next(&[Harness::Claude], &[RuntimeKind::Process], &[], None)
         .await
         .unwrap()
         .unwrap();
@@ -886,7 +886,7 @@ async fn claim_next_takes_the_oldest_job_the_runner_can_run_on_a_free_seat() {
     // The developer seat is busy, so the next developer job waits and nothing else fits.
     assert!(
         store
-            .claim_next(&[Harness::Claude], &[RuntimeKind::Process], &[])
+            .claim_next(&[Harness::Claude], &[RuntimeKind::Process], &[], None)
             .await
             .unwrap()
             .is_none()
@@ -898,7 +898,12 @@ async fn claim_next_takes_the_oldest_job_the_runner_can_run_on_a_free_seat() {
 
     // A runner that offers docker takes the docker job, on the tester's seat.
     let both = store
-        .claim_next(&[Harness::Claude], &[RuntimeKind::Process, RuntimeKind::Docker], &[])
+        .claim_next(
+            &[Harness::Claude],
+            &[RuntimeKind::Process, RuntimeKind::Docker],
+            &[],
+            None,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -925,12 +930,12 @@ async fn a_role_with_two_seats_runs_two_of_its_jobs_at_once_on_separate_seats() 
 
     // The first two jobs take the two seats of the role.
     let one = store
-        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[], None)
         .await
         .unwrap()
         .unwrap();
     let two = store
-        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[], None)
         .await
         .unwrap()
         .unwrap();
@@ -941,7 +946,7 @@ async fn a_role_with_two_seats_runs_two_of_its_jobs_at_once_on_separate_seats() 
     // Both seats are busy, so the third job waits.
     assert!(
         store
-            .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+            .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[], None)
             .await
             .unwrap()
             .is_none()
@@ -975,7 +980,7 @@ async fn a_role_with_two_seats_runs_two_of_its_jobs_at_once_on_separate_seats() 
 
     // A freed seat takes the waiting job.
     let three = store
-        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[], None)
         .await
         .unwrap()
         .unwrap();
@@ -995,7 +1000,7 @@ async fn failing_running_jobs_is_the_daemons_doing_and_leaves_the_rest_alone() {
     dispatch(&daemon, finished).await;
     claim(store).await.unwrap();
     store
-        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[], None)
         .await
         .unwrap()
         .unwrap();
@@ -1117,7 +1122,7 @@ async fn claiming_a_job_mints_a_scoped_token_that_dies_with_the_job() {
 
     // The claim mints a token; only its hash is stored, and the lookup knows the open job.
     let claimed = store
-        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[], None)
         .await
         .unwrap()
         .unwrap();
@@ -1129,7 +1134,7 @@ async fn claiming_a_job_mints_a_scoped_token_that_dies_with_the_job() {
     let other_ticket = ticket_at(&daemon, "test").await;
     dispatch(&daemon, other_ticket).await;
     let second = store
-        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[], None)
         .await
         .unwrap()
         .unwrap();

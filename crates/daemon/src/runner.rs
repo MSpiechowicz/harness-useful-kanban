@@ -97,6 +97,13 @@ async fn accept(socket: &mut WebSocket, state: &AppState) -> Option<RunnerHello>
         return None;
     };
 
+    if let Some(id) = &hello.id
+        && !harness_useful_kanban_protocol::handshake::is_valid_label(id)
+    {
+        close(socket, close_code::POLICY, "the runner id is not a valid id").await;
+        return None;
+    }
+
     match negotiate(hello.protocol, VERSION) {
         Ok(protocol) => {
             let welcome = DaemonMessage::Welcome(DaemonWelcome {
@@ -184,6 +191,8 @@ struct Session {
     harnesses: Vec<Harness>,
     runtimes: Vec<RuntimeKind>,
     labels: Vec<String>,
+    /// The id the runner gave in its hello; recorded on the jobs it takes.
+    runner_id: Option<String>,
     slots: usize,
     /// The ids of the running jobs this connection was given and has not seen end.
     owned: HashSet<i64>,
@@ -207,6 +216,7 @@ impl Session {
                 .filter_map(|cli| cli.name.parse::<Harness>().ok())
                 .collect(),
             runtimes: capabilities.runtimes.clone(),
+            runner_id: hello.id.clone(),
             // Unknown label names are dropped, like unknown runtime names in the hello above.
             labels: capabilities
                 .labels
@@ -424,7 +434,7 @@ impl Session {
             let claimed = match self
                 .state
                 .store
-                .claim_next(&self.harnesses, &self.runtimes, &self.labels)
+                .claim_next(&self.harnesses, &self.runtimes, &self.labels, self.runner_id.as_deref())
                 .await
             {
                 Ok(Some(claimed)) => claimed,

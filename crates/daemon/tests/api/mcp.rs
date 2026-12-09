@@ -1145,6 +1145,7 @@ async fn task_answer_logs_the_answer_with_the_newest_asked_question() {
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
             &[],
+            None,
         )
         .await
         .unwrap()
@@ -1217,6 +1218,7 @@ async fn daemon_with_running_job() -> (Daemon, i64) {
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
             &[],
+            None,
         )
         .await
         .unwrap()
@@ -1308,6 +1310,7 @@ async fn task_ask_parks_the_job_frees_its_seat_and_task_answer_resumes_it() {
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
             &[],
+            None,
         )
         .await
         .unwrap()
@@ -1371,6 +1374,7 @@ async fn a_parked_job_is_not_in_the_queue_and_can_be_cancelled() {
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
             &[],
+            None,
         )
         .await
         .unwrap();
@@ -1491,6 +1495,7 @@ async fn task_done_without_a_head_reads_the_branch_in_the_project_repository() {
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
             &[],
+            None,
         )
         .await
         .unwrap();
@@ -1765,6 +1770,7 @@ async fn daemon_with_scoped_token() -> (Daemon, i64, String) {
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
             &[],
+            None,
         )
         .await
         .unwrap()
@@ -1800,6 +1806,7 @@ async fn a_job_token_calls_only_its_own_jobs_task_tools() {
             &harness_useful_kanban::squad::Harness::ALL,
             &[harness_useful_kanban_protocol::RuntimeKind::Process],
             &[],
+            None,
         )
         .await
         .unwrap()

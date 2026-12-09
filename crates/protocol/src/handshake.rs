@@ -46,6 +46,10 @@ fn default_runtimes() -> Vec<RuntimeKind> {
 pub struct RunnerHello {
     pub protocol: ProtocolVersion,
     pub runner_version: String,
+    /// What this machine is called on the board, e.g. `gpu-box`; the daemon records it on the jobs the runner
+    /// takes (design 12, "where: runner"). Optional: an older runner sends none. A label's characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub capabilities: Capabilities,
 }
 

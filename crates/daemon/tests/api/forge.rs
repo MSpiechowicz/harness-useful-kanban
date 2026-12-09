@@ -106,7 +106,7 @@ async fn ticket_with_finished_job(daemon: &Daemon, repo: &Path) -> (i64, String)
     let claimed = daemon
         .state
         .store
-        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[])
+        .claim_next(&Harness::ALL, &[RuntimeKind::Process], &[], None)
         .await
         .unwrap()
         .expect("a job waits");

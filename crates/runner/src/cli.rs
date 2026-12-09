@@ -81,6 +81,7 @@ struct Flags {
     docker: Option<PathBuf>,
     slots: Option<u32>,
     labels: Vec<String>,
+    id: Option<String>,
     work_dir: Option<PathBuf>,
     allow_bypass: bool,
 }
@@ -112,7 +113,7 @@ fn parse_run(args: Vec<OsString>, env: Vars) -> Result<Settings, UsageError> {
 
         if !matches!(
             name,
-            "--daemon" | "--token-file" | "--claude" | "--docker" | "--slots" | "--label" | "--work-dir"
+            "--daemon" | "--token-file" | "--claude" | "--docker" | "--slots" | "--label" | "--id" | "--work-dir"
         ) {
             return Err(UsageError(format!("unknown option `{text}`")));
         }
@@ -150,6 +151,17 @@ fn store(flags: &mut Flags, name: &str, value: OsString) -> Result<(), UsageErro
             }
 
             flags.labels.push(label);
+        }
+        "--id" => {
+            let id = text(value)?;
+
+            if !harness_useful_kanban_protocol::handshake::is_valid_label(&id) {
+                return Err(UsageError(format!(
+                    "--id `{id}` is not an id: 1 to 64 characters of letters, digits and `- _ .`, not starting with `-`"
+                )));
+            }
+
+            flags.id = Some(id);
         }
         "--slots" => {
             let text = text(value)?;
@@ -211,6 +223,7 @@ fn settings(flags: Flags, env: Vars) -> Result<Settings, UsageError> {
         docker: flags.docker.unwrap_or_else(|| PathBuf::from("docker")),
         slots: flags.slots.unwrap_or(crate::capabilities::DEFAULT_SLOTS),
         labels: flags.labels,
+        id: flags.id,
         work_dir,
         floor,
         env,

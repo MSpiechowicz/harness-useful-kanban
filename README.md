@@ -107,7 +107,8 @@ as its slots (`--slots <n>`, 1 to 16, default 1), each on a free seat of the job
 `requires = ["gpu"]` only gets jobs from runners started with `--label gpu`. A `docker` job waits
 until a runner that offers docker connects — the local runner offers it when `docker version` answers (`--docker
 <path>` names the program, default `docker`). A job fails when a runner takes it and the config has no
-`[project] repo`.
+`[project] repo`. A runner that starts with `--id gpu-box` says so in its hello, and the daemon records it on the
+jobs it takes (`runner` on the job, so the activity log's "where" names the machine).
 
 A job's `[squad.<role>.env]` references are resolved by the runner when it takes the job, with the runner's own
 access — v1 supports `env://NAME`, which reads `NAME` from the runner's environment (the agent itself never

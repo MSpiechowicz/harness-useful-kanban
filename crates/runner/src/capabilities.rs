@@ -24,13 +24,22 @@ pub const MAX_SLOTS: u32 = 16;
 /// What the runner offers: the CLIs it found and the places it can run jobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offers {
+    /// What this runner calls itself on the board (`--id`); sent in the hello.
+    pub id: Option<String>,
     pub capabilities: Capabilities,
 }
 
 impl Offers {
     /// Asks `claude` for its version and `docker` for its server version. A CLI or runtime that is not there is
     /// simply not offered. `slots` is how many jobs this runner takes at once.
-    pub async fn detect(claude: &Path, docker_path: &Path, env: &Vars, slots: u32, labels: Vec<String>) -> Self {
+    pub async fn detect(
+        claude: &Path,
+        docker_path: &Path,
+        env: &Vars,
+        slots: u32,
+        labels: Vec<String>,
+        id: Option<String>,
+    ) -> Self {
         let clis = match claude_version(claude, env).await {
             Some(version) => vec![CliInfo {
                 name: Harness::Claude.to_string(),
@@ -47,6 +56,7 @@ impl Offers {
         }
 
         Self {
+            id,
             capabilities: Capabilities {
                 clis,
                 labels,
@@ -124,6 +134,7 @@ mod tests {
 
     fn offers_with(claude: bool, docker: bool) -> Offers {
         Offers {
+            id: None,
             capabilities: Capabilities {
                 clis: if claude {
                     vec![CliInfo {

@@ -365,7 +365,7 @@ async fn running_job(daemon: &Daemon) {
     daemon
         .state
         .store
-        .claim_next(&[Harness::Claude], &[RuntimeKind::Process], &[])
+        .claim_next(&[Harness::Claude], &[RuntimeKind::Process], &[], None)
         .await
         .unwrap()
         .unwrap();

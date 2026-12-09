@@ -411,6 +411,7 @@ mod tests {
         let hello = RunnerMessage::Hello(RunnerHello {
             protocol: PROTOCOL_VERSION,
             runner_version: "0.1.0".to_owned(),
+            id: None,
             capabilities: Capabilities {
                 clis: vec![CliInfo {
                     name: "claude".to_owned(),
@@ -427,6 +428,22 @@ mod tests {
         assert_eq!(hello["type"], "hello");
         assert_eq!(hello["protocol"], json!({ "major": 1, "minor": 0 }));
         assert_eq!(hello["capabilities"]["runtimes"], json!(["process"]));
+        assert!(hello.get("id").is_none(), "an unset id is left out: {hello}");
+
+        // An id rides along when the runner has one.
+        let named = RunnerMessage::Hello(RunnerHello {
+            protocol: PROTOCOL_VERSION,
+            runner_version: "0.1.0".to_owned(),
+            id: Some("gpu-box".to_owned()),
+            capabilities: Capabilities {
+                clis: Vec::new(),
+                labels: Vec::new(),
+                slots: 1,
+                runtimes: vec![RuntimeKind::Process],
+            },
+        });
+        let named = round_trip(&named);
+        assert_eq!(named["id"], "gpu-box");
 
         assert_eq!(
             round_trip(&RunnerMessage::Done {

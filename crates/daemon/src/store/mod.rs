@@ -583,14 +583,25 @@ impl Store {
         harnesses: &[Harness],
         runtimes: &[RuntimeKind],
         labels: &[String],
+        runner: Option<&str>,
     ) -> Result<Option<Claimed>, StoreError> {
         let harnesses = harnesses.to_vec();
         let runtimes = runtimes.to_vec();
         let labels = labels.to_vec();
+        let runner = runner.map(str::to_owned);
 
         self.run(move |conn, hub| {
             let squad = Squad::load(conn)?;
-            let Some(started) = jobs::claim_next(conn, &squad, &harnesses, &runtimes, &labels, now_millis())? else {
+            let Some(started) = jobs::claim_next(
+                conn,
+                &squad,
+                &harnesses,
+                &runtimes,
+                &labels,
+                runner.as_deref(),
+                now_millis(),
+            )?
+            else {
                 return Ok(None);
             };
 

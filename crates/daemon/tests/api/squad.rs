@@ -166,7 +166,7 @@ async fn a_job_is_claimed_only_by_a_runner_whose_labels_cover_the_roles_requires
     // No labels: the job waits.
     assert!(
         store
-            .claim_next(&[Harness::Claude], &[RuntimeKind::Process], &[])
+            .claim_next(&[Harness::Claude], &[RuntimeKind::Process], &[], None)
             .await
             .unwrap()
             .is_none()
@@ -177,7 +177,8 @@ async fn a_job_is_claimed_only_by_a_runner_whose_labels_cover_the_roles_requires
             .claim_next(
                 &[Harness::Claude],
                 &[RuntimeKind::Process],
-                &["gemini-login".to_owned()]
+                &["gemini-login".to_owned()],
+                None,
             )
             .await
             .unwrap()
@@ -189,6 +190,7 @@ async fn a_job_is_claimed_only_by_a_runner_whose_labels_cover_the_roles_requires
             &[Harness::Claude],
             &[RuntimeKind::Process],
             &["gpu".to_owned(), "extra".to_owned()],
+            None,
         )
         .await
         .unwrap()

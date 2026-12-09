@@ -140,7 +140,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 18);
+    assert_eq!(db::supported_version(), 19);
 }
 
 #[test]
@@ -1003,4 +1003,62 @@ fn migration_eighteen_adds_the_usage_column_to_jobs() {
         .query_row("SELECT state FROM jobs WHERE id = 1", [], |row| row.get(0))
         .unwrap();
     assert_eq!(state, "done");
+}
+
+#[test]
+fn migration_nineteen_adds_the_runner_column_to_jobs() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    let old = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+        include_str!("../../src/db/migrations/006_spec.sql"),
+        include_str!("../../src/db/migrations/007_stations.sql"),
+        include_str!("../../src/db/migrations/008_route.sql"),
+        include_str!("../../src/db/migrations/009_roles.sql"),
+        include_str!("../../src/db/migrations/010_squad.sql"),
+        include_str!("../../src/db/migrations/011_labels.sql"),
+        include_str!("../../src/db/migrations/012_limits.sql"),
+        include_str!("../../src/db/migrations/013_job_tokens.sql"),
+        include_str!("../../src/db/migrations/014_env.sql"),
+        include_str!("../../src/db/migrations/015_prs.sql"),
+        include_str!("../../src/db/migrations/016_comments.sql"),
+        include_str!("../../src/db/migrations/017_project.sql"),
+        include_str!("../../src/db/migrations/018_usage.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('T', 'dev', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.execute(
+        "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, state, created_at, updated_at)
+         VALUES (1, 'dev', 'backend', 0, 1, 'claude', 'running', 1, 1)",
+        [],
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 18).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    // The runner column is there and nullable; the job survived.
+    let runner: Option<String> = conn
+        .query_row("SELECT runner FROM jobs WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(runner, None);
+    conn.execute("UPDATE jobs SET runner = 'gpu-box' WHERE id = 1", [])
+        .unwrap();
+    let runner: String = conn
+        .query_row("SELECT runner FROM jobs WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(runner, "gpu-box");
 }

@@ -194,6 +194,7 @@ impl World {
 
         let (stop, stopped) = oneshot::channel::<()>();
         let settings = Settings {
+            id: None,
             daemon: DaemonUrl::parse(&format!("http://{addr}")).unwrap(),
             token: TokenSource::Value(TOKEN.to_owned()),
             claude: env!("CARGO_BIN_EXE_fake-claude").into(),

@@ -123,6 +123,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
             &settings.env,
             shared.slots,
             settings.labels.clone(),
+            settings.id.clone(),
         )
         .await;
 
@@ -214,6 +215,7 @@ where
     let hello = RunnerMessage::Hello(RunnerHello {
         protocol: PROTOCOL_VERSION,
         runner_version: VERSION.to_owned(),
+        id: offers.id.clone(),
         capabilities: offers.capabilities.clone(),
     });
 

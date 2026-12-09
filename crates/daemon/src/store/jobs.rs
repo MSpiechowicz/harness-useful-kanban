@@ -21,7 +21,7 @@ use crate::model::{ActivityEvent, Job, JobPage, JobState, RoleStatus, SeatStatus
 use crate::squad::{Squad, seat_ids};
 
 const JOB_COLUMNS: &str = "id, ticket_id, station, role, round, attempt, seat, harness, model, state, result, \
-                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image, agent, limits, env, usage";
+                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image, agent, limits, env, usage, runner";
 
 /// A job after a mutation, and the row that logged it (none when nothing changed).
 pub(super) struct Changed {
@@ -55,6 +55,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let limits: String = row.get(21)?;
     let env: String = row.get(22)?;
     let usage: Option<String> = row.get(23)?;
+    let runner: Option<String> = row.get(24)?;
 
     let usage: Option<Usage> = usage
         .map(|text| serde_json::from_str(&text))
@@ -100,6 +101,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         branch: row.get(15)?,
         head: row.get(16)?,
         usage,
+        runner,
         created_at: rfc3339(row.get(11)?),
         started_at: started_at.map(rfc3339),
         finished_at: finished_at.map(rfc3339),
@@ -470,6 +472,7 @@ pub(super) fn claim_next(
     harnesses: &[Harness],
     runtimes: &[RuntimeKind],
     labels: &[String],
+    runner: Option<&str>,
     now: i64,
 ) -> Result<Option<Changed>, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -512,8 +515,8 @@ pub(super) fn claim_next(
     };
 
     tx.execute(
-        "UPDATE jobs SET state = 'running', seat = ?1, branch = ?2, started_at = ?3, updated_at = ?3 WHERE id = ?4",
-        params![seat, format!("kanban/{ticket_id}"), now, id],
+        "UPDATE jobs SET state = 'running', seat = ?1, branch = ?2, runner = ?3, started_at = ?4, updated_at = ?4 WHERE id = ?5",
+        params![seat, format!("kanban/{ticket_id}"), runner, now, id],
     )?;
 
     let job = get(&tx, id)?;

@@ -88,6 +88,7 @@ fn settings(mock: &Mock, claude: &str, work_dir: &TempDir) -> Settings {
 
 fn settings_with_docker(mock: &Mock, claude: &str, docker: &str, work_dir: &TempDir) -> Settings {
     Settings {
+        id: None,
         daemon: DaemonUrl::parse(&mock.url()).unwrap(),
         token: TokenSource::Value(TOKEN.to_owned()),
         claude: claude.into(),
@@ -563,6 +564,7 @@ async fn sigterm_sighup_and_sigquit_stop_the_program_cleanly() {
 #[test]
 fn a_settings_value_does_not_print_the_token() {
     let settings = Settings {
+        id: None,
         daemon: DaemonUrl::parse("http://127.0.0.1:1").unwrap(),
         token: TokenSource::Value(TOKEN.to_owned()),
         claude: "claude".into(),

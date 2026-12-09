@@ -149,6 +149,9 @@ pub struct Job {
     /// What the run cost, as the CLI reported it with the done frame (design 12); none when it reported nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// The id of the runner that took the job, from its hello; none when the runner sent no id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
