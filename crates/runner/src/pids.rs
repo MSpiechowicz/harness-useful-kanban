@@ -153,6 +153,10 @@ fn read_record(path: &Path) -> Option<Record> {
 ///
 /// A record of a runner that is still running is left alone, so two runners may share a work folder.
 pub fn sweep(work_dir: &Path, claude: &Path) -> usize {
+    sweep_agents(work_dir, &[claude])
+}
+
+pub(crate) fn sweep_agents(work_dir: &Path, agents: &[&Path]) -> usize {
     let Ok(entries) = std::fs::read_dir(work_dir.join(FOLDER)) else {
         return 0;
     };
@@ -173,7 +177,10 @@ pub fn sweep(work_dir: &Path, claude: &Path) -> usize {
             continue;
         }
 
-        if platform::kill_if_still_the_agent(record.pgid, record.start, claude) {
+        if agents
+            .iter()
+            .any(|agent| platform::kill_if_still_the_agent(record.pgid, record.start, agent))
+        {
             eprintln!(
                 "harness-useful-runner: stopped the agent process group {} that an earlier runner left running",
                 record.pgid

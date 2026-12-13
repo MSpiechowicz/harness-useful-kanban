@@ -91,6 +91,7 @@ fn settings_with_docker(mock: &Mock, claude: &str, docker: &str, work_dir: &Temp
         id: None,
         daemon: DaemonUrl::parse(&mock.url()).unwrap(),
         token: TokenSource::Value(TOKEN.to_owned()),
+        codex: "/missing-codex".into(),
         claude: claude.into(),
         docker: docker.into(),
         slots: 1,
@@ -749,6 +750,7 @@ fn a_settings_value_does_not_print_the_token() {
         id: None,
         daemon: DaemonUrl::parse("http://127.0.0.1:1").unwrap(),
         token: TokenSource::Value(TOKEN.to_owned()),
+        codex: "/missing-codex".into(),
         claude: "claude".into(),
         docker: "docker".into(),
         slots: 1,
@@ -759,4 +761,68 @@ fn a_settings_value_does_not_print_the_token() {
     };
 
     assert!(!format!("{settings:?}").contains(TOKEN));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_and_claude_are_offered_together_and_codex_reports_a_masked_result() {
+    use std::os::unix::fs::PermissionsExt;
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let repo = TempDir::new().unwrap();
+    git(repo.path(), &["init", "--quiet", "--initial-branch=main"]);
+    git(
+        repo.path(),
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "first",
+        ],
+    );
+    let codex = work.path().join("codex");
+    std::fs::write(
+        &codex,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo 'codex-cli 0.177.4'; exit 0; fi
+test "$1" = exec
+test -z "${ANTHROPIC_API_KEY:-}"
+test "$CODEX_API_KEY" = test-codex-key
+grep -q 'Ticket #1'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"done test-codex-key"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = settings(&mock, some_program(), &work);
+    config.codex = codex;
+    config.env = vec![
+        ("PATH".into(), std::env::var_os("PATH").unwrap()),
+        ("ANTHROPIC_API_KEY".into(), "test-claude-key".into()),
+        ("CODEX_API_KEY".into(), "test-codex-key".into()),
+    ];
+    let (runner, stop) = spawn_runner(config);
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+    let hello = read_json(&mut socket).await;
+    let clis = &hello["capabilities"]["clis"];
+    assert_eq!(clis[0]["name"], "claude");
+    assert_eq!(clis[1]["name"], "codex");
+    assert_eq!(clis[1]["version"], "0.177.4");
+    write_json(&mut socket, &welcome()).await;
+    let mut job = start(31, "codex", json!({"kind":"process"}));
+    job["repo"] = json!(repo.path());
+    write_json(&mut socket, &job).await;
+    let result = read_end(&mut socket).await;
+    assert_eq!(result["type"], "done", "{result}");
+    assert_eq!(result["summary"], "done ***");
+    assert_eq!(result["usage"]["input_tokens"], 5);
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
 }

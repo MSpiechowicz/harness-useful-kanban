@@ -402,6 +402,10 @@ pub struct RunSpec<'a> {
 /// Every flag is one `--flag=value` argument, and the image comes after the last, so nothing before it can be read as
 /// something else. The agent's own paths are [`work_path`]'s.
 pub fn run_args(spec: &RunSpec<'_>) -> Result<Vec<String>, String> {
+    role_args(spec, false)
+}
+
+pub(crate) fn role_args(spec: &RunSpec<'_>, read_only: bool) -> Result<Vec<String>, String> {
     if spec.image.starts_with('-') {
         return Err(format!("refusing the image `{}`", spec.image));
     }
@@ -418,13 +422,17 @@ pub fn run_args(spec: &RunSpec<'_>) -> Result<Vec<String>, String> {
         "--security-opt=no-new-privileges".to_owned(),
         "--cap-drop=ALL".to_owned(),
         format!("--workdir={work}"),
-        bind(spec.worktree, Path::new(work), false)?,
+        bind(spec.worktree, Path::new(work), read_only)?,
         bind(spec.home, Path::new(HOME), false)?,
     ];
 
     #[cfg(unix)]
     if let Some(git) = spec.git {
-        args.extend(git.mount_args()?);
+        if read_only {
+            args.push(bind(&git.common, &git.common, true)?);
+        } else {
+            args.extend(git.mount_args()?);
+        }
     }
 
     if let Some((host, address)) = &spec.add_host {
@@ -555,6 +563,31 @@ mod tests {
             agent_args: &["-p".to_owned(), "--output-format".to_owned(), "stream-json".to_owned()],
         })
         .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_review_cannot_write_the_worktree_or_any_git_mount() {
+        let (_dir, common, admin) = git_folder();
+        let git = GitMounts::for_worktree(&common, &admin).unwrap();
+        let spec = RunSpec {
+            image: "harness-useful-cli-codex:local",
+            name: "harness-kanban-job-1-1",
+            worktree: Path::new("/w/job-1-1"),
+            home: Path::new("/w/.homes/job-1-1"),
+            git: Some(&git),
+            add_host: None,
+            env_names: &[],
+            literal_env: &[],
+            agent: "codex",
+            agent_args: &["exec".into()],
+        };
+        let args = role_args(&spec, true).unwrap();
+        let mounts: Vec<_> = args.iter().filter(|a| a.starts_with("--mount=")).collect();
+        assert_eq!(mounts.len(), 3);
+        for mount in mounts {
+            assert_eq!(mount.ends_with(",readonly"), !mount.ends_with("target=/home/agent"));
+        }
     }
 
     #[test]

@@ -26,6 +26,10 @@ const WINDOWS: [&str; 8] = [
 /// How the CLI finds the user's login; passed on when set and not empty.
 const CREDENTIALS: [&str; 3] = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"];
 
+pub(crate) fn claude_credential(name: &OsStr) -> bool {
+    CREDENTIALS.iter().any(|key| name.eq_ignore_ascii_case(key))
+}
+
 /// Variables that name the runner's own machine: its programs, folders and login. They mean nothing in a container, and
 /// a container given them breaks. `HOME` is among them because the container has its own.
 const HOST_ONLY: [&str; 7] = [

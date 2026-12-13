@@ -5,7 +5,7 @@ use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use harness_useful_kanban_protocol::{JobEvent, JobStart, RunnerMessage, Runtime, Usage};
+use harness_useful_kanban_protocol::{Harness, JobEvent, JobStart, RunnerMessage, Runtime, Usage};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStderr;
 use tokio::sync::{Semaphore, mpsc, watch};
@@ -30,6 +30,7 @@ pub struct Shared {
     /// The lock that keeps this the only runner on `work_dir`; held until the runner exits.
     pub _lock: crate::lock::WorkDirLock,
     pub claude: PathBuf,
+    pub codex: PathBuf,
     /// The `docker` program, for `runtime = "docker"` jobs.
     pub docker: PathBuf,
     /// How many jobs this runner takes at once.
@@ -108,6 +109,7 @@ pub enum Outcome {
 /// The job's way to tell the daemon what its agent does.
 #[derive(Clone)]
 struct Reporter {
+    harness: Harness,
     job_id: i64,
     tx: mpsc::Sender<Out>,
     /// The job's resolved secret values; masked out of every event the agent produces (design 9).
@@ -174,6 +176,7 @@ pub async fn run(
         permit = slots.acquire_owned() => match permit {
             Ok(_permit) => {
                 let reporter = Reporter {
+                    harness: start.harness,
                     job_id,
                     tx: tx.clone(),
                     secrets: secrets.clone(),
@@ -213,8 +216,20 @@ pub async fn run(
 /// token, which is masked in everything reported like the secrets are. A reference the runner cannot resolve, or a
 /// remote it refuses, is the job's failure.
 fn prepare(shared: &Shared, start: &JobStart) -> Result<(crate::secrets::Resolved, Option<Remote>), String> {
-    let mut secrets = crate::secrets::resolve(&start.env, &shared.runner_env)?;
+    let mut refs = start.env.clone();
+    if start.harness == Harness::Codex
+        && (matches!(start.runtime, Runtime::Docker { .. })
+            || shared
+                .runner_env
+                .iter()
+                .any(|(k, v)| k == "CODEX_API_KEY" && !v.is_empty()))
+    {
+        refs.entry("CODEX_API_KEY".into())
+            .or_insert_with(|| "env://CODEX_API_KEY".into());
+    }
+    let mut secrets = crate::secrets::resolve(&refs, &shared.runner_env)?;
 
+    secrets.hide(&start.mcp_token);
     let Some(clone) = &start.clone else {
         return Ok((secrets, None));
     };
@@ -329,12 +344,21 @@ struct Launch {
 /// How the agent of `start` runs in `worktree`: the CLI as a plain process, or `docker run` around it in a container
 /// of the job's image with the worktree mounted at [`docker::WORK`] and an empty home folder per job.
 async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree, env: &Vars) -> Result<Launch, String> {
+    let is_codex = start.harness == Harness::Codex;
+    let program = if is_codex { &shared.codex } else { &shared.claude };
+    let args_for = |path: &std::path::Path| {
+        if is_codex {
+            crate::codex::args(start)
+        } else {
+            claude::args_in(start, &shared.floor, worktree.path(), path).map_err(|error| error.to_string())
+        }
+    };
     match &start.runtime {
         Runtime::Process => {
-            let args = claude::args(start, &shared.floor, worktree.path()).map_err(|error| error.to_string())?;
+            let args = args_for(worktree.path())?;
 
             Ok(Launch {
-                program: shared.claude.clone(),
+                program: program.clone(),
                 args,
                 container: None,
                 home: None,
@@ -345,13 +369,7 @@ async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree, env: &Va
         Runtime::Docker { image } => {
             // The command line names the paths the agent sees inside the container; the files are checked on the
             // host, where the worktree really is.
-            let agent_args = claude::args_in(
-                start,
-                &shared.floor,
-                worktree.path(),
-                &docker::work_path(worktree.path()),
-            )
-            .map_err(|error| error.to_string())?;
+            let agent_args = args_for(&docker::work_path(worktree.path()))?;
 
             let name = docker::container_name(start.job_id);
             let home = docker::home_dir(&shared.work_dir, start.job_id);
@@ -360,12 +378,11 @@ async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree, env: &Va
                 .await
                 .map_err(|error| format!("cannot create the job's home folder {}: {error}", home.display()))?;
 
-            // The image holds the CLI; it runs by the file name of the runner's --claude program.
-            let agent = shared
-                .claude
+            // The image holds the CLI; it runs by the file name of the runner's selected program.
+            let agent = program
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| shared.claude.to_string_lossy().into_owned());
+                .unwrap_or_else(|| program.to_string_lossy().into_owned());
 
             // On unix the container sees the repository's git folder at its own path: read-only, but for the objects,
             // refs and this worktree's own folder, so the agent commits and cannot change the config or the hooks.
@@ -399,7 +416,7 @@ async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree, env: &Va
                 agent: &agent,
                 agent_args: &agent_args,
             };
-            let args = docker::run_args(&spec)?;
+            let args = docker::role_args(&spec, is_codex && !start.role.writes())?;
 
             Ok(Launch {
                 program: shared.docker.clone(),
@@ -428,12 +445,19 @@ async fn run_agent(
     // The job's scoped MCP token (design 6) and its resolved secret values (design 9) join the allowlisted
     // environment for this one agent.
     let mut env = job_env(&shared.env, &start.mcp_token);
+    if start.harness == Harness::Codex {
+        env.retain(|(name, _)| !crate::env::claude_credential(name));
+    }
     env.extend(secrets.vars.iter().cloned());
 
-    let plan = match launch(shared, start, worktree, &env).await {
+    let mut plan = match launch(shared, start, worktree, &env).await {
         Ok(plan) => plan,
         Err(message) => return (Agent::Failed(message), None, None),
     };
+
+    if start.harness == Harness::Codex {
+        crate::codex::add_board(&mut plan.args, start, &plan.board_url);
+    }
 
     let (process, pipes) =
         match Process::spawn(&plan.program, &plan.args, worktree.path(), &env, Some(&shared.work_dir)) {
@@ -511,8 +535,12 @@ async fn run_agent(
         End::TimedOut => Agent::TimedOut,
         End::OverBudget { spent, limit } => Agent::OverBudget { spent, limit },
         End::Exited(status) => match finished {
-            Some(finished) => Agent::Finished(finished),
-            None => {
+            Some(finished)
+                if start.harness != Harness::Codex || finished.is_error || status.is_some_and(|s| s.success()) =>
+            {
+                Agent::Finished(finished)
+            }
+            _ => {
                 // The agent is gone, so its stderr ends soon; what was read by then is the tail.
                 let _ = timeout(STDERR_WAIT, stderr_task).await;
                 let stderr = tail(
@@ -562,11 +590,17 @@ async fn read(
     usage: &mut Option<Usage>,
 ) -> ReadEnd {
     let mut skipped = 0u64;
+    let mut turn = crate::codex::Turn::default();
 
     loop {
         match reader.next_line().await {
             Ok(Some(Line::Text(text))) => {
-                for item in stream::parse(&text) {
+                let items = if reporter.harness == Harness::Codex {
+                    turn.parse(&text)
+                } else {
+                    stream::parse(&text)
+                };
+                for item in items {
                     match item {
                         Item::Event(
                             event @ JobEvent::Usage {
@@ -575,6 +609,9 @@ async fn read(
                         ) => {
                             *spent = spent.max(cost);
                             *usage = event.as_usage();
+                        }
+                        Item::Event(event @ JobEvent::Usage { .. }) if reporter.harness == Harness::Codex => {
+                            *usage = event.as_usage()
                         }
                         Item::Event(event) => reporter.event(event).await,
                         Item::Finished(result) => *finished = Some(result),
@@ -668,7 +705,12 @@ fn conclude(
         ))),
         Agent::NoResult { status, stderr } => {
             let exit = status.map_or_else(|| "unknown status".to_owned(), |status| status.to_string());
-            let mut message = format!("Claude Code exited ({exit}) without a result");
+            let cli = if start.harness == Harness::Codex {
+                "Codex"
+            } else {
+                "Claude Code"
+            };
+            let mut message = format!("{cli} exited ({exit}) without a result");
 
             if !stderr.trim().is_empty() {
                 message.push_str(&format!(":\n{}", stderr.trim()));

@@ -6,6 +6,7 @@
 pub mod capabilities;
 pub mod claude;
 pub mod cli;
+mod codex;
 mod connection;
 pub mod daemon_url;
 pub mod docker;
@@ -40,6 +41,8 @@ pub struct Settings {
     pub token: TokenSource,
     /// The `claude` program.
     pub claude: PathBuf,
+    /// The `codex` program.
+    pub codex: PathBuf,
     /// The `docker` program, for `runtime = "docker"` jobs.
     pub docker: PathBuf,
     /// How many jobs this runner takes at once; advertised as the runner's slots.

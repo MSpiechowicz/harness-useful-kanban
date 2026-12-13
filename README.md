@@ -19,6 +19,43 @@ harness-useful-kanban serve
 harness-useful-kanban token
 ```
 
+## Shared board with Docker Compose
+
+On the squad host, build the board and create an account per teammate. In Bash:
+
+```bash
+docker compose up -d --build
+read -rsp 'Password for alice: ' password && echo
+printf '%s\n' "$password" | docker compose exec -T board harness-useful-kanban user add alice
+unset password
+```
+
+Open http://127.0.0.1:4327. The board runs as uid 10001. Compose keeps the SQLite database,
+accounts, config and daemon token in the `board-data` volume at `/data`. Use `docker compose down`
+to stop and remove the containers while keeping the volume. The relay publishes only on the host's
+loopback interface. Keep it private because the board uses plain HTTP.
+
+Teammates with SSH access can run the following on their own machines, leave the tunnel open
+and sign in at http://127.0.0.1:4327 with their individual accounts:
+
+```sh
+ssh -N -L 127.0.0.1:4327:127.0.0.1:4327 user@squad-host
+```
+
+For agent jobs, run the matching runner on the squad host from this checkout with Rust installed.
+Keep the daemon token private. The runner needs it to connect:
+
+```sh
+HARNESS_KANBAN_TOKEN="$(docker compose exec -T board harness-useful-kanban token)" \
+  cargo run --release -p harness_useful_runner -- run
+```
+
+Use a [Codex](#the-codex-image) or [Claude Code](#the-claude-code-image) job image and configure the role and credentials as
+described below. The runner uses the host's Docker installation. The board has no Docker socket
+or host checkout mounted. A clone project lets the runner fetch the repository itself. For a local
+project, bind-mount its checkout into the board at the same absolute path as on the runner and
+ensure the board user has the Git permissions and credentials needed for merges and pushes.
+
 ## Sign in
 
 The board signs in with the daemon token (`harness-useful-kanban token` prints it), or with a board user's
@@ -89,6 +126,11 @@ restart — the forge is rebuilt and new jobs and merges use the new project. On
 
 ```toml
 [squad.backend]
+harness = "codex"    # claude, codex, gemini, vibe or opencode
+model = "gpt-5"      # optional, 1 to 100 characters
+effort = "high"      # optional: low, medium, high, xhigh or max
+runtime = "process"  # process (default), or docker with an image
+# image = "harness-useful-cli-codex:0.177.4"   # required for docker, not allowed with process; no whitespace, at most 200 characters
 seats = 1            # 1 to 16 seats per role; a runner takes as many jobs at once as its --slots (default 1)
 requires = []        # runner labels this role's jobs need, e.g. ["gpu"]; the daemon hands them only to
                      # runners started with --label gpu
@@ -99,13 +141,8 @@ timeout_secs = 1800           # wall-clock, the runner stops the agent at it (1 
 
 [squad.backend.env]           # secret references the role's jobs get, as NAME = reference (design 9);
                               # copied into each job when it is queued. References only, never values:
-DATABASE_URL = "op://Dev/app-db/url"   # the runner resolves it with its own access; v1 supports
+DATABASE_URL = "env://DATABASE_URL"   # the runner resolves it with its own access; v1 supports
                                        # env://NAME (read from the runner's own environment)
-harness = "codex"    # claude, codex, gemini, vibe or opencode
-model = "gpt-5"      # optional, 1 to 100 characters
-effort = "high"      # optional: low, medium, high, xhigh or max
-runtime = "process"  # process (default), or docker with an image
-# image = "rust:1"   # required for docker, not allowed with process; no whitespace, at most 200 characters
 
 [project]
 repo = "/home/me/app"  # an existing folder: the git repository the jobs work in
@@ -138,7 +175,7 @@ type = "http"
 url = "https://mcp.example.com/mcp"
 ```
 
-The safe defaults every job gets, which this config only narrows or extends: no settings files, no customizations
+The safe defaults every Claude job gets, which this config only narrows or extends: no settings files, no customizations
 (`--safe-mode`), no MCP servers beyond the role's own (`--strict-mcp-config`, so the user's own servers — which may
 hold the board's token — stay unloaded), the git-only Bash allowlist for writing roles, and no Edit/Write tools for
 the read-only roles (pm, scout, planner, designer, reviewer, security_reviewer). A read-only role cannot take a permission mode or an allowlist.
@@ -177,7 +214,7 @@ at `/home/agent` and set as `HOME`, so nothing one job leaves in its home reache
 runner's own user on Unix, with `--init`, `--cap-drop=ALL` and `no-new-privileges`; it gets only the allowlisted
 environment, passed by name (`--env=NAME`, so no value shows up in the host's process list), without the host's
 `PATH`, `SHELL`, `TMPDIR`, `USER`, `LOGNAME` or `CLAUDE_CONFIG_DIR`; and the image's own CLI runs by the file name of
-`--claude`. The container is removed with `docker rm -f` when the job ends — including after a cancel or a timeout,
+`--claude` or `--codex`. The container is removed with `docker rm -f` when the job ends — including after a cancel or a timeout,
 when the killed `docker run` client cannot remove it itself — and containers a crashed runner left behind are removed
 when the next runner starts.
 
@@ -187,6 +224,47 @@ and names it in the job's prompt as `http://harness-kanban-board:<port>/mcp` (`-
 the daemon — and the daemon still checks the job's token. It listens on `127.0.0.1` with docker's `host-gateway` on
 Docker Desktop (whose containers run in a VM), and on the docker bridge's gateway address (`172.17.0.1`, typically)
 with a plain docker engine; a host firewall that drops traffic from `docker0` to the host must allow it.
+
+### The Codex image
+
+Build each CLI separately on the runner host. The runner probes the host programs with
+`codex --version` and `claude --version` to advertise each installed CLI, even for Docker jobs.
+Use `--codex <path>` or `--claude <path>` for nonstandard locations. Keep the executable names
+the same as inside the images. Restart the runner after installing or upgrading it.
+
+```sh
+scripts/build-cli-image.sh codex
+scripts/build-cli-image.sh claude
+```
+
+Export `CODEX_API_KEY` in the runner's environment before starting it. Codex Docker jobs use an
+empty home and need this key. A role can instead map `CODEX_API_KEY` to an `env://` reference.
+The runner masks the resolved value in job output. Process jobs can also use a local Codex login.
+
+In **Settings → Squad**, set each role's harness, runtime and image together. For example:
+
+```toml
+[squad.backend]
+harness = "codex"
+runtime = "docker"
+image = "harness-useful-cli-codex:0.177.4"
+
+[squad.reviewer]
+harness = "claude"
+runtime = "docker"
+image = "harness-useful-cli-claude:2.1.346"
+```
+
+Codex uses `codex exec --json` with the ticket on stdin and the scoped board MCP server.
+It supports model, effort through `xhigh`, timeout and the role's extra prompt. Leave the other
+agent settings and USD budget unset. Codex reports tokens without a dollar cost, so the runner
+rejects jobs with a USD limit.
+
+Process jobs use Codex's `workspace-write` or `read-only` sandbox. Inside Docker the runner uses
+`--sandbox danger-full-access` because nested bubblewrap requires namespaces unavailable in
+standard Docker. Docker enforces isolation. Read-only roles get read-only worktree and Git mounts.
+Writing roles can execute commands and write to the mounts described above. Use trusted images
+and scope credentials to the job.
 
 ### The Claude Code image
 
@@ -316,7 +394,7 @@ the jobs the runner held ("runner disconnected"), and when the daemon starts it 
 
 The runner's allowlist of Bash git commands is a convenience, not containment: with `runtime = "process"` an agent
 runs as you, with your files; with `runtime = "docker"` it runs in a per-job container, which is the isolation. Every
-job is started with `--setting-sources ""` and `--safe-mode`: no settings files (yours
+Claude job is started with `--setting-sources ""` and `--safe-mode`: no settings files (yours
 or the repository's), CLAUDE.md files, plugins, hooks, skills or MCP servers are loaded, so a job sees only the
 runner's prompt and cannot grant itself permissions or hooks by committing them. Your Claude login still works. The
 built-in Co-Authored-By trailer is switched off (`--settings`), so a job's commits carry only the runner's Kanban

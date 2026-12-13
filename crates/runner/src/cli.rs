@@ -41,6 +41,7 @@ pub fn usage() -> String {
          \x20 --token-file <path>        the file that holds the daemon's token (the token itself goes in HARNESS_KANBAN_TOKEN)\n\
          \x20 --claude <path>            the claude program (default: claude); inside a docker job its file name is\n\
          \x20                             the command the job's image runs\n\
+         \x20 --codex <path>             the codex program (default: codex), also names the CLI inside its image\n\
          \x20 --docker <path>            the docker program, for runtime = \"docker\" jobs (default: docker);\n\
          \x20                             docker is offered only when `docker version` answers\n\
          \x20 --slots <n>                how many jobs this runner takes at once (default 1, at most 16)\n\
@@ -78,6 +79,7 @@ struct Flags {
     daemon: Option<String>,
     token_file: Option<PathBuf>,
     claude: Option<PathBuf>,
+    codex: Option<PathBuf>,
     docker: Option<PathBuf>,
     slots: Option<u32>,
     labels: Vec<String>,
@@ -113,7 +115,15 @@ fn parse_run(args: Vec<OsString>, env: Vars) -> Result<Settings, UsageError> {
 
         if !matches!(
             name,
-            "--daemon" | "--token-file" | "--claude" | "--docker" | "--slots" | "--label" | "--id" | "--work-dir"
+            "--daemon"
+                | "--token-file"
+                | "--claude"
+                | "--codex"
+                | "--docker"
+                | "--slots"
+                | "--label"
+                | "--id"
+                | "--work-dir"
         ) {
             return Err(UsageError(format!("unknown option `{text}`")));
         }
@@ -139,6 +149,7 @@ fn store(flags: &mut Flags, name: &str, value: OsString) -> Result<(), UsageErro
     match name {
         "--daemon" => flags.daemon = Some(text(value)?),
         "--token-file" => flags.token_file = Some(PathBuf::from(value)),
+        "--codex" => flags.codex = Some(PathBuf::from(value)),
         "--claude" => flags.claude = Some(PathBuf::from(value)),
         "--docker" => flags.docker = Some(PathBuf::from(value)),
         "--label" => {
@@ -219,6 +230,7 @@ fn settings(flags: Flags, env: Vars) -> Result<Settings, UsageError> {
     Ok(Settings {
         daemon,
         token,
+        codex: flags.codex.unwrap_or_else(|| PathBuf::from("codex")),
         claude: flags.claude.unwrap_or_else(|| PathBuf::from("claude")),
         docker: flags.docker.unwrap_or_else(|| PathBuf::from("docker")),
         slots: flags.slots.unwrap_or(crate::capabilities::DEFAULT_SLOTS),

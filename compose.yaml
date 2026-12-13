@@ -1,0 +1,25 @@
+services:
+  board:
+    build: .
+    image: harness-useful-kanban:local
+    restart: unless-stopped
+    network_mode: service:relay
+    volumes:
+      - board-data:/data
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  # The daemon binds only to loopback. Forward HTTP and WebSocket traffic
+  # inside its network namespace and publish only to the host's loopback.
+  relay:
+    image: alpine/socat@sha256:2443f596b9f49110a2c7de7d55cf64f5398caa1943b9552ff11469afab3137ed
+    command: ["TCP4-LISTEN:4328,reuseaddr,fork", "TCP4:127.0.0.1:4327"]
+    ports:
+      - "127.0.0.1:${KANBAN_PORT:-4327}:4328"
+    user: "65534:65534"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+volumes:
+  board-data:

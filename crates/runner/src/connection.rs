@@ -84,6 +84,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
         work_dir: settings.work_dir,
         _lock: lock,
         claude: settings.claude,
+        codex: settings.codex,
         docker: settings.docker,
         slots: settings.slots,
         floor: settings.floor,
@@ -95,7 +96,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
     });
 
     // Agents an earlier runner left running when it died without cleaning up.
-    crate::pids::sweep(&shared.work_dir, &shared.claude);
+    crate::pids::sweep_agents(&shared.work_dir, &[&shared.claude, &shared.codex]);
 
     // Containers of jobs an earlier runner left running; this runner holds none yet (the lock is ours).
     if crate::docker::version(&shared.docker, &shared.env).await.is_some() {
@@ -121,6 +122,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
     loop {
         let offers = Offers::detect(
             &shared.claude,
+            &shared.codex,
             &shared.docker,
             &settings.env,
             shared.slots,
@@ -131,7 +133,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
 
         if !offers.offers_claude() {
             eprintln!(
-                "harness-useful-runner: cannot run `{} --version`; no jobs will be taken until claude is found (use --claude)",
+                "harness-useful-runner: cannot run `{} --version`; Claude jobs stay queued (use --claude)",
                 shared.claude.display()
             );
         }

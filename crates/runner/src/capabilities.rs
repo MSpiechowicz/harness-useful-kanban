@@ -12,7 +12,7 @@ use crate::claude::{self, Floor};
 use crate::docker;
 use crate::env::{Vars, child_env};
 
-/// How long `claude --version` may take.
+/// How long an agent CLI version check may take.
 const VERSION_WAIT: Duration = Duration::from_secs(10);
 
 /// The jobs this runner runs at once when started without `--slots`.
@@ -30,24 +30,27 @@ pub struct Offers {
 }
 
 impl Offers {
-    /// Asks `claude` for its version and `docker` for its server version. A CLI or runtime that is not there is
+    /// Asks each agent CLI for its version and `docker` for its server version. A CLI or runtime that is not there is
     /// simply not offered. `slots` is how many jobs this runner takes at once.
     pub async fn detect(
         claude: &Path,
+        codex: &Path,
         docker_path: &Path,
         env: &Vars,
         slots: u32,
         labels: Vec<String>,
         id: Option<String>,
     ) -> Self {
-        let clis = match claude_version(claude, env).await {
-            Some(version) => vec![CliInfo {
-                name: Harness::Claude.to_string(),
-                version,
-                logged_in: false,
-            }],
-            None => Vec::new(),
-        };
+        let mut clis = Vec::new();
+        for (harness, path) in [(Harness::Claude, claude), (Harness::Codex, codex)] {
+            if let Some(version) = cli_version(path, env).await {
+                clis.push(CliInfo {
+                    name: harness.to_string(),
+                    version,
+                    logged_in: false,
+                });
+            }
+        }
 
         let mut runtimes = vec![RuntimeKind::Process];
 
@@ -88,6 +91,10 @@ impl Offers {
             return Some(format!("this runner does not offer {runtime}"));
         }
 
+        if start.harness == Harness::Codex {
+            return crate::codex::args(start).err();
+        }
+
         if start.harness == Harness::Claude
             && let Err(error) = claude::check(start, floor)
         {
@@ -99,13 +106,15 @@ impl Offers {
 }
 
 /// The version `claude --version` prints (`2.1.337 (Claude Code)` gives `2.1.337`), or None when it cannot run.
-async fn claude_version(claude: &Path, env: &Vars) -> Option<String> {
-    let mut command = Command::new(claude);
+async fn cli_version(program: &Path, env: &Vars) -> Option<String> {
+    let mut command = Command::new(program);
+    let mut probe_env = child_env(env);
+    probe_env.retain(|(name, _)| !crate::env::claude_credential(name));
 
     command
         .arg("--version")
         .env_clear()
-        .envs(child_env(env))
+        .envs(probe_env)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -117,6 +126,8 @@ async fn claude_version(claude: &Path, env: &Vars) -> Option<String> {
     }
 
     String::from_utf8_lossy(&output.stdout)
+        .trim_start()
+        .trim_start_matches("codex-cli ")
         .split_whitespace()
         .next()
         .map(str::to_owned)
@@ -179,6 +190,23 @@ mod tests {
             limits: Limits::default(),
             mcp_token: String::new(),
         }
+    }
+
+    #[test]
+    fn codex_uses_role_sandbox_on_host_and_board_token_by_reference() {
+        let mut job = start(Harness::Codex, Runtime::Process);
+        job.mcp_token = "secret-job-token".into();
+        let mut args = crate::codex::args(&job).unwrap();
+        assert!(args.iter().any(|a| a == "workspace-write"));
+        crate::codex::add_board(&mut args, &job, "http://localhost:4327");
+        let command = args.join(" ");
+        assert!(command.contains("HARNESS_KANBAN_JOB_TOKEN"));
+        assert!(!command.contains(&job.mcp_token));
+        assert!(command.ends_with(" -"));
+        job.role = Role::Reviewer;
+        assert!(crate::codex::args(&job).unwrap().iter().any(|a| a == "read-only"));
+        job.limits.max_cost_usd = Some(0.5);
+        assert!(crate::codex::args(&job).is_err());
     }
 
     #[test]

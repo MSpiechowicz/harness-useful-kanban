@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds a CLI image for `runtime = "docker"` jobs: `scripts/build-cli-image.sh [claude]`.
+# Builds a CLI image for `runtime = "docker"` jobs: `scripts/build-cli-image.sh [claude|codex]`.
 # The tag is `harness-useful-cli-<cli>:<version>`, the version read from the Dockerfile's pinned ARG, and the image
 # is also tagged `:latest`. DOCKER (default `docker`) names the program.
 set -eu

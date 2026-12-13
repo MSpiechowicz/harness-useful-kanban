@@ -198,6 +198,7 @@ impl World {
             id: None,
             daemon: DaemonUrl::parse(&format!("http://{addr}")).unwrap(),
             token: TokenSource::Value(TOKEN.to_owned()),
+            codex: "/missing-codex".into(),
             claude: env!("CARGO_BIN_EXE_fake-claude").into(),
             docker: docker.into(),
             slots,

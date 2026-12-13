@@ -1,0 +1,12 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+!package.json
+!bun.lock
+!web/
+!web/**
+web/dist
+**/node_modules
+**/.env*
