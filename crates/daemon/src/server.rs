@@ -74,9 +74,9 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     )
     .await?;
 
-    // The database is the source of truth for the project (migration 017): it was seeded from the config file
-    // while fresh, so read it back and run with what it holds.
-    let project = store.project().await?;
+    // The database is the source of truth for the projects (migrations 017 and 022): the first was seeded from the
+    // config file while the database was fresh, so read them back and run with what it holds.
+    let projects = store.projects().await?;
 
     // No runner is connected yet, so a job that was running when the daemon last stopped has nobody to finish it.
     let abandoned = store.fail_running_jobs("the daemon restarted".to_owned()).await?;
@@ -96,17 +96,14 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     tracing::info!("listening on http://{}", listener.local_addr()?);
 
     // An API forge needs its token; resolve the reference once now, so a typo fails the start instead of the
-    // first approval (the adapters re-resolve per call).
-    if let crate::project::ForgeKind::GitHub(forge)
-    | crate::project::ForgeKind::Gitea(forge)
-    | crate::project::ForgeKind::GitLab(forge) = &project.forge
-    {
+    // first approval (the adapters re-resolve per call). Every project with an API forge is checked.
+    for forge in projects.iter().filter_map(|project| project.forge.api()) {
         crate::secrets::resolve(&forge.token, &|name| std::env::var(name).ok()).map_err(ServeError::ForgeToken)?;
     }
 
     let shutdown = Shutdown::new();
     let state = AppState::new(store, token, config.listen, shutdown.clone())
-        .with_project(project.clone())
+        .with_projects(projects.clone())
         .with_config_file(config.config_file.clone())
         .with_data_dir(config.data_dir.clone())
         .with_database(config.database.clone());
@@ -117,20 +114,23 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     // Watch open PRs on an API forge until the daemon stops — by webhook when the forge can reach the daemon, and
     // every 10 s regardless, since a webhook may be lost or the secret unconfigured.
     let poller = if crate::forge::flow::has_api_forge(&state) {
-        let forge_name = state.forge().name();
-        let has_secret = match &state.project().forge {
-            crate::project::ForgeKind::GitHub(forge)
-            | crate::project::ForgeKind::Gitea(forge)
-            | crate::project::ForgeKind::GitLab(forge) => forge.webhook_secret.is_some(),
-            crate::project::ForgeKind::Plain => false,
-        };
+        let mut hooked: Vec<&str> = projects
+            .iter()
+            .filter(|project| project.forge.api().is_some_and(|forge| forge.webhook_secret.is_some()))
+            .map(|project| project.forge.name())
+            .collect();
 
-        if has_secret {
-            tracing::info!(
-                "webhooks: POST /webhooks/{forge_name}; polling the forge for PR approvals every 10 s as well"
-            );
-        } else {
+        hooked.sort_unstable();
+        hooked.dedup();
+
+        if hooked.is_empty() {
             tracing::info!("no `project.webhook_secret` configured; polling the forge for PR approvals every 10 s");
+        } else {
+            for forge_name in hooked {
+                tracing::info!(
+                    "webhooks: POST /webhooks/{forge_name}; polling the forge for PR approvals every 10 s as well"
+                );
+            }
         }
 
         Some(crate::forge::flow::spawn_poller(state.clone()))
@@ -222,10 +222,10 @@ pub async fn serve_mcp_stdio(config: Config) -> Result<(), ServeError> {
         config.project.clone(),
     )
     .await?;
-    let project = store.project().await?;
+    let projects = store.projects().await?;
 
     let state = AppState::new(store, token, config.listen, Shutdown::new())
-        .with_project(project)
+        .with_projects(projects)
         .with_config_file(config.config_file.clone())
         .with_data_dir(config.data_dir.clone())
         .with_database(config.database.clone());

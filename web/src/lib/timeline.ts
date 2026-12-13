@@ -15,6 +15,7 @@ import MessageSquare from '@lucide/svelte/icons/message-square';
 import Pause from '@lucide/svelte/icons/pause';
 import Play from '@lucide/svelte/icons/play';
 import RotateCw from '@lucide/svelte/icons/rotate-cw';
+import FolderGit from '@lucide/svelte/icons/folder-git';
 import Route from '@lucide/svelte/icons/route';
 import ArrowRight from '@lucide/svelte/icons/arrow-right';
 import Users from '@lucide/svelte/icons/users';
@@ -46,6 +47,9 @@ const KINDS: Record<string, TimelineKind> = {
   'job.cancelled': { icon: Ban, tone: 'gray', label: 'Job cancelled' },
   'secret.requested': { icon: KeyRound, tone: 'orange', label: 'Secret requested' },
   'squad.updated': { icon: Users, tone: 'gray', label: 'Squad updated' },
+  'project.created': { icon: FolderGit, tone: 'green', label: 'Project created' },
+  'project.updated': { icon: FolderGit, tone: 'gray', label: 'Project updated' },
+  'project.deleted': { icon: FolderGit, tone: 'red', label: 'Project deleted' },
   'forge.pr_opened': { icon: GitPullRequest, tone: 'green', label: 'Pull request opened' },
   'forge.pr_failed': { icon: GitPullRequestClosed, tone: 'red', label: 'Pull request failed' },
   'forge.merged': { icon: GitMerge, tone: 'purple', label: 'Merged' },

@@ -13,6 +13,7 @@
   import { columnIdOf } from '$lib/stationStyle';
   import { board } from '$lib/stores/board.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
+  import { projects } from '$lib/stores/projects.svelte';
   import { BOARD_HREF } from '$lib/stores/route.svelte';
   import { formatRelative, mergeActivity } from '$lib/timeline';
 
@@ -49,6 +50,7 @@
   // The forge sends the pull request address: it is linked only when it is a web address.
   const prHref = $derived(shown?.pr ? safeWebHref(shown.pr.url) : null);
   const stationLabel = $derived(board.stations.find((station) => station.id === shown?.station)?.label);
+  const projectLabel = $derived(projects.labelOf(shown?.project));
   const status = $derived(shown ? preferences.styleOf(columnIdOf(shown.station)) : null);
 
   onMount(() => {
@@ -258,6 +260,12 @@
 
           {#if shown.round > 0}
             <span class="chip chip-md">Round {shown.round}</span>
+          {/if}
+
+          {#if projectLabel}
+            <span class="text-sm text-fg-3" data-project={shown.project}>
+              <span class="sr-only">Project{' '}</span>{projectLabel}
+            </span>
           {/if}
         </div>
       </header>

@@ -173,6 +173,7 @@ mod tests {
             agent: AgentConfig::default(),
             repo: "/work/app".to_owned(),
             base_ref: "main".to_owned(),
+            clone: None,
             branch: "kanban/1".to_owned(),
             env: std::collections::BTreeMap::new(),
             limits: Limits::default(),

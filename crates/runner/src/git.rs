@@ -19,6 +19,15 @@
 //! tidying up there would race the agent's processes, which are killed but may not be gone yet. At start, after
 //! `pids::sweep`, the runner removes the clean ones ([`sweep_worktrees`]); the next job on the same branch removes a
 //! clean one that appeared later ([`release_branch`]).
+//!
+//! A job on a forge repository has no checkout of its own to work in: the runner keeps a bare clone per repository
+//! under `.repos/` in the work folder, fetches it before every job and makes the job's worktree from it
+//! ([`Worktree::add_clone`], see [`clone`]). The runner pushes the job's branch itself when the job is done
+//! ([`Worktree::push`]); the token for that never reaches the agent, a config file or a command line.
+
+mod clone;
+
+pub use clone::{ALLOW_FILE_REMOTES, REPOS, Remote, RepoLocks};
 
 use std::ffi::OsString;
 use std::io;
@@ -104,6 +113,12 @@ impl Git {
         match scope {
             Scope::Repo(repo) => {
                 command.current_dir(repo);
+
+                // A bare repository (the runner's clone of a forge repository) is named, not discovered: git can be
+                // set to refuse a bare repository it finds on its own (`safe.bareRepository`).
+                if is_bare(repo) {
+                    command.env("GIT_DIR", repo);
+                }
             }
             Scope::Worktree { common, git_dir, path } => {
                 command.current_dir(path);
@@ -130,7 +145,21 @@ impl Git {
     /// Runs git, whose whole process group is killed when it takes longer than `limit` — a program git started (a
     /// filter named in a config, say) goes with it, so it cannot hold the pipes open or outlive the timeout.
     async fn run_within(&self, limit: Duration, scope: Scope<'_>, args: &[&str]) -> io::Result<Output> {
+        self.run_with(limit, scope, args, &[]).await
+    }
+
+    /// [`Git::run_within`] with `extra` added to the environment: the runner's own network git gets what it needs to
+    /// reach a remote there (see [`Remote`]), and nothing else does.
+    async fn run_with(
+        &self,
+        limit: Duration,
+        scope: Scope<'_>,
+        args: &[&str],
+        extra: &[(OsString, OsString)],
+    ) -> io::Result<Output> {
         let mut command = self.command(scope, args);
+
+        command.envs(extra.iter().map(|(name, value)| (name, value)));
 
         // Git leads its own process group, so a timeout can stop everything it started, not just git.
         #[cfg(unix)]
@@ -236,6 +265,31 @@ impl Git {
     }
 }
 
+/// The absolute work folder, with its folder of hooks made, and the git that runs in it.
+async fn prepare(work_dir: &Path, env: &[(OsString, OsString)]) -> Result<(PathBuf, Git), String> {
+    let work_dir = std::path::absolute(work_dir)
+        .map_err(|error| format!("cannot resolve the work folder {}: {error}", work_dir.display()))?;
+
+    let hooks_dir = work_dir.join(NO_HOOKS);
+
+    tokio::fs::create_dir_all(&hooks_dir)
+        .await
+        .map_err(|error| format!("cannot create the work folder {}: {error}", work_dir.display()))?;
+
+    let git = Git {
+        env: env.to_vec(),
+        hooks_dir,
+        timeout: GIT_TIMEOUT,
+    };
+
+    Ok((work_dir, git))
+}
+
+/// True for a folder that is a bare git repository itself: it has a `HEAD` and `objects/` and no `.git` inside.
+fn is_bare(path: &Path) -> bool {
+    path.join("HEAD").is_file() && path.join("objects").is_dir() && !path.join(".git").exists()
+}
+
 fn with_value(prefix: &str, value: &Path) -> OsString {
     let mut text = OsString::from(prefix);
     text.push(value);
@@ -253,6 +307,9 @@ pub struct Worktree {
     common: PathBuf,
     /// The worktree's own folder in the main repository's git folder, found when the worktree was made.
     git_dir: PathBuf,
+    branch: String,
+    /// Where the branch is pushed, for a job on a forge repository.
+    remote: Option<Remote>,
 }
 
 impl Worktree {
@@ -272,27 +329,52 @@ impl Worktree {
         check_name("branch", branch)?;
         check_name("base ref", base_ref)?;
 
+        let (work_dir, git) = prepare(work_dir, env).await?;
+
+        Self::make(git, repo, &work_dir, job_id, branch, base_ref, None).await
+    }
+
+    /// Makes a worktree on `branch` for a job on the forge repository `remote` names: its clone under `work_dir` is
+    /// fetched first, and `branch` starts at the remote's copy of it when the remote has one (an earlier job, maybe on
+    /// another runner, pushed it), else at the remote's base branch. An unknown base branch is an error.
+    ///
+    /// The fetch and the worktree are made one job at a time per repository (`locks`): several slots may work on
+    /// the same one.
+    pub async fn add_clone(
+        remote: &Remote,
+        locks: &RepoLocks,
+        work_dir: &Path,
+        job_id: i64,
+        branch: &str,
+        env: &[(OsString, OsString)],
+    ) -> Result<Self, String> {
+        check_name("branch", branch)?;
+
+        let (work_dir, git) = prepare(work_dir, env).await?;
+
+        let _turn = locks.lock(remote.key()).await;
+
+        let cache = remote.sync(&git, &work_dir).await?;
+        let base_ref = remote.start_ref(&git, &cache, branch).await?;
+
+        Self::make(git, &cache, &work_dir, job_id, branch, &base_ref, Some(remote.clone())).await
+    }
+
+    async fn make(
+        git: Git,
+        repo: &Path,
+        work_dir: &Path,
+        job_id: i64,
+        branch: &str,
+        base_ref: &str,
+        remote: Option<Remote>,
+    ) -> Result<Self, String> {
         if !repo.is_absolute() || !repo.is_dir() {
             return Err(format!(
                 "the repository {} is not a folder on this machine",
                 repo.display()
             ));
         }
-
-        let work_dir = std::path::absolute(work_dir)
-            .map_err(|error| format!("cannot resolve the work folder {}: {error}", work_dir.display()))?;
-
-        let hooks_dir = work_dir.join(NO_HOOKS);
-
-        tokio::fs::create_dir_all(&hooks_dir)
-            .await
-            .map_err(|error| format!("cannot create the work folder {}: {error}", work_dir.display()))?;
-
-        let git = Git {
-            env: env.to_vec(),
-            hooks_dir,
-            timeout: GIT_TIMEOUT,
-        };
 
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -310,7 +392,7 @@ impl Worktree {
             )
         })?;
 
-        release_branch(&git, repo, &common, &work_dir, branch).await?;
+        release_branch(&git, repo, &common, work_dir, branch).await?;
 
         let existing = format!("refs/heads/{branch}");
         let has_branch = git
@@ -373,6 +455,8 @@ impl Worktree {
             path,
             common,
             git_dir,
+            branch: branch.to_owned(),
+            remote,
         })
     }
 
@@ -447,6 +531,18 @@ impl Worktree {
             common: &self.common,
             git_dir: &self.git_dir,
             path: &self.path,
+        }
+    }
+
+    /// Pushes the branch to the remote when the worktree belongs to a job on a forge repository that is to push (a
+    /// local job, or one that only reads, does nothing). Nothing is pushed when the remote already has the branch at
+    /// this commit; a branch the remote has moved on (a rejected non-fast-forward) is an error, never forced.
+    ///
+    /// Run it once the agent is gone. It runs in the repository, never in the worktree.
+    pub async fn push(&self) -> Result<(), String> {
+        match &self.remote {
+            Some(remote) if remote.pushes() => remote.push(&self.git, &self.repo, &self.branch).await,
+            _ => Ok(()),
         }
     }
 

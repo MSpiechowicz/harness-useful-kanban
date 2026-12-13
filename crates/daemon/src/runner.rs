@@ -41,6 +41,10 @@ pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 /// Why a job fails when a runner takes it and the config names no repository.
 pub const NO_REPO: &str = "set [project] repo in the config";
 
+/// Why a job fails when its API-forge project has no `repo` and no https clone URL can be derived from the forge's
+/// `api`.
+pub const NO_CLONE_URL: &str = "the project has no `repo`, and no https clone URL follows from its forge `api` (https, with `/api/…` in the path); set `repo`";
+
 /// The longest `result` stored for a job, in bytes.
 const MAX_RESULT_BYTES: usize = 16 * 1024;
 
@@ -487,9 +491,18 @@ impl Session {
 
 /// What the runner needs to run `job`; the error is why the job fails instead.
 async fn job_start(state: &AppState, job: &Job, mcp_token: &str) -> Result<JobStart, String> {
-    let project = state.project();
-    let Some(repo) = &project.repo else {
-        return Err(NO_REPO.to_owned());
+    // The job works in its ticket's project: a clone project has no local checkout, so the runner clones it.
+    let (project, _) = state
+        .project_of_ticket(job.ticket_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let clone = project.clone_spec();
+
+    let (repo, base_ref) = match (&clone, &project.repo) {
+        (Some(_), _) => (String::new(), project.base_branch.clone()),
+        (None, Some(repo)) => (repo.to_string_lossy().into_owned(), project.base_ref.clone()),
+        (None, None) if project.forge.is_api() => return Err(NO_CLONE_URL.to_owned()),
+        (None, None) => return Err(NO_REPO.to_owned()),
     };
 
     let harness: Harness = job.harness.parse().map_err(|error| format!("{error}"))?;
@@ -524,8 +537,9 @@ async fn job_start(state: &AppState, job: &Job, mcp_token: &str) -> Result<JobSt
         effort: job.effort,
         runtime,
         agent: job.agent.clone(),
-        repo: repo.to_string_lossy().into_owned(),
-        base_ref: project.base_ref.clone(),
+        repo,
+        base_ref,
+        clone,
         branch,
         env: job.env.clone(),
         limits: job.limits,

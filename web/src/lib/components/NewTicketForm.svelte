@@ -1,8 +1,10 @@
 <script lang="ts">
   import { api } from '$lib/api/client';
   import { board } from '$lib/stores/board.svelte';
+  import { projects } from '$lib/stores/projects.svelte';
 
   import Dialog from './ui/Dialog.svelte';
+  import Select, { type SelectOption } from './ui/Select.svelte';
 
   const TITLE_MAX = 200;
   const DESCRIPTION_MAX = 20000;
@@ -14,6 +16,15 @@
   let error: string | null = $state(null);
   let busy = $state(false);
   let titleField: HTMLInputElement | undefined = $state();
+  /** The project the user picked; until then the first one. */
+  let pickedProject: number | null = $state(null);
+
+  const projectOptions: SelectOption[] = $derived(
+    projects.list.map((project) => ({ value: String(project.id), label: project.name })),
+  );
+  const chosenProject = $derived(
+    projects.list.some((project) => project.id === pickedProject) ? pickedProject : (projects.list[0]?.id ?? null),
+  );
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
@@ -37,7 +48,11 @@
     error = null;
 
     try {
-      const ticket = await api.createTicket(trimmed, description.trim() || undefined);
+      const ticket = await api.createTicket(
+        trimmed,
+        description.trim() || undefined,
+        projects.several && chosenProject !== null ? chosenProject : undefined,
+      );
 
       board.upsert(ticket);
       onClose();
@@ -65,6 +80,17 @@
 
     <label class="label mt-4" for="ticket-description">Description</label>
     <textarea id="ticket-description" class="field" rows="5" maxlength={DESCRIPTION_MAX} bind:value={description}></textarea>
+
+    {#if projects.several}
+      <label class="label mt-4" id="ticket-project-label" for="ticket-project">Project</label>
+      <Select
+        id="ticket-project"
+        labelledby="ticket-project-label"
+        options={projectOptions}
+        value={String(chosenProject)}
+        onchange={(value) => (pickedProject = Number(value))}
+      />
+    {/if}
 
     {#if error}
       <p role="alert" class="notice-error mt-4">{error}</p>

@@ -222,6 +222,32 @@ then lands in **Done** with a `forge.merged` row in its timeline; a conflict or 
 **Dev** with a `forge.merge_failed` row. The move is refused with 409 when no `[project] repo` is set, or when no job
 of the ticket has finished with a branch.
 
+### Projects: several repositories, cloned by the runner
+
+The board holds several projects (**Settings → Projects**, `GET/POST /api/projects`, `GET/PUT/DELETE
+/api/projects/{id}`); every ticket belongs to one, picked in the new-ticket form or with `project` on
+`POST /api/tickets` and MCP `ticket_create` (`project_list` names them). The config file's `[project]` table seeds the
+first project while the database has none, and `/api/project` still reads and writes that default project. A project
+with `forge = "plain"` needs a local `repo`. A GitHub, Gitea or GitLab project may leave `repo` out: it is then a
+**clone project** — the runner keeps its own bare clone per repository under `<work dir>/.repos/<host>/<slug>`,
+fetches it before every job (one job at a time per repository), starts the ticket's branch from
+`origin/<base_branch>` (or from `origin/kanban/<id>` on a rework, moved up to the remote's when someone pushed on top
+of it), and when the job ends with a commit it pushes `kanban/<id>` to the forge itself — never forced, and a
+refused push fails the job. The daemon then opens the PR from that branch without a local checkout of its own.
+
+```toml
+[project]
+forge = "github"
+slug = "me/app"
+token = "env://GITHUB_TOKEN"   # read by the daemon (API calls) AND by each runner (fetch and push)
+base_branch = "main"
+```
+
+The token reference is resolved by the daemon and by every runner from its own environment, so export
+`GITHUB_TOKEN` (a fine-grained token with contents and pull requests read/write on the repositories) in both shells.
+The runner hands it only to its own `git fetch` / `git push` (as an `http.<url>.extraHeader` in the environment,
+never in argv or the clone's config) and masks it in everything it streams back; agents never get it.
+
 ### Approve on GitHub (the GitHub forge)
 
 ```toml

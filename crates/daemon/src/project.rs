@@ -6,15 +6,20 @@
 //! fails when a runner takes it, with a message that says what to set. The `remote` and `base_branch` name where an
 //! approved ticket is merged and pushed.
 //!
-//! Like the squad (migration 010), the project lives in the database (migration 017): the config file's `[project]`
-//! table is imported when the database is fresh, and afterwards `PUT /api/project` (and `POST /api/project/import`)
-//! change it without a restart. The daemon keeps the running copy in [`crate::state::AppState`] and rebuilds the
-//! forge from it when it changes.
+//! Like the squad (migration 010), projects live in the database (migration 022 made them many): the config file's
+//! `[project]` table is imported as the first project when the database is fresh, and afterwards `/api/projects`
+//! (and `PUT /api/project` and `POST /api/project/import` for the default one) change them without a restart. The
+//! daemon keeps the running copies in [`crate::state::AppState`] and rebuilds a forge from a project when it changes.
+//!
+//! Every ticket belongs to one project. A project with a local `repo` works in that checkout. An API-forge project
+//! with no `repo` is a clone project: the runner clones the forge repository itself ([`Project::clone_spec`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::db::{Connection, OptionalExtension, Transaction};
+use crate::db::{Connection, OptionalExtension, Row, Transaction};
+use crate::model::now_millis;
 use crate::params;
+use harness_useful_kanban_protocol::RepoClone;
 use serde::{Deserialize, Serialize};
 
 /// The longest `base_ref`, in characters.
@@ -32,9 +37,21 @@ pub const DEFAULT_BASE_BRANCH: &str = "main";
 /// The most secret references a project declares.
 pub const MAX_SECRETS: usize = 50;
 
+/// The longest project name, in characters.
+pub const MAX_NAME_CHARS: usize = 64;
+
+/// The name of the project a fresh database starts with when the config names no other.
+pub const DEFAULT_NAME: &str = "default";
+
 /// Why a `[project]` table is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProjectError {
+    #[error("`project.name` must be 1 to {MAX_NAME_CHARS} characters without control characters")]
+    Name,
+
+    #[error("a project on the plain forge needs `project.repo`, the repository on this machine")]
+    PlainNeedsRepo,
+
     #[error("`project.repo` must be an absolute path, not `{}`", path.display())]
     RepoNotAbsolute { path: PathBuf },
 
@@ -103,6 +120,11 @@ pub enum ProjectError {
 /// The repository jobs work in, and where approved tickets are merged and pushed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
+    /// The database id; 0 for a project that is not stored (the placeholder a bare daemon runs with, a seed).
+    pub id: i64,
+    /// How the board shows the project: 1 to 64 characters, unique.
+    pub name: String,
+    /// The repository on this machine jobs work in. None on an API-forge project: the runner clones it.
     pub repo: Option<PathBuf>,
     pub base_ref: String,
     /// The remote an approved ticket's branch is pushed to.
@@ -118,6 +140,8 @@ pub struct Project {
 impl Default for Project {
     fn default() -> Self {
         Self {
+            id: 0,
+            name: DEFAULT_NAME.to_owned(),
             repo: None,
             base_ref: DEFAULT_BASE_REF.to_owned(),
             remote: DEFAULT_REMOTE.to_owned(),
@@ -128,48 +152,83 @@ impl Default for Project {
     }
 }
 
+/// The columns [`Project::from_row`] reads.
+const COLUMNS: &str = "id, name, repo, base_ref, remote, base_branch, secrets, forge";
+
 impl Project {
-    /// Reads the project from the database's single row; a database without one (not seeded yet) gets the defaults.
+    /// The default project: the one with the lowest id. A database without any (not seeded yet) gets the defaults.
     pub fn load(conn: &Connection) -> Result<Self, crate::db::Error> {
-        conn.query_row(
-            "SELECT repo, base_ref, remote, base_branch, secrets, forge FROM project WHERE id = 1",
-            (),
-            |row| {
-                Ok(Project {
-                    repo: row.get::<Option<String>>(0)?.map(PathBuf::from),
-                    base_ref: row.get(1)?,
-                    remote: row.get(2)?,
-                    base_branch: row.get(3)?,
-                    secrets: serde_json::from_str(&row.get::<String>(4)?).map_err(|error| {
-                        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
-                            4,
-                            rusqlite::types::Type::Text,
-                            Box::new(error),
-                        ))
-                    })?,
-                    forge: serde_json::from_str(&row.get::<String>(5)?).map_err(|error| {
-                        crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
-                            5,
-                            rusqlite::types::Type::Text,
-                            Box::new(error),
-                        ))
-                    })?,
-                })
-            },
-        )
-        .optional()
-        .map(Option::unwrap_or_default)
+        Ok(Self::load_all(conn)?.into_iter().next().unwrap_or_default())
     }
 
-    /// Replaces the single row, inside the caller's transaction.
-    pub(crate) fn replace(tx: &Transaction, project: &Project) -> Result<(), crate::db::Error> {
+    /// Every project, oldest first.
+    pub fn load_all(conn: &Connection) -> Result<Vec<Self>, crate::db::Error> {
+        let mut statement = conn.prepare(&format!("SELECT {COLUMNS} FROM projects ORDER BY id"))?;
+
+        statement
+            .query_map((), Self::from_row)?
+            .collect::<Result<_, _>>()
+    }
+
+    /// The project with this id, when there is one.
+    pub fn load_by_id(conn: &Connection, id: i64) -> Result<Option<Self>, crate::db::Error> {
+        conn.query_row(&format!("SELECT {COLUMNS} FROM projects WHERE id = ?1"), [id], |row| {
+            Self::from_row(row)
+        })
+        .optional()
+    }
+
+    fn from_row(row: &Row<'_>) -> Result<Self, crate::db::Error> {
+        let json_error = |index, error: serde_json::Error| {
+            crate::db::Error::Local(rusqlite::Error::FromSqlConversionFailure(
+                index,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            ))
+        };
+
+        Ok(Project {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            repo: row.get::<Option<String>>(2)?.map(PathBuf::from),
+            base_ref: row.get(3)?,
+            remote: row.get(4)?,
+            base_branch: row.get(5)?,
+            secrets: serde_json::from_str(&row.get::<String>(6)?).map_err(|error| json_error(6, error))?,
+            forge: serde_json::from_str(&row.get::<String>(7)?).map_err(|error| json_error(7, error))?,
+        })
+    }
+
+    /// Adds the project as a new row (its `id` is ignored: the database picks one) and returns the id, inside the
+    /// caller's transaction.
+    pub(crate) fn insert(tx: &Transaction, project: &Project) -> Result<i64, crate::db::Error> {
         tx.execute(
-            "INSERT INTO project (id, repo, base_ref, remote, base_branch, secrets, forge)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET
-               repo = excluded.repo, base_ref = excluded.base_ref, remote = excluded.remote,
-               base_branch = excluded.base_branch, secrets = excluded.secrets, forge = excluded.forge",
+            "INSERT INTO projects (name, repo, base_ref, remote, base_branch, secrets, forge, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
+                project.name,
+                project.repo.as_ref().map(|path| path.display().to_string()),
+                project.base_ref,
+                project.remote,
+                project.base_branch,
+                serde_json::to_string(&project.secrets).expect("a reference list serializes"),
+                serde_json::to_string(&project.forge).expect("a forge config serializes"),
+                now_millis(),
+            ],
+        )?;
+
+        Ok(tx.last_insert_rowid())
+    }
+
+    /// Replaces the row of `id` with the project, inside the caller's transaction.
+    pub(crate) fn update(tx: &Transaction, id: i64, project: &Project) -> Result<(), crate::db::Error> {
+        tx.execute(
+            "UPDATE projects SET name = ?2, repo = ?3, base_ref = ?4, remote = ?5, base_branch = ?6,
+               secrets = ?7, forge = ?8
+             WHERE id = ?1",
+            params![
+                id,
+                project.name,
                 project.repo.as_ref().map(|path| path.display().to_string()),
                 project.base_ref,
                 project.remote,
@@ -180,6 +239,58 @@ impl Project {
         )?;
 
         Ok(())
+    }
+
+    /// What the runner needs to clone this project's forge repository, for a project with no local `repo`: the
+    /// `https://` URL (no credentials in it), a cache key like `github.com/owner/repo`, the base branch, and the
+    /// forge token's reference with the user name it goes with. None for a project with a `repo`, on the plain
+    /// forge, or whose API URL has no clone URL we can derive (not `https`, or no `/api/` path).
+    ///
+    /// GitHub's `https://api.github.com` clones from `https://github.com/{slug}.git`; any other API URL whose path
+    /// starts with `/api/` (GitHub Enterprise `/api/v3`, Gitea `/api/v1`, GitLab `/api/v4`) clones from the same
+    /// host: `{scheme}://{host[:port]}/{slug}.git`. A port is written `_port` in the key, which has no `:`.
+    pub fn clone_spec(&self) -> Option<RepoClone> {
+        if self.repo.is_some() {
+            return None;
+        }
+
+        let (config, token_user) = match &self.forge {
+            ForgeKind::Plain => return None,
+            ForgeKind::GitHub(config) => (config, "x-access-token"),
+            ForgeKind::GitLab(config) => (config, "oauth2"),
+            ForgeKind::Gitea(config) => (config, "kanban"),
+        };
+
+        let rest = config.api.strip_prefix("https://")?;
+        let (authority, path) = match rest.find('/') {
+            Some(index) => (&rest[..index], &rest[index..]),
+            None => (rest, ""),
+        };
+
+        // Credentials in the URL, an IPv6 literal or an empty host cannot be cloned or cached under a plain key.
+        if authority.is_empty() || authority.contains(['@', '[', ']']) {
+            return None;
+        }
+
+        let authority = authority.to_ascii_lowercase();
+        let github = authority == "api.github.com" && matches!(path, "" | "/");
+
+        if !github && !path.starts_with("/api/") {
+            return None;
+        }
+
+        let clone_authority = if github { "github.com" } else { authority.as_str() };
+        let url = format!("https://{clone_authority}/{}.git", config.slug);
+        let key = format!("{}/{}", clone_authority.replace(':', "_"), config.slug).to_ascii_lowercase();
+
+        Some(RepoClone {
+            url,
+            key,
+            base_branch: self.base_branch.clone(),
+            token: config.token.clone(),
+            token_user: token_user.to_owned(),
+            push: true,
+        })
     }
 }
 
@@ -195,6 +306,31 @@ pub enum ForgeKind {
     Gitea(ApiForgeProject),
     /// The GitLab API (gitlab.com or self-hosted through `api`).
     GitLab(ApiForgeProject),
+}
+
+impl ForgeKind {
+    /// True for an API forge (github, gitea, gitlab): pull requests, a poller and webhooks.
+    pub fn is_api(&self) -> bool {
+        !matches!(self, ForgeKind::Plain)
+    }
+
+    /// The forge name as the API and the webhook path spell it: `plain`, `github`, `gitea` or `gitlab`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            ForgeKind::Plain => "plain",
+            ForgeKind::GitHub(_) => "github",
+            ForgeKind::Gitea(_) => "gitea",
+            ForgeKind::GitLab(_) => "gitlab",
+        }
+    }
+
+    /// The API forge's settings; none on the plain forge.
+    pub fn api(&self) -> Option<&ApiForgeProject> {
+        match self {
+            ForgeKind::Plain => None,
+            ForgeKind::GitHub(config) | ForgeKind::Gitea(config) | ForgeKind::GitLab(config) => Some(config),
+        }
+    }
 }
 
 /// The `[project]` settings of an API forge (GitHub, Gitea).
@@ -234,6 +370,7 @@ pub const MAX_API_CHARS: usize = 2_000;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectPayload {
+    name: Option<String>,
     repo: Option<PathBuf>,
     base_ref: Option<String>,
     remote: Option<String>,
@@ -248,7 +385,25 @@ pub struct ProjectPayload {
 }
 
 impl ProjectPayload {
+    /// True when the payload names the project; without a name an update keeps the current one.
+    pub(crate) fn has_name(&self) -> bool {
+        self.name.is_some()
+    }
+
+    /// Validates the payload. A project on the plain forge may have no `repo` here: that is the bare default
+    /// project, which fails a job with a message that says what to set. [`ProjectPayload::resolve_listed`] is the
+    /// strict form for the projects of `/api/projects`.
     pub fn resolve(self) -> Result<Project, ProjectError> {
+        self.resolve_with(false)
+    }
+
+    /// As [`ProjectPayload::resolve`], and a project on the plain forge must have a `repo`: only an API forge can
+    /// do without one (the runner clones it).
+    pub fn resolve_listed(self) -> Result<Project, ProjectError> {
+        self.resolve_with(true)
+    }
+
+    fn resolve_with(self, plain_needs_repo: bool) -> Result<Project, ProjectError> {
         if let Some(path) = &self.repo {
             if !path.is_absolute() {
                 return Err(ProjectError::RepoNotAbsolute { path: path.clone() });
@@ -292,7 +447,19 @@ impl ProjectPayload {
             self.webhook_secret,
         )?;
 
+        if plain_needs_repo && self.repo.is_none() && forge == ForgeKind::Plain {
+            return Err(ProjectError::PlainNeedsRepo);
+        }
+
+        let name = match self.name {
+            None => derived_name(self.repo.as_deref(), &forge),
+            Some(name) if is_project_name(name.trim()) => name.trim().to_owned(),
+            Some(_) => return Err(ProjectError::Name),
+        };
+
         Ok(Project {
+            id: 0,
+            name,
             repo: self.repo,
             base_ref,
             remote,
@@ -301,6 +468,24 @@ impl ProjectPayload {
             forge,
         })
     }
+}
+
+/// The name a project gets when none is given (the same rule migration 022 names the old project by): the forge
+/// slug, else the repository's folder name, else `default`.
+fn derived_name(repo: Option<&Path>, forge: &ForgeKind) -> String {
+    let slug = match forge {
+        ForgeKind::Plain => None,
+        ForgeKind::GitHub(config) | ForgeKind::Gitea(config) | ForgeKind::GitLab(config) => Some(config.slug.as_str()),
+    };
+    let folder = repo.and_then(|path| path.file_name()).and_then(|name| name.to_str());
+    let name = slug.or(folder).unwrap_or(DEFAULT_NAME);
+
+    name.chars().take(MAX_NAME_CHARS).collect()
+}
+
+/// True for a project name: 1 to [`MAX_NAME_CHARS`] characters, no control characters. The caller trims.
+fn is_project_name(name: &str) -> bool {
+    (1..=MAX_NAME_CHARS).contains(&name.chars().count()) && !name.chars().any(char::is_control)
 }
 
 /// Resolves the forge settings: `plain` takes none of the github keys, `github` needs `slug` and `token`.
@@ -391,7 +576,7 @@ fn resolve_forge(
 }
 
 /// True for a forge repository slug: 2 to `max_parts` `/`-separated parts of 1 to 100 characters of letters,
-/// digits and `. _ -`, none starting with `-`.
+/// digits and `. _ -`, none starting with `-`, equal to `.` or holding `..` (the runner's clone key has no `..`).
 fn is_slug(slug: &str, max_parts: usize) -> bool {
     let parts: Vec<&str> = slug.split('/').collect();
 
@@ -399,6 +584,8 @@ fn is_slug(slug: &str, max_parts: usize) -> bool {
         && parts.iter().all(|part| {
             (1..=100).contains(&part.chars().count())
                 && !part.starts_with('-')
+                && *part != "."
+                && !part.contains("..")
                 && part
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -410,4 +597,135 @@ pub(crate) fn is_ref_name(text: &str) -> bool {
     (1..=MAX_REF_CHARS).contains(&text.chars().count())
         && !text.starts_with('-')
         && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn api_project(kind: fn(ApiForgeProject) -> ForgeKind, slug: &str, api: &str) -> Project {
+        Project {
+            base_branch: "trunk".to_owned(),
+            forge: kind(ApiForgeProject {
+                slug: slug.to_owned(),
+                token: "env://FORGE_TOKEN".to_owned(),
+                api: api.to_owned(),
+                reviewers: Vec::new(),
+                webhook_secret: None,
+            }),
+            ..Project::default()
+        }
+    }
+
+    #[test]
+    fn github_dot_com_clones_from_github_dot_com_with_the_token_reference_and_user() {
+        let spec = api_project(ForgeKind::GitHub, "Me/App", DEFAULT_GITHUB_API)
+            .clone_spec()
+            .unwrap();
+
+        assert_eq!(spec.url, "https://github.com/Me/App.git");
+        assert_eq!(spec.key, "github.com/me/app");
+        assert_eq!(spec.base_branch, "trunk");
+        assert_eq!(spec.token, "env://FORGE_TOKEN");
+        assert_eq!(spec.token_user, "x-access-token");
+        assert!(spec.push);
+    }
+
+    #[test]
+    fn an_api_url_with_an_api_path_clones_from_the_same_host() {
+        let ghe = api_project(ForgeKind::GitHub, "o/r", "https://ghe.example.com/api/v3")
+            .clone_spec()
+            .unwrap();
+        assert_eq!(ghe.url, "https://ghe.example.com/o/r.git");
+        assert_eq!(ghe.key, "ghe.example.com/o/r");
+        assert_eq!(ghe.token_user, "x-access-token");
+
+        let gitea = api_project(ForgeKind::Gitea, "o/r", "https://codeberg.org/api/v1")
+            .clone_spec()
+            .unwrap();
+        assert_eq!(gitea.url, "https://codeberg.org/o/r.git");
+        assert_eq!(gitea.token_user, "kanban");
+
+        let gitlab = api_project(ForgeKind::GitLab, "group/sub/app", DEFAULT_GITLAB_API)
+            .clone_spec()
+            .unwrap();
+        assert_eq!(gitlab.url, "https://gitlab.com/group/sub/app.git");
+        assert_eq!(gitlab.key, "gitlab.com/group/sub/app");
+        assert_eq!(gitlab.token_user, "oauth2");
+    }
+
+    #[test]
+    fn a_port_stays_in_the_url_and_is_written_with_an_underscore_in_the_key() {
+        let spec = api_project(ForgeKind::Gitea, "o/r", "https://Git.Example.com:8443/api/v1")
+            .clone_spec()
+            .unwrap();
+
+        assert_eq!(spec.url, "https://git.example.com:8443/o/r.git");
+        assert_eq!(spec.key, "git.example.com_8443/o/r");
+    }
+
+    #[test]
+    fn no_clone_url_follows_from_http_credentials_or_an_api_url_without_an_api_path() {
+        for api in [
+            "http://gitea.example.com/api/v1",
+            "https://user:secret@gitea.example.com/api/v1",
+            "https://gitea.example.com/gitea/api/v1",
+            "https://gitea.example.com",
+            "https://[::1]/api/v1",
+        ] {
+            assert_eq!(api_project(ForgeKind::Gitea, "o/r", api).clone_spec(), None, "{api}");
+        }
+    }
+
+    #[test]
+    fn a_project_with_a_local_repo_or_on_the_plain_forge_is_not_a_clone_project() {
+        let with_repo = Project {
+            repo: Some(PathBuf::from("/work/app")),
+            ..api_project(ForgeKind::GitHub, "o/r", DEFAULT_GITHUB_API)
+        };
+
+        assert_eq!(with_repo.clone_spec(), None);
+        assert_eq!(Project::default().clone_spec(), None);
+    }
+
+    #[test]
+    fn a_name_is_trimmed_and_defaults_to_the_slug_then_the_folder_then_default() {
+        let named = ProjectPayload {
+            name: Some("  Shop  ".to_owned()),
+            ..ProjectPayload::default()
+        };
+        assert_eq!(named.resolve().unwrap().name, "Shop");
+
+        let slugged: ProjectPayload = serde_json::from_value(serde_json::json!({
+            "forge": "github", "slug": "me/app", "token": "env://T"
+        }))
+        .unwrap();
+        assert_eq!(slugged.resolve().unwrap().name, "me/app");
+
+        assert_eq!(ProjectPayload::default().resolve().unwrap().name, "default");
+
+        for bad in ["", "   ", &"x".repeat(MAX_NAME_CHARS + 1), "tab\there"] {
+            let payload = ProjectPayload {
+                name: Some(bad.to_owned()),
+                ..ProjectPayload::default()
+            };
+
+            assert_eq!(payload.resolve(), Err(ProjectError::Name), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_listed_project_on_the_plain_forge_needs_a_repo_and_an_api_forge_does_not() {
+        assert_eq!(
+            ProjectPayload::default().resolve_listed(),
+            Err(ProjectError::PlainNeedsRepo)
+        );
+
+        let clone: ProjectPayload = serde_json::from_value(serde_json::json!({
+            "forge": "github", "slug": "me/app", "token": "env://T"
+        }))
+        .unwrap();
+
+        assert!(clone.resolve_listed().unwrap().clone_spec().is_some());
+    }
 }

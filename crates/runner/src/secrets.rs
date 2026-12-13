@@ -37,6 +37,14 @@ impl Resolved {
 
         masked
     }
+
+    /// Adds a value the runner uses itself (the forge token of a clone job) to what [`Resolved::mask`] hides. It does
+    /// not join the agent's environment.
+    pub fn hide(&mut self, value: &str) {
+        if value.chars().count() >= MIN_MASK_CHARS {
+            self.values.push(value.to_owned());
+        }
+    }
 }
 
 /// Resolves the job's `env` references (name to reference) against the runner's own `environment`. Only
@@ -134,6 +142,17 @@ mod tests {
 
         assert!(error.contains("op://Dev/app-db/url"), "{error}");
         assert!(error.contains("env://NAME"), "{error}");
+    }
+
+    #[test]
+    fn a_hidden_value_is_masked_but_is_not_a_variable_of_the_agent() {
+        let mut resolved = Resolved::default();
+
+        resolved.hide("ghp_secret");
+        resolved.hide("ab");
+
+        assert!(resolved.vars.is_empty());
+        assert_eq!(resolved.mask("token ghp_secret, ab"), "token ***, ab");
     }
 
     #[test]

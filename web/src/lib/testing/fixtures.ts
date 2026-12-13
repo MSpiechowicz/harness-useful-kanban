@@ -8,6 +8,7 @@ import {
   type JobBadge,
   type JobEventRow,
   type Preferences,
+  type ProjectInfo,
   type Role,
   type RoleStatus,
   type SquadStatus,
@@ -40,7 +41,7 @@ const LABELS: Record<StationId, string> = {
 };
 
 export function ticket(id: number, station: StationId = 'backlog', overrides: Partial<TicketSummary> = {}): TicketSummary {
-  return { id, title: `Ticket ${id}`, station, round: 0, updated_at: '2026-12-07T10:00:00Z', job: null, ...overrides };
+  return { id, title: `Ticket ${id}`, station, round: 0, updated_at: '2026-12-07T10:00:00Z', job: null, project: null, ...overrides };
 }
 
 export function activity(id: number, overrides: Partial<Activity> = {}): Activity {
@@ -74,6 +75,23 @@ export function comment(id: number, overrides: Partial<Comment> = {}): Comment {
 /** `GET /api/preferences` on a fresh install: the system theme and no restyled columns. */
 export function preferences(overrides: Partial<Preferences> = {}): Preferences {
   return { theme: 'system', columns: {}, ...overrides };
+}
+
+/** One project of `GET /api/projects`: a plain local checkout unless overridden. */
+export function project(id: number, overrides: Partial<ProjectInfo> = {}): ProjectInfo {
+  return {
+    id,
+    name: `project-${id}`,
+    clone: false,
+    repo: `/home/me/app-${id}`,
+    base_ref: 'HEAD',
+    remote: 'origin',
+    base_branch: 'main',
+    secrets: [],
+    forge: 'plain',
+    config_file: null,
+    ...overrides,
+  };
 }
 
 /** A job on ticket 1 at the dev station, queued unless overridden. */

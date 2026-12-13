@@ -2,9 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { board } from '$lib/stores/board.svelte';
+import { projects } from '$lib/stores/projects.svelte';
 import { router } from '$lib/stores/route.svelte';
 import { session } from '$lib/stores/session.svelte';
-import { jsonResponse, snapshot, ticket } from '$lib/testing/fixtures';
+import { activity, jsonResponse, project, snapshot, ticket } from '$lib/testing/fixtures';
 
 import AppShell from './AppShell.svelte';
 
@@ -24,6 +25,10 @@ function stubDaemon(boardStatus: number): void {
         return boardStatus === 200
           ? jsonResponse(snapshot([ticket(1)], 1))
           : jsonResponse({ error: 'unauthorized', message: 'no' }, boardStatus);
+      }
+
+      if (path === '/api/projects') {
+        return jsonResponse([project(1, { name: 'app' }), project(2, { name: 'docs' })]);
       }
 
       if (path === '/api/tickets/1') {
@@ -60,6 +65,7 @@ afterEach(async () => {
   window.location.hash = '';
   await new Promise((resolve) => setTimeout(resolve, 10));
   board.reset();
+  projects.reset();
   vi.unstubAllGlobals();
 });
 
@@ -88,6 +94,23 @@ describe('AppShell', () => {
     await fireEvent.keyDown(search, { key: 'n' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     search.remove();
+  });
+
+  it('loads the projects once signed in and again on a project event', async () => {
+    stubDaemon(200);
+    render(AppShell);
+
+    await waitFor(() => expect(projects.list).toHaveLength(2));
+    expect(screen.getByRole('link', { name: 'harness-useful-kanban 2 projects' })).toBeInTheDocument();
+
+    const reads = () => vi.mocked(fetch).mock.calls.filter(([path]) => path === '/api/projects').length;
+    const before = reads();
+
+    board.apply({ activity: activity(50, { ticket_id: null, kind: 'comment.created' }), ticket: null });
+    expect(reads()).toBe(before);
+
+    board.apply({ activity: activity(51, { ticket_id: null, kind: 'project.created' }), ticket: null });
+    await waitFor(() => expect(reads()).toBe(before + 1));
   });
 
   describe('ticket page', () => {

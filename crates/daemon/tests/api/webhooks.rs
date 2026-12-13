@@ -21,7 +21,7 @@ use crate::support::{Daemon, request};
 const SECRET: &str = "whsec-test";
 
 /// `hex(HMAC-SHA256(key, body))`, computed independently of the daemon's own helper.
-fn hmac_sha256_hex(key: &[u8], body: &[u8]) -> String {
+pub(crate) fn hmac_sha256_hex(key: &[u8], body: &[u8]) -> String {
     let mut key = if key.len() > 64 {
         Sha256::digest(key).to_vec()
     } else {
@@ -44,7 +44,7 @@ fn hmac_sha256_hex(key: &[u8], body: &[u8]) -> String {
 }
 
 /// A signed `POST /webhooks/github` with a `pull_request_review` payload.
-fn github_webhook(body: &Value, signature: &str) -> Request<Body> {
+pub(crate) fn github_webhook(body: &Value, signature: &str) -> Request<Body> {
     request("POST", "/webhooks/github")
         .header("content-type", "application/json")
         .header("X-GitHub-Event", "pull_request_review")

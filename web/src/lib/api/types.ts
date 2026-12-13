@@ -115,6 +115,8 @@ export interface TicketSummary {
   round: number;
   updated_at: string;
   job: JobBadge | null;
+  /** The id of the project the ticket belongs to; null for a ticket from before projects. */
+  project: number | null;
   /** The ticket's pull request on a forge, once one is open (design 10); the card links it. */
   pr?: { number: number; url: string } | null;
 }
@@ -265,8 +267,13 @@ export interface RolePayload {
 /** The `PUT /api/squad` body: the whole squad, keyed by role. */
 export type SquadPayload = Record<Role, RolePayload>;
 
-/** `GET /api/project`: the `[project]` table as the daemon runs with it. */
+/** `GET /api/projects` (and `/api/project`, the default one): a project as the daemon runs with it. */
 export interface ProjectInfo {
+  id: number;
+  /** The project's name, unique on the board. */
+  name: string;
+  /** True for an API-forge project with no local repository: the runner clones it. */
+  clone: boolean;
   repo: string | null;
   base_ref: string;
   remote: string;
@@ -289,11 +296,12 @@ export interface ProjectInfo {
 }
 
 /**
- * The `PUT /api/project` body: the whole `[project]` table, flat like the config file. Keys left out get their
+ * The `POST /api/projects` and `PUT /api/projects/{id}` body: the whole project, flat like the config file's `[project]` table. Keys left out get their
  * defaults, so the PUT replaces the whole project; the forge keys (`slug`, `token`, `api`, `reviewers`,
  * `webhook_secret`) are only sent for an API forge.
  */
 export interface ProjectPayload {
+  name?: string;
   repo?: string | null;
   base_ref?: string;
   remote?: string;

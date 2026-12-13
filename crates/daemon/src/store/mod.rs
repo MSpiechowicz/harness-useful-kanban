@@ -10,6 +10,7 @@ mod job_events;
 mod job_tokens;
 mod jobs;
 mod preferences;
+mod projects;
 mod prs;
 mod sessions;
 mod tickets;
@@ -143,7 +144,7 @@ pub enum JobOutcome {
 }
 
 /// The tickets, the jobs, the activity log and the preferences. Cheap to clone; clones share the connection.
-/// The squad (migration 010) and the project (migration 017) live in the database and are read per call, so a
+/// The squad (migration 010) and the projects (migrations 017 and 022) live in the database and are read per call, so a
 /// change applies without a restart.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -202,10 +203,10 @@ impl Store {
             Squad::replace(&tx, seed_squad)?;
         }
 
-        let empty: i64 = tx.query_row("SELECT COUNT(*) FROM project", (), |row| row.get(0))?;
+        let empty: i64 = tx.query_row("SELECT COUNT(*) FROM projects", (), |row| row.get(0))?;
 
         if empty == 0 {
-            Project::replace(&tx, seed_project)?;
+            Project::insert(&tx, seed_project)?;
         }
 
         tx.commit()?;
@@ -230,10 +231,22 @@ impl Store {
         self.hub.subscribe_job_events()
     }
 
-    /// Creates a ticket in the backlog, logged as `actor`'s doing.
+    /// Creates a ticket in the backlog, logged as `actor`'s doing. It belongs to the default project.
     pub async fn create_ticket(&self, actor: Actor, title: String, description: String) -> Result<Ticket, StoreError> {
+        self.create_ticket_in(actor, title, description, None).await
+    }
+
+    /// As [`Self::create_ticket`], in project `project`; none means the default project (none at all when the board
+    /// has no project). A project that does not exist is [`StoreError::NotFound`].
+    pub async fn create_ticket_in(
+        &self,
+        actor: Actor,
+        title: String,
+        description: String,
+        project: Option<i64>,
+    ) -> Result<Ticket, StoreError> {
         self.run(move |conn, hub| {
-            let created = tickets::create(conn, actor, &title, &description, now_millis())?;
+            let created = tickets::create(conn, actor, &title, &description, project, now_millis())?;
             hub.publish(created.event);
 
             Ok(created.ticket)
@@ -541,51 +554,42 @@ impl Store {
         .await
     }
 
-    /// The project as the database holds it: the repository jobs work in, the merge target, the declared secret
-    /// references and the forge.
+    /// The default project as the database holds it: the repository jobs work in, the merge target, the declared
+    /// secret references and the forge. The project with the lowest id; the defaults when there is none.
     pub async fn project(&self) -> Result<Project, StoreError> {
+        self.default_project().await
+    }
+
+    /// The default project: the lowest id, or [`Project::default`] (id 0) when the database has none.
+    pub async fn default_project(&self) -> Result<Project, StoreError> {
         self.run(|conn, _| Ok(Project::load(conn)?)).await
     }
 
-    /// Replaces the project, logged as `actor`'s doing (`project.updated`), in one transaction. The payload is
-    /// resolved (validated) first — an invalid one is a conflict and changes nothing. Applies without a restart:
-    /// the daemon's running copy is swapped by the caller when this returns.
-    pub async fn replace_project(&self, actor: Actor, payload: ProjectPayload) -> Result<Project, StoreError> {
+    /// Every project, oldest first.
+    pub async fn projects(&self) -> Result<Vec<Project>, StoreError> {
+        self.run(|conn, _| Ok(Project::load_all(conn)?)).await
+    }
+
+    /// The project with this id, or [`StoreError::NotFound`].
+    pub async fn project_by_id(&self, id: i64) -> Result<Project, StoreError> {
+        self.run(move |conn, _| Project::load_by_id(conn, id)?.ok_or(StoreError::NotFound))
+            .await
+    }
+
+    /// Adds a project, logged as `actor`'s doing (`project.created`), in one transaction. The payload is resolved
+    /// (validated) first — an invalid one, or a name that is taken, is a conflict and changes nothing. A project on
+    /// the plain forge needs a `repo`; an API forge may have none (the runner clones it).
+    pub async fn create_project(&self, actor: Actor, payload: ProjectPayload) -> Result<Project, StoreError> {
         let project = payload
-            .resolve()
+            .resolve_listed()
             .map_err(|error| StoreError::Conflict(error.to_string()))?;
 
         self.run(move |conn, hub| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-            let previous = Project::load(&tx)?;
-            Project::replace(&tx, &project)?;
+            projects::require_free_name(&tx, &project.name, None)?;
 
-            let mut changed = Vec::new();
-
-            if previous.repo != project.repo {
-                changed.push("repo");
-            }
-
-            if previous.base_ref != project.base_ref {
-                changed.push("base_ref");
-            }
-
-            if previous.remote != project.remote {
-                changed.push("remote");
-            }
-
-            if previous.base_branch != project.base_branch {
-                changed.push("base_branch");
-            }
-
-            if previous.secrets != project.secrets {
-                changed.push("secrets");
-            }
-
-            if previous.forge != project.forge {
-                changed.push("forge");
-            }
+            let id = Project::insert(&tx, &project)?;
 
             let activity = activity::insert(
                 &tx,
@@ -593,21 +597,94 @@ impl Store {
                 &NewActivity {
                     actor,
                     ticket_id: None,
-                    kind: "project.updated",
+                    kind: "project.created",
                     station: None,
                     round: None,
-                    summary: "The project was updated".to_owned(),
-                    data: json!({ "changed": changed }),
+                    summary: format!("Created the project `{}`", project.name),
+                    data: json!({ "id": id, "name": project.name }),
                 },
             )?;
 
             tx.commit()?;
 
-            let event = ActivityEvent { activity, ticket: None };
+            hub.publish(ActivityEvent { activity, ticket: None });
 
-            hub.publish(event);
+            Project::load_by_id(conn, id)?.ok_or(StoreError::NotFound)
+        })
+        .await
+    }
 
-            Ok(Project::load(conn)?)
+    /// Replaces the default project, logged as `actor`'s doing (`project.updated`). The payload is resolved
+    /// (validated) first — an invalid one is a conflict and changes nothing; a name left out keeps the current one.
+    /// A database with no project gets it as its first. Applies without a restart: the daemon's running copy is
+    /// swapped by the caller when this returns.
+    pub async fn replace_project(&self, actor: Actor, payload: ProjectPayload) -> Result<Project, StoreError> {
+        let keeps_name = !payload.has_name();
+        let project = payload
+            .resolve()
+            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+
+        self.run(move |conn, hub| projects::replace(conn, hub, actor, None, project, keeps_name))
+            .await
+    }
+
+    /// Replaces the project `id`, logged as `actor`'s doing (`project.updated` with the fields that changed). As
+    /// [`Self::create_project`] it needs a `repo` on the plain forge; a name left out keeps the current one. A
+    /// missing project is [`StoreError::NotFound`].
+    pub async fn replace_project_by_id(
+        &self,
+        actor: Actor,
+        id: i64,
+        payload: ProjectPayload,
+    ) -> Result<Project, StoreError> {
+        let keeps_name = !payload.has_name();
+        let project = payload
+            .resolve_listed()
+            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+
+        self.run(move |conn, hub| projects::replace(conn, hub, actor, Some(id), project, keeps_name))
+            .await
+    }
+
+    /// Deletes the project `id`, logged as `actor`'s doing (`project.deleted`). A project that tickets belong to is
+    /// a [`StoreError::Conflict`]; a missing one is [`StoreError::NotFound`].
+    pub async fn delete_project(&self, actor: Actor, id: i64) -> Result<(), StoreError> {
+        self.run(move |conn, hub| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+            let project = Project::load_by_id(&tx, id)?.ok_or(StoreError::NotFound)?;
+            let tickets: i64 = tx.query_row("SELECT COUNT(*) FROM tickets WHERE project_id = ?1", [id], |row| {
+                row.get(0)
+            })?;
+
+            if tickets > 0 {
+                return Err(StoreError::Conflict(format!(
+                    "the project `{}` has {tickets} ticket(s); move or finish them first",
+                    project.name
+                )));
+            }
+
+            tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+
+            let activity = activity::insert(
+                &tx,
+                now_millis(),
+                &NewActivity {
+                    actor,
+                    ticket_id: None,
+                    kind: "project.deleted",
+                    station: None,
+                    round: None,
+                    summary: format!("Deleted the project `{}`", project.name),
+                    data: json!({ "id": id, "name": project.name }),
+                },
+            )?;
+
+            tx.commit()?;
+
+            hub.publish(ActivityEvent { activity, ticket: None });
+
+            Ok(())
         })
         .await
     }

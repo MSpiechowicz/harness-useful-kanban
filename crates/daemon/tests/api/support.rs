@@ -45,6 +45,12 @@ impl Daemon {
             harness_useful_kanban::project::Project::default(),
         )
         .unwrap();
+
+        // The daemon runs with the projects its database holds, as `serve` starts it.
+        let projects = harness_useful_kanban::project::Project::load_all(
+            &harness_useful_kanban::db::open(&dir.path().join("kanban.sqlite3")).unwrap(),
+        )
+        .unwrap();
         let state = tweak(
             AppState::new(
                 store,
@@ -52,6 +58,7 @@ impl Daemon {
                 "127.0.0.1:4327".parse().unwrap(),
                 Shutdown::new(),
             )
+            .with_projects(projects)
             .with_data_dir(dir.path().to_path_buf())
             .with_database(harness_useful_kanban::db::Backend::Local(
                 dir.path().join("kanban.sqlite3"),

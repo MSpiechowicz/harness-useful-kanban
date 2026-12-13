@@ -292,6 +292,24 @@ Milestones follow [design.md](design.md) section 15.
       Docker Desktop or on the bridge gateway with a plain engine. Tests: `docker.rs`/`git.rs`/`relay.rs` unit tests
       (marker tests for the commondir and config.worktree escapes), e2e with the fake docker, and the opt-in real
       container test `crates/runner/tests/docker.rs` (`HARNESS_KANBAN_DOCKER_TESTS=1`)
+- [x] Several projects, one per ticket, and forge repositories the runner clones (WS, design 10/11). Delivered
+      2026-12-13: migration 022 turns the single `project` row into a `projects` table (the old row becomes project
+      1, existing tickets move into it) and adds `tickets.project_id`; `/api/projects` CRUD (`project.created/
+      updated/deleted` activity), `project` on tickets (REST, MCP `ticket_create`, new MCP `project_list`), a forge
+      per project in the daemon (PRs, polling, webhooks by any matching project secret). An API-forge project without
+      `repo` is a clone project: `job.start` carries `clone {url, key, base_branch, token, token_user, push}`, the
+      runner keeps a bare clone per key under `.repos/`, fetches under a per-key lock, starts from
+      `origin/<base_branch>` or the remote's `kanban/<id>` (fast-forwarding its own copy when the remote is ahead),
+      and pushes the branch itself without force; the token travels only in the env of its fetch/push. Settings →
+      Projects lists and edits projects; the new-ticket form and cards show the project with 2+ projects. Tests:
+      `tests/api/projects.rs`, runner `git::clone` tests (offline `file://` remotes behind
+      `HARNESS_KANBAN_ALLOW_FILE_REMOTES=1`), migration-22 tests (SQLite; the PostgreSQL dialect checked by hand on
+      PostgreSQL 17 with a populated schema), web tests
+- [ ] Projects: a clone-project end-to-end test through the daemon (the daemon derives https URLs only, so the e2e
+      crate cannot point it at a local remote yet); a runner on protocol 1.0 ignores `clone` and fails the job on the
+      empty `repo` — refuse clone jobs to old runners at claim time
+- [ ] Projects: `[[projects]]` in the config file (only the default `[project]` is seeded today); plain-forge
+      projects still need a checkout on the daemon's machine (merge happens there)
 - [ ] CLI images: publish to ghcr, images for the other CLIs, the scheduled CLI-bump workflow, a CI job that builds
       the image and runs the real-container test (design 14)
 - [ ] Docker jobs: the agent reaches the board's MCP only by `curl` (the board is named in the prompt, not in

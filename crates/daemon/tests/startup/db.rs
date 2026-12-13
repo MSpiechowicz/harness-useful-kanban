@@ -141,7 +141,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 21);
+    assert_eq!(db::supported_version(), 22);
 }
 
 #[test]
@@ -904,25 +904,22 @@ fn migration_seventeen_creates_the_project_table_and_keeps_the_tickets() {
         (),
     )
     .unwrap();
-    old.pragma_update(None, "user_version", 16).unwrap();
-    drop(old);
+    old.execute_batch(include_str!("../../src/db/migrations/017_project.sql"))
+        .unwrap();
 
-    let conn = db::open(&path).unwrap();
-    assert_eq!(user_version(&conn), db::supported_version());
-
-    // The project table is there and empty (Store::open seeds it from the config file), holding one row at a time.
-    let rows: i64 = conn
+    // The project table is there and empty, holding one row at a time (migration 022 replaces it later).
+    let rows: i64 = old
         .query_row("SELECT COUNT(*) FROM project", (), |row| row.get(0))
         .unwrap();
     assert_eq!(rows, 0);
-    conn.execute(
+    old.execute(
         "INSERT INTO project (id, repo, base_ref, remote, base_branch, secrets, forge)
          VALUES (1, '/work/app', 'HEAD', 'origin', 'main', '[\"env://APP_KEY\"]', '\"plain\"')",
         (),
     )
     .unwrap();
     assert!(
-        conn.execute(
+        old.execute(
             "INSERT INTO project (id, base_ref, remote, base_branch, secrets, forge)
              VALUES (2, 'HEAD', 'origin', 'main', '[]', '\"plain\"')",
             (),
@@ -931,7 +928,7 @@ fn migration_seventeen_creates_the_project_table_and_keeps_the_tickets() {
         "only one project row"
     );
     assert!(
-        conn.execute(
+        old.execute(
             "INSERT INTO project (id, base_ref, remote, base_branch, secrets, forge)
              VALUES (1, 'HEAD', 'origin', 'main', 'not json', '\"plain\"') ON CONFLICT(id) DO UPDATE SET secrets = excluded.secrets",
             (),
@@ -939,6 +936,12 @@ fn migration_seventeen_creates_the_project_table_and_keeps_the_tickets() {
         .is_err(),
         "secrets must be JSON"
     );
+    old.pragma_update(None, "user_version", 17).unwrap();
+    drop(old);
+
+    // Migrating on keeps the ticket (and, through 022, moves the row into `projects`).
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
 
     let title: String = conn
         .query_row("SELECT title FROM tickets WHERE id = 1", (), |row| row.get(0))
@@ -1198,4 +1201,158 @@ fn migration_twenty_one_adds_the_users_table_and_the_sessions_user_column() {
         )
         .is_err()
     );
+}
+
+/// A database at version 21 holding two tickets, and `project` rows as given (`id`, `repo`, `forge` JSON).
+fn version_twenty_one(path: &std::path::Path, project: Option<(&str, &str)>) {
+    let old = RawConnection::open(path).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/001_init.sql"),
+        include_str!("../../src/db/migrations/002_sessions.sql"),
+        include_str!("../../src/db/migrations/003_jobs.sql"),
+        include_str!("../../src/db/migrations/004_runner.sql"),
+        include_str!("../../src/db/migrations/005_agent.sql"),
+        include_str!("../../src/db/migrations/006_spec.sql"),
+        include_str!("../../src/db/migrations/007_stations.sql"),
+        include_str!("../../src/db/migrations/008_route.sql"),
+        include_str!("../../src/db/migrations/009_roles.sql"),
+        include_str!("../../src/db/migrations/010_squad.sql"),
+        include_str!("../../src/db/migrations/011_labels.sql"),
+        include_str!("../../src/db/migrations/012_limits.sql"),
+        include_str!("../../src/db/migrations/013_job_tokens.sql"),
+        include_str!("../../src/db/migrations/014_env.sql"),
+        include_str!("../../src/db/migrations/015_prs.sql"),
+        include_str!("../../src/db/migrations/016_comments.sql"),
+        include_str!("../../src/db/migrations/017_project.sql"),
+        include_str!("../../src/db/migrations/018_usage.sql"),
+        include_str!("../../src/db/migrations/019_runner.sql"),
+        include_str!("../../src/db/migrations/020_retention.sql"),
+        include_str!("../../src/db/migrations/021_users.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('One', 'dev', 1, 1), ('Two', 'done', 2, 2)",
+        (),
+    )
+    .unwrap();
+
+    if let Some((repo, forge)) = project {
+        old.execute(
+            "INSERT INTO project (id, repo, base_ref, remote, base_branch, secrets, forge)
+             VALUES (1, nullif(?1, ''), 'HEAD', 'origin', 'trunk', '[\"env://APP_KEY\"]', ?2)",
+            rusqlite::params![repo, forge],
+        )
+        .unwrap();
+    }
+
+    old.pragma_update(None, "user_version", 21).unwrap();
+}
+
+#[test]
+fn migration_twenty_two_turns_the_project_row_into_project_one_and_files_the_tickets_under_it() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    version_twenty_one(
+        &path,
+        Some((
+            "/work/app/",
+            r#"{"GitHub":{"slug":"me/app","token":"env://GH","api":"https://api.github.com","reviewers":[],"webhook_secret":null}}"#,
+        )),
+    );
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    // The row kept its settings and took the forge slug as its name.
+    let (id, name, repo, base_branch, secrets): (i64, String, Option<String>, String, String) = conn
+        .query_row("SELECT id, name, repo, base_branch, secrets FROM projects", (), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        })
+        .unwrap();
+    assert_eq!(id, 1);
+    assert_eq!(name, "me/app");
+    assert_eq!(repo.as_deref(), Some("/work/app/"));
+    assert_eq!(base_branch, "trunk");
+    assert_eq!(secrets, r#"["env://APP_KEY"]"#);
+
+    // The old table is gone, both tickets belong to project 1, and the next project gets id 2.
+    assert!(
+        conn.query_row("SELECT COUNT(*) FROM project", (), |row| row.get::<i64>(0))
+            .is_err()
+    );
+    let filed: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tickets WHERE project_id = 1", (), |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(filed, 2);
+
+    conn.execute(
+        "INSERT INTO projects (name, base_ref, remote, base_branch, secrets, forge, created_at)
+         VALUES ('second', 'HEAD', 'origin', 'main', '[]', '\"Plain\"', 1)",
+        (),
+    )
+    .unwrap();
+    assert_eq!(conn.last_insert_rowid(), 2);
+
+    // Names are unique, and a ticket cannot point at a project that is not there.
+    assert!(
+        conn.execute(
+            "INSERT INTO projects (name, base_ref, remote, base_branch, secrets, forge, created_at)
+             VALUES ('second', 'HEAD', 'origin', 'main', '[]', '\"Plain\"', 1)",
+            (),
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute("UPDATE tickets SET project_id = 99 WHERE id = 1", ())
+            .is_err()
+    );
+}
+
+#[test]
+fn migration_twenty_two_names_a_plain_project_after_its_folder_and_an_empty_one_default() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+    version_twenty_one(&path, Some(("/work/my-app", r#""Plain""#)));
+
+    let conn = db::open(&path).unwrap();
+    let name: String = conn
+        .query_row("SELECT name FROM projects", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(name, "my-app");
+
+    // A plain project with no repo has neither a slug nor a folder.
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+    version_twenty_one(&path, Some(("", r#""Plain""#)));
+
+    let conn = db::open(&path).unwrap();
+    let name: String = conn
+        .query_row("SELECT name FROM projects", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(name, "default");
+}
+
+#[test]
+fn migration_twenty_two_without_a_project_row_leaves_the_tickets_unfiled() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+    version_twenty_one(&path, None);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    let projects: i64 = conn
+        .query_row("SELECT COUNT(*) FROM projects", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(projects, 0);
+    let unfiled: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tickets WHERE project_id IS NULL", (), |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(unfiled, 2);
 }

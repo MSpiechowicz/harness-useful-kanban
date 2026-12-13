@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { board } from '$lib/stores/board.svelte';
 import { boardFilter } from '$lib/stores/boardFilter.svelte';
 import { preferences } from '$lib/stores/preferences.svelte';
-import { badge, job, jsonResponse, preferences as preferencesFixture, snapshot, ticket } from '$lib/testing/fixtures';
+import { projects } from '$lib/stores/projects.svelte';
+import { badge, job, jsonResponse, preferences as preferencesFixture, project, snapshot, ticket } from '$lib/testing/fixtures';
 
 import Board from './Board.svelte';
 import { nextTicketId } from './boardNavigation';
@@ -24,6 +25,7 @@ beforeEach(async () => {
 afterEach(() => {
   board.reset();
   boardFilter.query = '';
+  projects.reset();
   preferences.resetColumns();
   preferences.error = null;
   vi.unstubAllGlobals();
@@ -220,6 +222,21 @@ describe('Board', () => {
 
     expect(card(3).querySelector('[data-icon]')).toHaveAttribute('data-icon', 'circle-play');
     expect(card(3).querySelector('[data-icon]')).toHaveAttribute('data-color', 'blue');
+  });
+
+  it('names the project on a card only when the board has several projects', () => {
+    board.upsert(ticket(1, 'backlog', { project: 2, updated_at: '2026-12-07T11:00:00Z' }));
+    projects.set([project(1, { name: 'app' })]);
+    const { unmount } = render(Board);
+
+    expect(card(1)).not.toHaveTextContent('docs');
+
+    unmount();
+    projects.set([project(1, { name: 'app' }), project(2, { name: 'docs' })]);
+    render(Board);
+
+    expect(card(1)).toHaveTextContent('docs');
+    expect(card(2)).not.toHaveTextContent('app');
   });
 
   it('shows the job role and state on a card that has a job, and nothing on one that has none', () => {

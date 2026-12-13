@@ -91,6 +91,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
         env: child_env(&settings.env),
         board_url: settings.daemon.http_url(),
         relay: tokio::sync::OnceCell::new(),
+        repos: crate::git::RepoLocks::default(),
     });
 
     // Agents an earlier runner left running when it died without cleaning up.

@@ -12,6 +12,7 @@ mod job_events;
 mod jobs;
 mod mcp;
 mod project;
+mod projects;
 mod runner;
 mod squad;
 mod support;

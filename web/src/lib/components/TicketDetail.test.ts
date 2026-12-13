@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Activity, Comment, Job, StationId, Ticket } from '$lib/api/types';
 import { board } from '$lib/stores/board.svelte';
-import { activity, badge, comment, job, jsonResponse, snapshot, ticket } from '$lib/testing/fixtures';
+import { projects } from '$lib/stores/projects.svelte';
+import { activity, badge, comment, job, jsonResponse, project, snapshot, ticket } from '$lib/testing/fixtures';
 
 import TicketDetail from './TicketDetail.svelte';
 
@@ -49,6 +50,7 @@ afterEach(() => {
   // Unmount first: resetting the board would otherwise re-run the panel's loads against the real fetch.
   cleanup();
   board.reset();
+  projects.reset();
   vi.unstubAllGlobals();
 });
 
@@ -423,5 +425,49 @@ describe('TicketDetail page', () => {
     board.status = 'live';
 
     expect(await screen.findByText('Missed while offline')).toBeInTheDocument();
+  });
+});
+
+describe('TicketDetail project', () => {
+  function stubProjectTicket() {
+    const current = ticket(1, 'dev', { project: 2 });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) => {
+        if (path.includes('/comments')) {
+          return jsonResponse({ items: [], next_after: null });
+        }
+        if (path.startsWith('/api/jobs?')) {
+          return jsonResponse({ items: [], next_before: null });
+        }
+        if (path.endsWith('/activity')) {
+          return jsonResponse({ items: [], next_before: null });
+        }
+
+        return jsonResponse({ ...current, description: '', spec: '', acceptance: '', route: [], created_at: current.updated_at });
+      }),
+    );
+    board.stations = snapshot([current]).stations;
+  }
+
+  it('names the project in the header when the board has several projects', async () => {
+    stubProjectTicket();
+    projects.set([project(1, { name: 'app' }), project(2, { name: 'docs' })]);
+    open();
+
+    const header = (await screen.findByRole('heading', { level: 1 })).closest('header')!;
+
+    expect(header).toHaveTextContent('docs');
+  });
+
+  it('does not name the project when there is only one', async () => {
+    stubProjectTicket();
+    projects.set([project(2, { name: 'docs' })]);
+    open();
+
+    const header = (await screen.findByRole('heading', { level: 1 })).closest('header')!;
+
+    expect(header).not.toHaveTextContent('docs');
   });
 });

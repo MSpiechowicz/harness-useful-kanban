@@ -2,12 +2,11 @@
   import LogOut from '@lucide/svelte/icons/log-out';
   import Plus from '@lucide/svelte/icons/plus';
   import Settings from '@lucide/svelte/icons/settings';
-  import { onMount } from 'svelte';
 
-  import { api } from '$lib/api/client';
   import mark from '$lib/brand/mark.svg';
   import type { ProjectInfo } from '$lib/api/types';
   import { board } from '$lib/stores/board.svelte';
+  import { projects } from '$lib/stores/projects.svelte';
   import { APPEARANCE_HREF, BOARD_HREF } from '$lib/stores/route.svelte';
   import { session } from '$lib/stores/session.svelte';
 
@@ -15,9 +14,18 @@
 
   let { onNewTicket }: { onNewTicket: () => void } = $props();
 
-  let projectName = $state(FALLBACK_NAME);
+  // One project: it names the board, by its forge slug, else the last segment of its repository path. With several
+  // there is no single name to show, so the board keeps the product name and says how many projects it holds.
+  const title = $derived.by(() => {
+    const [only] = projects.list;
 
-  // The project the daemon serves: the forge slug, else the last segment of the repository path.
+    if (projects.list.length !== 1) {
+      return FALLBACK_NAME;
+    }
+
+    return nameOf(only);
+  });
+
   function nameOf(info: Partial<ProjectInfo>): string {
     if (info.slug) {
       return info.slug;
@@ -27,19 +35,15 @@
 
     return basename ?? FALLBACK_NAME;
   }
-
-  onMount(() => {
-    void api
-      .project()
-      .then((info) => (projectName = nameOf(info)))
-      .catch(() => {});
-  });
 </script>
 
 <header class="flex h-top-bar shrink-0 items-center gap-3 border-b border-line px-gutter">
   <a href={BOARD_HREF} class="flex min-w-0 items-center gap-2.5 text-base font-semibold tracking-tight text-fg">
     <img src={mark} alt="" width="24" height="22" class="h-[22px] w-6 shrink-0" />
-    <span class="truncate">{projectName}</span>
+    <span class="truncate">{title}</span>
+    {#if projects.several}
+      <span class="chip shrink-0">{projects.list.length} projects</span>
+    {/if}
   </a>
 
   <div class="flex-1"></div>

@@ -102,10 +102,17 @@ pub struct JobStart {
     /// set nothing and the defaults apply.
     #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
     pub agent: AgentConfig,
-    /// The repository the job works in, an absolute path on the runner's machine.
+    /// The repository the job works in, an absolute path on the runner's machine. Empty when [`JobStart::clone`] is
+    /// set: the runner then works in its own clone.
     pub repo: String,
-    /// The ref the job's branch starts from when it does not exist yet.
+    /// The ref the job's branch starts from when it does not exist yet. With [`JobStart::clone`] the runner starts
+    /// from the remote's base branch instead.
     pub base_ref: String,
+    /// The forge repository the runner clones, fetches and pushes the job's branch to, for a project with no local
+    /// checkout. None: `repo` is a local path and nothing is pushed. Additive: an older daemon sends none, and an
+    /// older runner ignores it (and fails the job on the empty `repo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone: Option<RepoClone>,
     pub branch: String,
     /// The secret references the job's agent gets, as environment variable name to reference (design 9):
     /// `DATABASE_URL = "op://Dev/app-db/url"`. References only, never values — the runner resolves them with its
@@ -119,6 +126,28 @@ pub struct JobStart {
     /// sends none).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mcp_token: String,
+}
+
+/// A forge repository the runner keeps its own clone of (one per `key`, reused across jobs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoClone {
+    /// The `https://` URL to clone, fetch and push, with no credentials in it.
+    pub url: String,
+    /// A stable name for the runner's cached clone, like `github.com/owner/repo`: lowercase letters, digits, `.`,
+    /// `-`, `_` and `/` separators, no `..`.
+    pub key: String,
+    /// The branch jobs start from on the remote, like `main`.
+    pub base_branch: String,
+    /// A secret reference (`env://NAME`) to the forge token, resolved by the runner with its own access; empty for a
+    /// public repository that is only read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub token: String,
+    /// The user name the token goes with in HTTP basic auth (`x-access-token` for GitHub, `oauth2` for GitLab).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub token_user: String,
+    /// Push the job's branch to the remote when the job ends with a commit.
+    #[serde(default)]
+    pub push: bool,
 }
 
 /// What a whole run cost, as the CLI reports it (design 12: tokens, money, duration land in the activity log).
@@ -247,6 +276,7 @@ mod tests {
             agent: AgentConfig::default(),
             repo: "/work/app".to_owned(),
             base_ref: "HEAD".to_owned(),
+            clone: None,
             branch: "kanban/12".to_owned(),
             env: BTreeMap::new(),
             limits: Limits::default(),

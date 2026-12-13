@@ -14,7 +14,7 @@ use tokio::time::{sleep, timeout};
 use crate::claude::{self, Floor};
 use crate::docker;
 use crate::env::{Vars, job_env};
-use crate::git::{Cleanup, Worktree};
+use crate::git::{Cleanup, Remote, Worktree};
 use crate::lines::{Line, LineReader};
 use crate::process::Process;
 use crate::stream::{self, Finished, Item};
@@ -45,6 +45,8 @@ pub struct Shared {
     /// The relay docker jobs reach the board through, started with the first docker job (a failed start is tried
     /// again by the next one) and stopped when the runner drops this.
     pub relay: tokio::sync::OnceCell<Relayed>,
+    /// Which repositories a job is fetching and making its worktree from right now, for jobs on a forge repository.
+    pub repos: crate::git::RepoLocks,
 }
 
 /// The board relay of docker jobs and how a container names its host.
@@ -154,8 +156,8 @@ pub async fn run(
 
     // The job's secret references resolve on this runner, with its own access; a reference it cannot resolve
     // fails the job before the agent starts (design 9).
-    let secrets = match crate::secrets::resolve(&start.env, &shared.runner_env) {
-        Ok(secrets) => secrets,
+    let (secrets, remote) = match prepare(&shared, &start) {
+        Ok(prepared) => prepared,
         Err(message) => {
             let _ = tx.send(Out::Frame(RunnerMessage::Error { job_id, message })).await;
             let _ = tx.send(Out::Ended(job_id)).await;
@@ -177,7 +179,7 @@ pub async fn run(
                     secrets: secrets.clone(),
                 };
 
-                execute(&shared, &start, &secrets, &mut cancel, &reporter).await
+                execute(&shared, &start, remote.as_ref(), &secrets, &mut cancel, &reporter).await
             }
             Err(_) => Outcome::Failed("the runner is shutting down".to_owned()),
         },
@@ -207,6 +209,25 @@ pub async fn run(
     let _ = tx.send(Out::Ended(job_id)).await;
 }
 
+/// What a job needs resolved before it runs: its secrets, and for a job on a forge repository the remote with the
+/// token, which is masked in everything reported like the secrets are. A reference the runner cannot resolve, or a
+/// remote it refuses, is the job's failure.
+fn prepare(shared: &Shared, start: &JobStart) -> Result<(crate::secrets::Resolved, Option<Remote>), String> {
+    let mut secrets = crate::secrets::resolve(&start.env, &shared.runner_env)?;
+
+    let Some(clone) = &start.clone else {
+        return Ok((secrets, None));
+    };
+
+    let remote = Remote::new(clone, &shared.runner_env)?;
+
+    for value in remote.secrets() {
+        secrets.hide(value);
+    }
+
+    Ok((secrets, Some(remote)))
+}
+
 /// Completes when the job is cancelled; never when its connection handle is simply gone.
 async fn cancelled(cancel: &mut watch::Receiver<bool>) {
     if cancel.wait_for(|cancelled| *cancelled).await.is_err() {
@@ -217,22 +238,41 @@ async fn cancelled(cancel: &mut watch::Receiver<bool>) {
 async fn execute(
     shared: &Shared,
     start: &JobStart,
+    remote: Option<&Remote>,
     secrets: &crate::secrets::Resolved,
     cancel: &mut watch::Receiver<bool>,
     reporter: &Reporter,
 ) -> Outcome {
-    let worktree = match Worktree::add(
-        std::path::Path::new(&start.repo),
-        &shared.work_dir,
-        start.job_id,
-        &start.branch,
-        &start.base_ref,
-        &shared.env,
-    )
-    .await
-    {
+    // A job on a forge repository works in the runner's own clone of it, fetched now; any other in the local
+    // repository the daemon named.
+    let added = match remote {
+        Some(remote) => {
+            Worktree::add_clone(
+                remote,
+                &shared.repos,
+                &shared.work_dir,
+                start.job_id,
+                &start.branch,
+                &shared.env,
+            )
+            .await
+        }
+        None => {
+            Worktree::add(
+                std::path::Path::new(&start.repo),
+                &shared.work_dir,
+                start.job_id,
+                &start.branch,
+                &start.base_ref,
+                &shared.env,
+            )
+            .await
+        }
+    };
+
+    let worktree = match added {
         Ok(worktree) => worktree,
-        Err(message) => return Outcome::Failed(message),
+        Err(message) => return Outcome::Failed(secrets.mask(&message)),
     };
 
     let (agent, usage, config_worktree_existed) = run_agent(shared, start, secrets, &worktree, cancel, reporter).await;
@@ -243,9 +283,14 @@ async fn execute(
     }
 
     let head = worktree.head().await;
+
+    // A branch that is not on the remote when the job says it is done is not done.
+    let done = matches!(&agent, Agent::Finished(finished) if !finished.is_error) && head.is_ok();
+    let pushed = if done { worktree.push().await.err() } else { None };
+
     let cleanup = worktree.finish().await;
 
-    conclude(start, agent, head, &cleanup, secrets, usage)
+    conclude(start, agent, head, pushed, &cleanup, secrets, usage)
 }
 
 /// How the agent's run ended.
@@ -594,6 +639,7 @@ fn conclude(
     start: &JobStart,
     agent: Agent,
     head: Result<String, String>,
+    push_error: Option<String>,
     cleanup: &Cleanup,
     secrets: &crate::secrets::Resolved,
     usage: Option<Usage>,
@@ -631,14 +677,15 @@ fn conclude(
             Outcome::Failed(with_note(cut(&message, MAX_SUMMARY_BYTES)))
         }
         Agent::Finished(finished) if finished.is_error => Outcome::Failed(with_note(finished.text)),
-        Agent::Finished(finished) => match head {
-            Ok(head) => Outcome::Done {
+        Agent::Finished(finished) => match (head, push_error) {
+            (Ok(_), Some(message)) => Outcome::Failed(with_note(message)),
+            (Ok(head), None) => Outcome::Done {
                 branch: start.branch.clone(),
                 head,
                 summary: with_note(finished.text),
                 usage,
             },
-            Err(message) => Outcome::Failed(with_note(message)),
+            (Err(message), _) => Outcome::Failed(with_note(message)),
         },
     }
 }
@@ -670,6 +717,7 @@ mod tests {
             agent: harness_useful_kanban_protocol::AgentConfig::default(),
             repo: "/work/app".to_owned(),
             base_ref: "main".to_owned(),
+            clone: None,
             branch: "kanban/1".to_owned(),
             env: std::collections::BTreeMap::new(),
             limits: Limits::default(),
@@ -696,6 +744,7 @@ mod tests {
                 &start(),
                 agent,
                 Ok("abc".to_owned()),
+                None,
                 &Cleanup::Removed,
                 &secrets(),
                 None
@@ -710,13 +759,44 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_push_turns_a_finished_job_into_a_failure_with_the_token_masked_and_the_note() {
+        let mut secrets = secrets();
+
+        secrets.hide("ghp_supersecret");
+
+        let agent = Agent::Finished(Finished {
+            is_error: false,
+            text: "All done.".to_owned(),
+        });
+
+        let outcome = conclude(
+            &start(),
+            agent,
+            Ok("abc".to_owned()),
+            Some("pushing kanban/1 to https://forge failed: denied for ghp_supersecret".to_owned()),
+            &kept(),
+            &secrets,
+            None,
+        );
+
+        let Outcome::Failed(message) = outcome else {
+            panic!("not failed");
+        };
+
+        assert!(message.starts_with("pushing kanban/1 to https://forge failed: denied for ***"));
+        assert!(!message.contains("ghp_supersecret"));
+        assert!(message.contains("uncommitted changes"));
+    }
+
+    #[test]
     fn a_kept_worktree_is_named_in_the_summary() {
         let agent = Agent::Finished(Finished {
             is_error: false,
             text: "All done.".to_owned(),
         });
 
-        let Outcome::Done { summary, .. } = conclude(&start(), agent, Ok("abc".to_owned()), &kept(), &secrets(), None)
+        let Outcome::Done { summary, .. } =
+            conclude(&start(), agent, Ok("abc".to_owned()), None, &kept(), &secrets(), None)
         else {
             panic!("not done");
         };
@@ -738,6 +818,7 @@ mod tests {
                 &start(),
                 agent,
                 Ok("abc".to_owned()),
+                None,
                 &Cleanup::Removed,
                 &secrets(),
                 None
@@ -757,6 +838,7 @@ mod tests {
             &start(),
             agent,
             Ok("abc".to_owned()),
+            None,
             &Cleanup::Removed,
             &secrets(),
             None,
@@ -778,6 +860,7 @@ mod tests {
                     limit: 0.5
                 },
                 Ok("abc".to_owned()),
+                None,
                 &Cleanup::Removed,
                 &secrets(),
                 None
@@ -793,6 +876,7 @@ mod tests {
                 &start(),
                 Agent::TimedOut,
                 Err("x".to_owned()),
+                None,
                 &Cleanup::Removed,
                 &secrets(),
                 None
@@ -804,6 +888,7 @@ mod tests {
                 &start(),
                 Agent::Cancelled,
                 Err("x".to_owned()),
+                None,
                 &Cleanup::Removed,
                 &secrets(),
                 None

@@ -436,7 +436,7 @@ async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has(
 }
 
 #[tokio::test]
-async fn the_server_offers_exactly_the_twenty_board_tools() {
+async fn the_server_offers_exactly_the_twenty_one_board_tools() {
     let daemon = Daemon::new();
 
     let reply = send(&daemon, "tools/list", json!({})).await;
@@ -452,6 +452,7 @@ async fn the_server_offers_exactly_the_twenty_board_tools() {
             "job_cancel",
             "job_dispatch",
             "job_list",
+            "project_list",
             "secret_list",
             "secret_request",
             "task_answer",
@@ -482,6 +483,7 @@ async fn the_server_offers_exactly_the_twenty_board_tools() {
     assert_eq!(by_name("secret_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("ticket_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("job_list")["annotations"]["readOnlyHint"], true);
+    assert_eq!(by_name("project_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("ticket_move")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_route")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_spec")["annotations"]["idempotentHint"], true);
@@ -1509,6 +1511,142 @@ async fn task_done_without_a_head_reads_the_branch_in_the_project_repository() {
 }
 
 #[tokio::test]
+async fn project_list_shows_every_project_and_which_ones_the_runner_clones() {
+    let daemon = Daemon::new();
+    let repo = tempfile::TempDir::new().unwrap();
+    daemon
+        .state
+        .create_project(
+            Actor::User,
+            serde_json::from_value(json!({ "name": "Local", "repo": repo.path().display().to_string() })).unwrap(),
+        )
+        .await
+        .unwrap();
+    daemon
+        .state
+        .create_project(
+            Actor::User,
+            serde_json::from_value(json!({
+                "name": "Cloned", "forge": "gitlab", "slug": "group/app", "token": "env://T", "base_branch": "trunk"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let list = parsed(&call(&daemon, "project_list", json!({})).await);
+
+    assert_eq!(
+        list,
+        json!([
+            { "id": 1, "name": "default", "forge": "plain", "base_branch": "main", "clone": false },
+            {
+                "id": 2, "name": "Local", "forge": "plain", "base_branch": "main", "clone": false,
+                "repo": repo.path().display().to_string()
+            },
+            {
+                "id": 3, "name": "Cloned", "forge": "gitlab", "slug": "group/app", "base_branch": "trunk",
+                "clone": true
+            }
+        ])
+    );
+}
+
+#[tokio::test]
+async fn ticket_create_takes_a_project_and_the_tickets_carry_it() {
+    let daemon = Daemon::new();
+    daemon
+        .state
+        .create_project(
+            Actor::User,
+            serde_json::from_value(json!({
+                "name": "Cloned", "forge": "github", "slug": "o/r", "token": "env://T"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // Left out: the default project.
+    let plain = parsed(&call(&daemon, "ticket_create", json!({ "title": "Plain" })).await);
+    assert_eq!(plain["project"], 1);
+
+    let chosen = parsed(&call(&daemon, "ticket_create", json!({ "title": "Chosen", "project": 2 })).await);
+    assert_eq!(chosen["project"], 2);
+    assert_eq!(
+        parsed(&call(&daemon, "ticket_get", json!({ "id": 2 })).await)["project"],
+        2
+    );
+
+    let listed = parsed(&call(&daemon, "ticket_list", json!({})).await);
+    let projects: Vec<&Value> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|ticket| &ticket["project"])
+        .collect();
+    assert_eq!(projects, [&json!(1), &json!(2)]);
+
+    // An unknown project is refused and no ticket is made.
+    assert_refused(
+        &call(&daemon, "ticket_create", json!({ "title": "Lost", "project": 99 })).await,
+        "project 99 does not exist; see project_list",
+    );
+    assert_eq!(
+        parsed(&call(&daemon, "ticket_list", json!({})).await)["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn task_done_without_a_head_on_a_clone_project_asks_for_one() {
+    let daemon = Daemon::new();
+    daemon
+        .state
+        .create_project(
+            Actor::User,
+            serde_json::from_value(json!({
+                "name": "Cloned", "forge": "github", "slug": "o/r", "token": "env://T"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    parsed(&call(&daemon, "ticket_create", json!({ "title": "T", "project": 2 })).await);
+    walk_to(&daemon, 1, "dev").await;
+    parsed(&call(&daemon, "job_dispatch", json!({ "ticket": 1 })).await);
+    daemon
+        .state
+        .store
+        .claim_next(
+            &harness_useful_kanban::squad::Harness::ALL,
+            &[harness_useful_kanban_protocol::RuntimeKind::Process],
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+
+    let refused = call(&daemon, "task_done", json!({ "job": 1, "summary": "Done." })).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(text(&refused).contains("give `head`"), "{}", text(&refused));
+
+    // With a head the job finishes as always.
+    let done = parsed(
+        &call(
+            &daemon,
+            "task_done",
+            json!({ "job": 1, "summary": "Done.", "head": "0123456789abcdef0123456789abcdef01234567" }),
+        )
+        .await,
+    );
+    assert_eq!(done["state"], "done");
+}
+
+#[tokio::test]
 async fn secret_list_returns_the_declared_names_and_nothing_else() {
     use harness_useful_kanban::project::Project;
     use harness_useful_kanban::squad::Squad;
@@ -1841,6 +1979,7 @@ async fn a_job_token_calls_only_its_own_jobs_task_tools() {
         ("secret_request", json!({ "name": "op://x/y/z" })),
         ("job_dispatch", json!({ "ticket": 1 })),
         ("job_list", json!({})),
+        ("project_list", json!({})),
         ("job_cancel", json!({ "job": other })),
         ("activity_list", json!({})),
         ("ticket_comment", json!({ "id": 1, "body": "no" })),

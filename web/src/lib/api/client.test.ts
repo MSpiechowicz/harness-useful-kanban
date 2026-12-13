@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { comment, job, jsonResponse, preferences, snapshot } from '$lib/testing/fixtures';
+import { comment, job, jsonResponse, preferences, project, snapshot } from '$lib/testing/fixtures';
 import { session } from '$lib/stores/session.svelte';
 
 import { api, UnauthorizedError } from './client';
@@ -127,5 +127,52 @@ describe('api client', () => {
     const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(init!.body as string));
 
     expect(bodies).toEqual([{ theme: 'light' }, { theme: 'light', columns: { dev: { icon: 'eye', color: 'blue' } } }]);
+  });
+
+  it('reads and writes projects through /api/projects, with the CSRF header on changes only', async () => {
+    const fetchMock = vi.fn(async (_path: string, init?: RequestInit) =>
+      init?.method === 'DELETE' ? new Response(null, { status: 204 }) : jsonResponse(init?.method === 'GET' ? [project(1)] : project(2), 200),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await api.projects()).toEqual([project(1)]);
+    await api.projectById(2);
+    await api.createProject({ name: 'docs', repo: '/home/me/docs' });
+    await api.updateProject(2, { name: 'docs2', repo: '/home/me/docs' });
+    await expect(api.deleteProject(2)).resolves.toBeUndefined();
+
+    const calls = fetchMock.mock.calls.map(([path, init]) => [path, init!.method, init!.body, init!.headers]);
+
+    expect(calls.map(([path, method]) => `${method} ${path}`)).toEqual([
+      'GET /api/projects',
+      'GET /api/projects/2',
+      'POST /api/projects',
+      'PUT /api/projects/2',
+      'DELETE /api/projects/2',
+    ]);
+    expect(JSON.parse(calls[2][2] as string)).toEqual({ name: 'docs', repo: '/home/me/docs' });
+    expect(JSON.parse(calls[3][2] as string)).toEqual({ name: 'docs2', repo: '/home/me/docs' });
+    expect(calls[0][3]).not.toHaveProperty('X-Harness-Kanban');
+    for (const call of calls.slice(2)) {
+      expect(call[3]).toHaveProperty('X-Harness-Kanban', '1');
+    }
+  });
+
+  it('surfaces the 409 message of deleting a project that tickets use', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'conflict', message: 'used by 2 tickets' }, 409)));
+
+    await expect(api.deleteProject(1)).rejects.toMatchObject({ status: 409, message: 'used by 2 tickets' });
+  });
+
+  it('creates a ticket with the project only when one is given', async () => {
+    const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) => jsonResponse({}, 201));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api.createTicket('A', 'details', 3);
+    await api.createTicket('B');
+
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(init!.body as string));
+
+    expect(bodies).toEqual([{ title: 'A', description: 'details', project: 3 }, { title: 'B' }]);
   });
 });

@@ -12,11 +12,11 @@ use crate::model::{ActivityEvent, Board, BoardStation, JobBadge, JobState, PrBad
 use crate::squad::Squad;
 
 /// The columns [`summary_from_row`] reads, from `tickets t` with [`SUMMARY_JOIN`]: the ticket, then the badge of its
-/// newest job at its current station in its current round, then its PR on a forge, when one is open.
-pub(super) const SUMMARY_COLUMNS: &str = "t.id, t.title, t.station, t.round, t.updated_at, j.id, j.station, j.round, j.attempt, j.role, j.seat, j.state, p.number, p.url";
+/// newest job at its current station in its current round, then its PR on a forge, when one is open, then its project.
+pub(super) const SUMMARY_COLUMNS: &str = "t.id, t.title, t.station, t.round, t.updated_at, j.id, j.station, j.round, j.attempt, j.role, j.seat, j.state, p.number, p.url, t.project_id";
 
 /// How many columns [`SUMMARY_COLUMNS`] has.
-const SUMMARY_WIDTH: usize = 14;
+const SUMMARY_WIDTH: usize = 15;
 
 /// Joins the job whose badge a card shows: the newest at the ticket's current station in its current round, in any
 /// state. A ticket that moved to another station shows none, and so does one that bounced back to dev into a new
@@ -39,20 +39,36 @@ pub(super) struct Moved {
     pub events: Vec<ActivityEvent>,
 }
 
-/// Inserts a ticket in the backlog and logs `ticket.created`.
+/// Inserts a ticket in the backlog and logs `ticket.created`. The ticket belongs to `project`, or to the default
+/// project (the lowest id) when none is named, or to none when the board has no project yet. A `project` that does
+/// not exist is [`StoreError::NotFound`].
 pub(super) fn create(
     conn: &mut Connection,
     actor: Actor,
     title: &str,
     description: &str,
+    project: Option<i64>,
     now: i64,
 ) -> Result<Created, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
+    let project_id: Option<i64> = match project {
+        Some(id) => {
+            let known: i64 = tx.query_row("SELECT COUNT(*) FROM projects WHERE id = ?1", [id], |row| row.get(0))?;
+
+            if known == 0 {
+                return Err(StoreError::NotFound);
+            }
+
+            Some(id)
+        }
+        None => tx.query_row("SELECT MIN(id) FROM projects", (), |row| row.get(0))?,
+    };
+
     tx.execute(
-        "INSERT INTO tickets (title, description, station, round, created_at, updated_at)
-         VALUES (?1, ?2, 'backlog', 0, ?3, ?3)",
-        params![title, description, now],
+        "INSERT INTO tickets (title, description, station, round, project_id, created_at, updated_at)
+         VALUES (?1, ?2, 'backlog', 0, ?4, ?3, ?3)",
+        params![title, description, now, project_id],
     )?;
     let id = tx.last_insert_rowid();
 
@@ -521,6 +537,7 @@ pub(super) fn summary_from_row(row: &Row<'_>, offset: usize) -> crate::db::Resul
         updated_at: rfc3339(row.get(offset + 4)?),
         job: badge_from_row(row, offset + 5, id)?,
         pr: pr_from_row(row, offset + 12),
+        project: row.get(offset + 14)?,
     })
 }
 

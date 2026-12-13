@@ -1,39 +1,42 @@
 import { render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { jsonResponse } from '$lib/testing/fixtures';
+import { projects } from '$lib/stores/projects.svelte';
+import { project } from '$lib/testing/fixtures';
 
 import TopBar from './TopBar.svelte';
 
-const project = { repo: null, base_ref: 'main', remote: 'origin', base_branch: 'main', secrets: [], forge: 'plain' };
-
-function stubProject(info: Record<string, unknown>): void {
-  vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ...project, ...info })));
-}
-
 afterEach(() => {
+  projects.reset();
   vi.unstubAllGlobals();
 });
 
 describe('TopBar', () => {
-  it('names the project by its forge slug', async () => {
-    stubProject({ repo: '/home/me/code/kanban', slug: 'acme/widgets', forge: 'github' });
+  it('names a single project by its forge slug', () => {
+    projects.set([project(1, { repo: '/home/me/code/kanban', slug: 'acme/widgets', forge: 'github' })]);
     render(TopBar, { onNewTicket: vi.fn() });
 
-    expect(await screen.findByRole('link', { name: 'acme/widgets' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'acme/widgets' })).toBeInTheDocument();
   });
 
-  it('names the project by the last segment of its repository path without a slug', async () => {
-    stubProject({ repo: '/home/me/code/kanban/' });
+  it('names a single project by the last segment of its repository path without a slug', () => {
+    projects.set([project(1, { repo: '/home/me/code/kanban/' })]);
     render(TopBar, { onNewTicket: vi.fn() });
 
-    expect(await screen.findByRole('link', { name: 'kanban' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'kanban' })).toBeInTheDocument();
   });
 
-  it('falls back to the product name when the project is unknown or unreachable', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'unauthorized', message: 'no' }, 401)));
+  it('falls back to the product name when the projects are unknown', () => {
     render(TopBar, { onNewTicket: vi.fn() });
 
-    expect(await screen.findByRole('link', { name: 'harness-useful-kanban' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'harness-useful-kanban' })).toBeInTheDocument();
+  });
+
+  it('shows the product name and the project count when there are several projects', () => {
+    projects.set([project(1, { slug: 'acme/widgets', forge: 'github' }), project(2, { repo: '/home/me/code/kanban' })]);
+    render(TopBar, { onNewTicket: vi.fn() });
+
+    expect(screen.getByRole('link', { name: 'harness-useful-kanban 2 projects' })).toBeInTheDocument();
+    expect(screen.queryByText('acme/widgets')).not.toBeInTheDocument();
   });
 });

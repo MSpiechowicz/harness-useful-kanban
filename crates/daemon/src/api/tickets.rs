@@ -12,13 +12,15 @@ use super::extract::{ApiJson, ApiQuery};
 use super::{ApiError, parse_id};
 use crate::model::{Board, Ticket, TicketSummary};
 use crate::state::AppState;
-use crate::store::Actor;
+use crate::store::{Actor, StoreError};
 use crate::validate;
 
 #[derive(Deserialize)]
 pub struct NewTicket {
     title: String,
     description: Option<String>,
+    /// The id of the project the ticket belongs to; the default project when left out.
+    project: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -59,9 +61,16 @@ pub async fn create(State(state): State<AppState>, ApiJson(body): ApiJson<NewTic
 
     validate::ticket_description(&description).map_err(ApiError::invalid)?;
 
+    if let Some(id) = body.project {
+        state.store.project_by_id(id).await.map_err(|error| match error {
+            StoreError::NotFound => ApiError::invalid(format!("project {id} does not exist")),
+            other => ApiError::from(other),
+        })?;
+    }
+
     let ticket = state
         .store
-        .create_ticket(Actor::User, title.to_owned(), description)
+        .create_ticket_in(Actor::User, title.to_owned(), description, body.project)
         .await?;
     let location = format!("/api/tickets/{}", ticket.summary.id);
 
@@ -79,7 +88,7 @@ pub async fn show(State(state): State<AppState>, Path(id): Path<String>) -> Resu
 /// [`harness_useful_kanban_protocol::MAX_ROUNDS`] rounds; past the cap the move is a 409 and the PM re-plans or
 /// escalates.
 ///
-/// Moving to `merge` or `awaiting_approval` runs the forge (design 10, see [`crate::forge::flow`]): the plain forge
+/// Moving to `merge` or `awaiting_approval` runs the forge (design 10, see [`crate::forge::flow`]), the forge of the ticket's project: the plain forge
 /// merges the ticket's newest finished branch into the remote's base branch and pushes, then the ticket lands in
 /// `done` — or back in `dev` when the merge conflicts; an API forge (github) opens a PR at `awaiting_approval` and
 /// merges it through the API once a reviewer approves. 409 before the ticket moves when the forge's pre-checks fail.
@@ -90,11 +99,12 @@ pub async fn move_to(
 ) -> Result<Json<Ticket>, ApiError> {
     let id = parse_id(&id)?;
 
-    if body.station == Station::Merge && !crate::forge::flow::has_api_forge(&state) {
-        // The plain forge: refuse before the ticket moves, so a failed approval does not leave it stranded in `merge`.
-        state.store.ticket(id).await?;
+    // The ticket's own project decides the forge: the plain forge refuses before the ticket moves, so a failed
+    // approval does not leave it stranded in `merge`.
+    let (project, _) = state.project_of_ticket(id).await?;
 
-        if state.project().repo.is_none() {
+    if body.station == Station::Merge && !project.forge.is_api() {
+        if project.repo.is_none() {
             return Err(ApiError::Conflict(
                 "set [project] repo in the config to merge a ticket on approval".to_owned(),
             ));

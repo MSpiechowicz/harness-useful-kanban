@@ -6,6 +6,7 @@
   import { startTicketDrag } from '$lib/dragDrop';
   import { ROLE_LABELS, STATE_LABELS } from '$lib/jobs';
   import { safeWebHref } from '$lib/markdown';
+  import { projects } from '$lib/stores/projects.svelte';
   import { ticketHref } from '$lib/stores/route.svelte';
 
   import ColumnIcon from './ColumnIcon.svelte';
@@ -23,6 +24,9 @@
 
   // The forge sends the pull request address: the chip opens it only when it is a web address.
   const prHref = $derived(ticket.pr ? safeWebHref(ticket.pr.url) : null);
+
+  // Named only when the board has several projects: with one, the label would say nothing.
+  const projectLabel = $derived(projects.labelOf(ticket.project));
 
   // A card is dragged, not clicked, when the pointer moves with the button down; the drag carries the ticket id.
   let dragging = $state(false);
@@ -59,6 +63,12 @@
   </span>
 
   <span class="mt-2 line-clamp-3 block text-sm font-medium text-fg">{ticket.title}</span>
+
+  {#if projectLabel}
+    <span class="mt-1 block truncate text-xs text-fg-3" data-project={ticket.project}>
+      <span class="sr-only">project{' '}</span>{projectLabel}
+    </span>
+  {/if}
 
   {#if ticket.job || ticket.round > 0 || ticket.pr}
     <span class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-fg-2">

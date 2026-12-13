@@ -4,6 +4,7 @@
   import { isDraftTarget, isTypingTarget, isWidgetTarget } from '$lib/format';
   import { board } from '$lib/stores/board.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
+import { projects } from '$lib/stores/projects.svelte';
   import { BOARD_HREF, router } from '$lib/stores/route.svelte';
   import { session } from '$lib/stores/session.svelte';
 
@@ -34,6 +35,23 @@
     if (session.state === 'signed-in') {
       untrack(() => void preferences.load().catch(() => {}));
     }
+  });
+
+  // The projects are read once signed in, and again whenever one is created, updated or deleted.
+  $effect(() => {
+    if (session.state !== 'signed-in') {
+      untrack(() => projects.reset());
+
+      return;
+    }
+
+    untrack(() => void projects.load().catch(() => {}));
+
+    return board.onActivity((event) => {
+      if (event.activity.kind.startsWith('project.')) {
+        void projects.load().catch(() => {});
+      }
+    });
   });
 
   // The ticket whose card gets the focus once the board is showing again.

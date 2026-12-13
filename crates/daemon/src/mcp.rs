@@ -6,8 +6,6 @@
 //! Each tool returns the JSON the REST route returns as one text block. Bad input and a missing ticket come back as
 //! a tool result with `isError`; a store failure is a JSON-RPC internal error whose cause is only logged.
 
-use std::sync::Arc;
-
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header::ALLOW;
@@ -26,7 +24,6 @@ use crate::VERSION;
 use crate::api::ApiError;
 use crate::auth::McpScope;
 use crate::model::{ActivityPage, Comment, Job, JobEventRow, JobPage, JobState};
-use crate::project::Project;
 use crate::state::AppState;
 use crate::store::{ActivityQuery, Actor, JobOutcome, JobQuery, Store, StoreError};
 use crate::validate;
@@ -76,7 +73,6 @@ fn service_with_scope(
         move || {
             Ok(Kanban {
                 store: state.store.clone(),
-                project: Arc::new(state.project()),
                 state: state.clone(),
                 scope,
             })
@@ -143,13 +139,12 @@ enum Scope {
     Job(i64),
 }
 
-/// The tools, over the same store the REST API uses. `project` is where a `task_done` without a `head` reads the
-/// branch's commit from. `scope` is what the caller's token unlocked.
+/// The tools, over the same store the REST API uses. `scope` is what the caller's token unlocked.
 #[derive(Debug, Clone)]
 pub struct Kanban {
     store: Store,
-    project: Arc<Project>,
-    /// The whole state, for the forge flow on moves to `awaiting_approval` and `merge` (design 10).
+    /// The whole state: the projects (a `task_done` without a `head` reads the branch's commit from its ticket's
+    /// project) and the forge flow on moves to `awaiting_approval` and `merge` (design 10).
     state: AppState,
     scope: Scope,
 }
@@ -160,7 +155,6 @@ impl Kanban {
     pub fn master(state: AppState) -> Self {
         Self {
             store: state.store.clone(),
-            project: Arc::new(state.project()),
             state,
             scope: Scope::Master,
         }
@@ -192,6 +186,8 @@ struct NewTicket {
     title: String,
     /// The ticket's text, at most 20000 characters. Empty when left out.
     description: Option<String>,
+    /// The id of the project the ticket belongs to (see `project_list`). The default project when left out.
+    project: Option<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -452,7 +448,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Read one ticket: its title, description, station and round.",
+        description = "Read one ticket: its title, description, station, round and `project` (the id of the project it belongs to, or null).",
         annotations(read_only_hint = true)
     )]
     async fn ticket_get(&self, Parameters(args): Parameters<TicketRef>) -> Result<CallToolResult, ErrorData> {
@@ -460,7 +456,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "List tickets, oldest first, optionally only one station. Each item is the card: id, title, station, round, updated_at and the badge of its newest job at that station in the current round (or null).",
+        description = "List tickets, oldest first, optionally only one station. Each item is the card: id, title, station, round, updated_at, `project` (the id of the project it belongs to, or null) and the badge of its newest job at that station in the current round (or null).",
         annotations(read_only_hint = true)
     )]
     async fn ticket_list(&self, Parameters(args): Parameters<TicketFilter>) -> Result<CallToolResult, ErrorData> {
@@ -468,7 +464,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Create a ticket in the backlog.",
+        description = "Create a ticket in the backlog, in the project `project` (an id from `project_list`; the default project when left out).",
         // Not destructive: it only adds a ticket, so clients need not ask for confirmation.
         annotations(destructive_hint = false)
     )]
@@ -530,7 +526,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Finish a running job as done with a closing summary. `head` is the commit the job's branch points at; left out, it is read from the project repository."
+        description = "Finish a running job as done with a closing summary. `head` is the commit the job's branch points at; left out, it is read from the project repository (a cloned project has none here, so give `head`)."
     )]
     async fn task_done(&self, Parameters(args): Parameters<TaskDone>) -> Result<CallToolResult, ErrorData> {
         reply(self.done(args).await)
@@ -551,7 +547,15 @@ impl Kanban {
     }
 
     #[tool(
-        description = "List the secret references the project declares and which role's jobs get which environment variable from which reference — names and references only, never values.",
+        description = "List the board's projects, oldest first (the first is the default): id, name, forge (`plain`, `github`, `gitea` or `gitlab`), slug (an API forge's `owner/repo`), repo (the repository on the daemon's machine), base_branch, and `clone` — true when the project has no local repository and the runner clones it from the forge.",
+        annotations(read_only_hint = true)
+    )]
+    async fn project_list(&self) -> Result<CallToolResult, ErrorData> {
+        reply(self.projects().await)
+    }
+
+    #[tool(
+        description = "List the secret references the projects declare and which role's jobs get which environment variable from which reference — names and references only, never values.",
         annotations(read_only_hint = true)
     )]
     async fn secret_list(&self) -> Result<CallToolResult, ErrorData> {
@@ -639,6 +643,16 @@ impl Kanban {
     async fn secrets(&self) -> Result<Value, Failure> {
         self.require_master("secret_list")?;
 
+        let mut names: Vec<String> = Vec::new();
+
+        for project in self.state.projects() {
+            for name in project.secrets {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+
         let squad = self.store.squad().await?;
         let roles: serde_json::Map<String, Value> = squad
             .roles
@@ -652,7 +666,38 @@ impl Kanban {
             })
             .collect();
 
-        Ok(json!({ "names": self.project.secrets, "roles": Value::Object(roles) }))
+        Ok(json!({ "names": names, "roles": Value::Object(roles) }))
+    }
+
+    /// The board's projects: what `ticket_create`'s `project` takes.
+    async fn projects(&self) -> Result<Vec<Value>, Failure> {
+        self.require_master("project_list")?;
+
+        Ok(self
+            .state
+            .projects()
+            .iter()
+            .map(|project| {
+                let api = project.forge.api();
+                let mut entry = json!({
+                    "id": project.id,
+                    "name": project.name,
+                    "forge": project.forge.name(),
+                    "base_branch": project.base_branch,
+                    "clone": project.clone_spec().is_some(),
+                });
+
+                if let Some(api) = api {
+                    entry["slug"] = json!(api.slug);
+                }
+
+                if let Some(repo) = &project.repo {
+                    entry["repo"] = json!(repo.display().to_string());
+                }
+
+                entry
+            })
+            .collect())
     }
 
     async fn create(&self, args: NewTicket) -> Result<crate::model::Ticket, Failure> {
@@ -663,9 +708,16 @@ impl Kanban {
 
         validate::ticket_description(&description)?;
 
+        if let Some(id) = args.project {
+            self.store.project_by_id(id).await.map_err(|error| match error {
+                StoreError::NotFound => Failure::Rejected(format!("project {id} does not exist; see project_list")),
+                other => Failure::from(other),
+            })?;
+        }
+
         Ok(self
             .store
-            .create_ticket(Actor::Mcp, title.to_owned(), description)
+            .create_ticket_in(Actor::Mcp, title.to_owned(), description, args.project)
             .await?)
     }
 
@@ -886,7 +938,8 @@ impl Kanban {
             .map_err(|error| ticket_failure(error, job.ticket_id))
     }
 
-    /// Finishes a running job as done, with the head given or read from the project repository's branch.
+    /// Finishes a running job as done, with the head given or read from the branch of its ticket's project
+    /// repository. A clone project has no repository here: the head the job reported, else the caller must give it.
     async fn done(&self, args: TaskDone) -> Result<Job, Failure> {
         let actor = self.require_job("task_done", args.job)?;
 
@@ -919,9 +972,24 @@ impl Kanban {
                     .clone()
                     .ok_or_else(|| Failure::Rejected(format!("{} has no branch to read the head from", job.key)))?;
 
-                crate::forge::branch_head(&self.project, &branch)
+                let (project, _) = self
+                    .state
+                    .project_of_ticket(job.ticket_id)
                     .await
-                    .map_err(Failure::Rejected)?
+                    .map_err(|error| ticket_failure(error, job.ticket_id))?;
+
+                if project.clone_spec().is_some() {
+                    job.head.clone().ok_or_else(|| {
+                        Failure::Rejected(format!(
+                            "{} works in a cloned project with no repository on the daemon's machine: give `head`, the commit its branch points at",
+                            job.key
+                        ))
+                    })?
+                } else {
+                    crate::forge::branch_head(&project, &branch)
+                        .await
+                        .map_err(Failure::Rejected)?
+                }
             }
         };
 

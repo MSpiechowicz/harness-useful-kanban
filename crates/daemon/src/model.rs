@@ -25,6 +25,8 @@ pub struct TicketSummary {
     /// The ticket's pull request on a forge, once one is open (design 10); the card links it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pr: Option<PrBadge>,
+    /// The id of the project the ticket belongs to; null when the board had no project when it was made.
+    pub project: Option<i64>,
 }
 
 /// What a card shows of a ticket's pull request.

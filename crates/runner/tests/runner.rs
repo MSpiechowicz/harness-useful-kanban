@@ -328,6 +328,188 @@ async fn a_job_in_a_folder_that_is_not_a_repository_fails_with_a_message() {
 }
 
 #[tokio::test]
+async fn a_clone_job_the_runner_refuses_fails_before_any_clone_is_made() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let (runner, stop) = spawn_runner(settings(&mock, some_program(), &work));
+
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+
+    read_json(&mut socket).await;
+    write_json(&mut socket, &welcome()).await;
+
+    // A URL with credentials, then a key that climbs out of the clones folder, then a token it cannot resolve.
+    let refused = [
+        (
+            "https://user:secret@github.com/o/r",
+            "github.com/o/r",
+            "",
+            "credentials",
+        ),
+        ("https://github.com/o/r", "github.com/../../etc", "", "key"),
+        (
+            "https://github.com/o/r",
+            "github.com/o/r",
+            "env://NOT_IN_RUNNER_ENV",
+            "env://NOT_IN_RUNNER_ENV",
+        ),
+    ];
+
+    for (index, (url, key, token, expected)) in refused.into_iter().enumerate() {
+        let mut job = start(20 + index as i64, "claude", json!({ "kind": "process" }));
+
+        job["repo"] = json!("");
+        job["clone"] = json!({ "url": url, "key": key, "base_branch": "main", "token": token, "push": true });
+        write_json(&mut socket, &job).await;
+
+        let reply = read_json(&mut socket).await;
+
+        assert_eq!(reply["type"], "error", "{reply}");
+        assert!(reply["message"].as_str().unwrap().contains(expected), "{reply}");
+        assert!(!reply["message"].as_str().unwrap().contains("secret"), "{reply}");
+    }
+
+    assert!(!work.path().join(".repos").exists());
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}
+
+/// Runs git in `dir`, as whoever the tests are.
+#[cfg(unix)]
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// The next `done` or `error` frame of a job; its events and anything else on the way are skipped.
+#[cfg(unix)]
+async fn read_end(socket: &mut WebSocketStream<TcpStream>) -> Value {
+    loop {
+        let frame = read_json(socket).await;
+
+        if matches!(frame["type"].as_str(), Some("done" | "error")) {
+            return frame;
+        }
+    }
+}
+
+/// A job on a forge repository: the runner clones it, the agent commits in a worktree of the clone, the runner pushes
+/// the branch to the remote (a bare repository on disk) and reports done; a remote that moved on fails the next job.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_clone_job_is_worked_in_the_runners_clone_and_its_branch_is_pushed_to_the_remote() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let forge = TempDir::new().unwrap();
+    let remote = forge.path().join("remote.git");
+    let checkout = forge.path().join("checkout");
+
+    std::fs::create_dir(&remote).unwrap();
+    std::fs::create_dir(&checkout).unwrap();
+    git(&remote, &["init", "--quiet", "--bare", "--initial-branch=main"]);
+    git(&checkout, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(checkout.join("README.md"), "# app\n").unwrap();
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "--quiet", "-m", "first"]);
+    git(&checkout, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&checkout, &["push", "--quiet", "origin", "main"]);
+
+    // An agent that commits a file of its own and says it is done.
+    let bin = TempDir::new().unwrap();
+    let agent = bin.path().join("claude");
+    let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"pushed it","duration_ms":1,"num_turns":1,"total_cost_usd":0.0,"usage":{"input_tokens":1,"output_tokens":1}}"#;
+
+    std::fs::write(
+        &agent,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.337 (fake)'; exit 0;; esac\ncat > /dev/null\n\
+             echo \"$$\" > from-agent.txt\ngit add from-agent.txt\n\
+             git -c user.name=Agent -c user.email=agent@example.com commit -q -m agent\n\
+             echo '{result}'\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let mut runner_settings = settings(&mock, agent.to_str().unwrap(), &work);
+
+    runner_settings.env = vec![
+        ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+        ("HARNESS_KANBAN_ALLOW_FILE_REMOTES".into(), "1".into()),
+        ("FORGE_TOKEN".into(), "ghp_supersecret123".into()),
+    ];
+
+    let (runner, stop) = spawn_runner(runner_settings);
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+
+    read_json(&mut socket).await;
+    write_json(&mut socket, &welcome()).await;
+
+    let job = |id: i64| {
+        let mut job = start(id, "claude", json!({ "kind": "process" }));
+
+        job["repo"] = json!("");
+        job["branch"] = json!("kanban/5");
+        job["clone"] = json!({
+            "url": format!("file://{}", remote.display()), "key": "git.example/acme/app", "base_branch": "main",
+            "token": "env://FORGE_TOKEN", "token_user": "x-access-token", "push": true
+        });
+
+        job
+    };
+
+    write_json(&mut socket, &job(1)).await;
+
+    let done = read_end(&mut socket).await;
+    let pushed = git(&remote, &["rev-parse", "refs/heads/kanban/5"]);
+
+    assert_eq!(done["type"], "done", "{done}");
+    assert_eq!(done["branch"], "kanban/5");
+    assert_eq!(done["head"], pushed.as_str());
+    assert!(!done.to_string().contains("ghp_supersecret123"));
+    assert_eq!(git(&remote, &["show", "refs/heads/kanban/5:README.md"]), "# app");
+    assert!(work.path().join(".repos/git.example/acme/app/HEAD").is_file());
+
+    // Somebody else moves the branch on the remote; this runner's copy cannot fast-forward it.
+    git(&checkout, &["checkout", "--quiet", "-B", "kanban/5", "main"]);
+    std::fs::write(checkout.join("theirs.txt"), "theirs").unwrap();
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "--quiet", "-m", "theirs"]);
+    git(&checkout, &["push", "--quiet", "--force", "origin", "kanban/5"]);
+    let theirs = git(&checkout, &["rev-parse", "HEAD"]);
+
+    write_json(&mut socket, &job(2)).await;
+
+    let failed = read_end(&mut socket).await;
+    let message = failed["message"].as_str().unwrap();
+
+    assert_eq!(failed["type"], "error", "{failed}");
+    assert!(message.starts_with("pushing kanban/5 to file://"), "{message}");
+    assert!(!message.contains("ghp_supersecret123"), "{message}");
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/kanban/5"]), theirs);
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn a_dropped_connection_is_retried() {
     let mock = Mock::start().await;
     let work = TempDir::new().unwrap();

@@ -60,8 +60,10 @@ export class ApiClient {
     return this.request('GET', `/api/tickets/${id}`);
   }
 
-  createTicket(title: string, description?: string): Promise<Ticket> {
-    return this.request('POST', '/api/tickets', { body: { title, ...(description ? { description } : {}) } });
+  createTicket(title: string, description?: string, project?: number): Promise<Ticket> {
+    return this.request('POST', '/api/tickets', {
+      body: { title, ...(description ? { description } : {}), ...(project === undefined ? {} : { project }) },
+    });
   }
 
   moveTicket(id: number, station: StationId): Promise<Ticket> {
@@ -135,7 +137,31 @@ export class ApiClient {
     return this.request('POST', '/api/squad/import', { body: {} });
   }
 
-  /** The `[project]` table as the daemon runs with it. */
+  /** Every project, ordered by id. */
+  projects(): Promise<ProjectInfo[]> {
+    return this.request('GET', '/api/projects');
+  }
+
+  projectById(id: number): Promise<ProjectInfo> {
+    return this.request('GET', `/api/projects/${id}`);
+  }
+
+  /** Adds a project; a 400 (a plain forge without a repo, a name already taken) changes nothing. */
+  createProject(project: ProjectPayload): Promise<ProjectInfo> {
+    return this.request('POST', '/api/projects', { body: project });
+  }
+
+  /** Replaces the whole project, name included; applies without a restart. A 400 changes nothing. */
+  updateProject(id: number, project: ProjectPayload): Promise<ProjectInfo> {
+    return this.request('PUT', `/api/projects/${id}`, { body: project });
+  }
+
+  /** Removes a project; a 409 when tickets still use it. */
+  async deleteProject(id: number): Promise<void> {
+    await this.request('DELETE', `/api/projects/${id}`);
+  }
+
+  /** The default project, the `[project]` table as the daemon runs with it. */
   project(): Promise<ProjectInfo> {
     return this.request('GET', '/api/project');
   }

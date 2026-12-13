@@ -38,6 +38,9 @@ async fn the_project_is_shown_with_its_defaults_and_no_config_file() {
     let (status, body) = get(&daemon, "/api/project").await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], 1);
+    assert_eq!(body["name"], "default");
+    assert_eq!(body["clone"], false);
     assert_eq!(body["repo"], Value::Null);
     assert_eq!(body["base_ref"], "HEAD");
     assert_eq!(body["remote"], "origin");
@@ -208,7 +211,11 @@ async fn the_project_is_seeded_from_the_config_only_while_the_database_is_empty(
         seed.clone(),
     )
     .unwrap();
-    assert_eq!(store.project().await.unwrap(), seed);
+    assert_eq!(
+        store.project().await.unwrap(),
+        Project { id: 1, ..seed.clone() },
+        "the seed became project 1"
+    );
 
     // A change through the store persists.
     let changed = Project {

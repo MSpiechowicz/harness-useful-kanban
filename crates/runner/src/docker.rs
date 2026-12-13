@@ -238,6 +238,10 @@ fn first_ipv4(text: &str) -> Option<Ipv4Addr> {
 /// writes is mounted writable on top: `objects/`, `refs/`, `logs/`, `reftable/` (when the repository has one) and the
 /// worktree's own folder `worktrees/<name>/`. In that folder the files that say where the repository is (`commondir`,
 /// `gitdir`) and a `config.worktree` that already exists are read-only again.
+///
+/// For a job on a forge repository the common git folder is the runner's bare clone itself (`.repos/<key>`): it has
+/// no `.git` folder, and the mounts are the same. The container can write the clone's refs and objects; the runner
+/// pushes only the job's own branch.
 #[derive(Debug, Clone)]
 pub struct GitMounts {
     common: PathBuf,

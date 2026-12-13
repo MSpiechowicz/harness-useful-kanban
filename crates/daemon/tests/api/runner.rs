@@ -552,6 +552,133 @@ async fn without_a_project_repo_the_job_fails_when_a_runner_takes_it() {
     assert_eq!(last["actor"], "daemon");
 }
 
+/// Adds a project through the API and returns its id.
+async fn add_project(daemon: &Daemon, body: Value) -> i64 {
+    let response = daemon.send(with_json(authed("POST", "/api/projects"), &body)).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    json_body(response).await["id"].as_i64().unwrap()
+}
+
+/// A ticket in `project`, moved to dev.
+async fn ticket_in(daemon: &Daemon, project: i64) -> i64 {
+    let response = daemon
+        .send(with_json(
+            authed("POST", "/api/tickets"),
+            &json!({ "title": "A ticket", "project": project }),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = json_body(response).await["id"].as_i64().unwrap();
+
+    let response = daemon
+        .send(with_json(
+            authed("POST", &format!("/api/tickets/{id}/move")),
+            &json!({ "station": "dev" }),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    id
+}
+
+#[tokio::test]
+async fn a_job_of_a_clone_project_starts_with_the_clone_and_no_local_repo() {
+    let daemon = Daemon::new();
+    let project = add_project(
+        &daemon,
+        json!({
+            "name": "Cloned", "forge": "github", "slug": "Me/App", "token": "env://GH_TOKEN",
+            "base_branch": "trunk", "base_ref": "ignored-for-clones"
+        }),
+    )
+    .await;
+    let mut client = runner(daemon.listen().await).await;
+    let ticket = ticket_in(&daemon, project).await;
+    dispatch(&daemon, ticket).await;
+
+    let start = next(&mut client).await.unwrap();
+
+    assert_eq!(start["type"], "start");
+    assert_eq!(start["repo"], "");
+    assert_eq!(start["base_ref"], "trunk", "the job starts from the base branch");
+    assert_eq!(
+        start["clone"],
+        json!({
+            "url": "https://github.com/Me/App.git",
+            "key": "github.com/me/app",
+            "base_branch": "trunk",
+            "token": "env://GH_TOKEN",
+            "token_user": "x-access-token",
+            "push": true
+        })
+    );
+    assert_eq!(start["branch"], format!("kanban/{ticket}"));
+
+    // What the runner is sent is what the protocol crate reads.
+    let parsed: DaemonMessage = serde_json::from_value(start).unwrap();
+    assert!(matches!(
+        parsed,
+        DaemonMessage::Start(boxed) if boxed.clone.as_ref().is_some_and(|clone| clone.push && clone.key == "github.com/me/app")
+    ));
+}
+
+#[tokio::test]
+async fn jobs_work_in_their_tickets_own_project() {
+    let daemon = Daemon::new();
+    let local = add_project(
+        &daemon,
+        json!({ "name": "Local", "repo": std::env::temp_dir().display().to_string(), "base_ref": "dev-base" }),
+    )
+    .await;
+    let cloned = add_project(
+        &daemon,
+        json!({ "name": "Cloned", "forge": "gitea", "slug": "o/r", "token": "env://T", "api": "https://codeberg.org/api/v1" }),
+    )
+    .await;
+    let mut client = runner(daemon.listen().await).await;
+
+    let first = ticket_in(&daemon, local).await;
+    dispatch(&daemon, first).await;
+    let start = next(&mut client).await.unwrap();
+    assert_eq!(start["repo"], std::env::temp_dir().display().to_string());
+    assert_eq!(start["base_ref"], "dev-base");
+    assert!(start.get("clone").is_none(), "a local project sends no clone: {start}");
+
+    // The one runner slot frees when the job ends, and the next ticket's project is the clone one.
+    send(
+        &mut client,
+        &json!({ "type": "done", "job_id": start["job_id"], "branch": "kanban/1", "head": "abc", "summary": "ok" }),
+    )
+    .await;
+    until_state(&daemon, start["job_id"].as_i64().unwrap(), "done").await;
+
+    let second = ticket_in(&daemon, cloned).await;
+    dispatch(&daemon, second).await;
+    let start = next(&mut client).await.unwrap();
+    assert_eq!(start["repo"], "");
+    assert_eq!(start["clone"]["url"], "https://codeberg.org/o/r.git");
+    assert_eq!(start["clone"]["token_user"], "kanban");
+}
+
+#[tokio::test]
+async fn an_api_project_with_no_repo_and_no_clone_url_fails_the_job_with_a_message_that_says_why() {
+    let daemon = Daemon::new();
+    let project = add_project(
+        &daemon,
+        json!({ "name": "Odd", "forge": "gitea", "slug": "o/r", "token": "env://T", "api": "http://gitea.local/api/v1" }),
+    )
+    .await;
+    let mut client = runner(daemon.listen().await).await;
+    let ticket = ticket_in(&daemon, project).await;
+
+    let queued = dispatch(&daemon, ticket).await;
+    let failed = until_state(&daemon, queued.id, "failed").await;
+
+    assert_eq!(failed["result"], harness_useful_kanban::runner::NO_CLONE_URL);
+    assert!(is_quiet(&mut client).await, "no start is sent");
+}
+
 #[tokio::test]
 async fn events_of_a_job_the_runner_owns_are_stored_and_others_are_dropped() {
     let daemon = daemon();
