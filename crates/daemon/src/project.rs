@@ -165,9 +165,7 @@ impl Project {
     pub fn load_all(conn: &Connection) -> Result<Vec<Self>, crate::db::Error> {
         let mut statement = conn.prepare(&format!("SELECT {COLUMNS} FROM projects ORDER BY id"))?;
 
-        statement
-            .query_map((), Self::from_row)?
-            .collect::<Result<_, _>>()
+        statement.query_map((), Self::from_row)?.collect::<Result<_, _>>()
     }
 
     /// The project with this id, when there is one.
