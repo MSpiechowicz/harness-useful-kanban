@@ -3,8 +3,6 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import FolderSearch from '@lucide/svelte/icons/folder-search';
-  import GitBranch from '@lucide/svelte/icons/git-branch';
-  import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
   import Plus from '@lucide/svelte/icons/plus';
 
   import { api } from '$lib/api/client';
@@ -18,6 +16,7 @@
   import SettingsGroup from './SettingsGroup.svelte';
   import SettingsHeader from './SettingsHeader.svelte';
   import Notice from '../ui/Notice.svelte';
+  import ProjectPicker from './ProjectPicker.svelte';
 
   /** The form's working copy: text fields as text, lists as one text field each. */
   interface ProjectDraft {
@@ -274,9 +273,6 @@
     }
   }
 
-  function summaryOf(info: ProjectInfo): string {
-    return info.slug || info.repo || '';
-  }
 
   /** Reads the folder in the Path field and fills the form from it; nothing is saved until Create or Save. */
   async function detect(): Promise<void> {
@@ -393,47 +389,19 @@
   {#if list === null}
     <p class="text-sm text-fg-3">Loading…</p>
   {:else}
-    <!-- Like the squad's role list: inset rounded rows, so selection, hover and focus all follow the corners. -->
-    <section
-      aria-label="Project list"
-      class="flex max-h-80 flex-col gap-0.5 overflow-y-auto rounded-md border border-line bg-surface-2 p-1"
-    >
-      {#each list as item (item.id)}
-        {@const active = selected === item.id}
-        {@const Icon = item.forge === 'plain' ? GitBranch : GitPullRequest}
-
-        <button
-          type="button"
-          class="flex w-full min-w-0 shrink-0 items-center gap-3 rounded-sm px-3 py-2 text-left transition-colors focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-60 {active
-            ? 'bg-accent-wash'
-            : 'hover:bg-hover disabled:hover:bg-transparent'}"
-          aria-pressed={active}
-          disabled={dirty && !active}
-          title={dirty && !active ? 'Save or discard the unsaved changes first.' : undefined}
-          onclick={() => select(item.id)}
-        >
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-sm text-fg {active ? 'font-semibold' : 'font-medium'}">{item.name}</span>
-            {#if summaryOf(item)}
-              <span class="mt-0.5 block truncate font-mono text-xs text-fg-3">{summaryOf(item)}</span>
-            {:else}
-              <span class="mt-0.5 block truncate text-xs text-fg-3">No local folder</span>
-            {/if}
-          </span>
-
-          <span class="flex shrink-0 items-center gap-1.5 text-xs text-fg-3">
-            <Icon size={14} class="shrink-0" aria-hidden="true" />
-            <span>{FORGE_NAMES[item.forge] ?? item.forge}</span>
-            {#if item.clone}
-              <span aria-hidden="true">·</span>
-              <span title="No local checkout: the runner clones it from the forge.">cloned by runner</span>
-            {/if}
-          </span>
-        </button>
-      {:else}
-        <p class="px-3 py-2 text-sm text-fg-3">No projects yet. Add one to give the jobs a repository to work in.</p>
-      {/each}
-    </section>
+    {#if list.length === 0}
+      <p class="rounded-md border border-line bg-surface-2 px-4 py-3 text-sm text-fg-3">
+        No projects yet. Add one to give the jobs a repository to work in.
+      </p>
+    {:else}
+      <!-- One project at a time: pick it here (type to search), edit it below. -->
+      <ProjectPicker
+        projects={list}
+        value={typeof selected === 'number' ? selected : null}
+        lockedReason={dirty ? 'Save or discard the unsaved changes first.' : undefined}
+        onchange={(id) => select(id)}
+      />
+    {/if}
   {/if}
 
   {#if draft !== null}

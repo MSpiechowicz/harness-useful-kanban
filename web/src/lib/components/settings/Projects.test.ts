@@ -75,42 +75,87 @@ function notFound(): Response {
 }
 
 describe('Projects settings', () => {
-  it('lists the projects with their forge as plain text, the slug or repo and a clone hint', async () => {
+  async function openPicker() {
+    await fireEvent.click(await screen.findByRole('button', { name: /^Project:/ }));
+
+    return within(await screen.findByRole('listbox', { name: 'Projects' }));
+  }
+
+  it('shows the edited project in a dropdown that lists each with its forge, slug or repo and a clone hint', async () => {
     stubFetch([PLAIN, CLONE]);
 
     render(Projects);
 
-    const list = await screen.findByRole('region', { name: 'Project list' });
-    const rows = within(list).getAllByRole('button');
+    const trigger = await screen.findByRole('button', { name: 'Project: app' });
 
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toHaveTextContent('app');
-    expect(rows[0]).toHaveTextContent('/home/me/app');
-    expect(rows[0]).toHaveTextContent('Plain git');
-    expect(rows[0]).not.toHaveTextContent('cloned by runner');
-    expect(rows[1]).toHaveTextContent('widgets');
-    expect(rows[1]).toHaveTextContent('acme/widgets');
-    expect(rows[1]).toHaveTextContent('GitHub');
-    expect(rows[1]).toHaveTextContent('cloned by runner');
-    // The forge is a label inside the row, not a button of its own.
-    expect(within(list).queryByRole('button', { name: 'Plain git' })).not.toBeInTheDocument();
-    expect(within(list).queryByRole('button', { name: 'GitHub' })).not.toBeInTheDocument();
+    expect(trigger).toHaveTextContent('/home/me/app');
+    expect(trigger).toHaveTextContent('Plain git');
+
+    const list = await openPicker();
+    const options = list.getAllByRole('option');
+
+    expect(options).toHaveLength(2);
+    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+    expect(options[0]).toHaveTextContent('Plain git');
+    expect(options[0]).not.toHaveTextContent('cloned by runner');
+    expect(options[1]).toHaveTextContent('acme/widgets');
+    expect(options[1]).toHaveTextContent('GitHub');
+    expect(options[1]).toHaveTextContent('cloned by runner');
   });
 
-  it('marks the selected row with aria-pressed only', async () => {
+  it('filters by name, slug or folder as you type and picks with Enter', async () => {
+    stubFetch([PLAIN, CLONE, project(3, { name: 'docs', repo: '/srv/manuals' })]);
+
+    render(Projects);
+
+    const list = await openPicker();
+    const search = screen.getByRole('combobox', { name: 'Search projects' });
+
+    expect(search).toHaveFocus();
+
+    await fireEvent.input(search, { target: { value: 'ACME wid' } });
+    expect(list.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      expect.stringContaining('widgets'),
+    ]);
+
+    await fireEvent.input(search, { target: { value: 'manuals' } });
+    expect(list.getAllByRole('option')).toHaveLength(1);
+
+    await fireEvent.keyDown(search, { key: 'Enter' });
+
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Project: docs' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Name')).toHaveValue('docs');
+  });
+
+  it('says when nothing matches, moves with the arrows and closes on Escape', async () => {
     stubFetch([PLAIN, CLONE]);
 
     render(Projects);
 
-    const list = await screen.findByRole('region', { name: 'Project list' });
+    await openPicker();
+    const search = screen.getByRole('combobox', { name: 'Search projects' });
 
-    await waitFor(() => expect(within(list).getAllByRole('button')[0]).toHaveAttribute('aria-pressed', 'true'));
-    expect(within(list).getAllByRole('button')[1]).toHaveAttribute('aria-pressed', 'false');
+    await fireEvent.input(search, { target: { value: 'zzz' } });
+    expect(screen.getByText(/No project matches/)).toBeInTheDocument();
 
-    await fireEvent.click(within(list).getAllByRole('button')[1]);
+    await fireEvent.input(search, { target: { value: '' } });
+    await fireEvent.keyDown(search, { key: 'ArrowDown' });
+    expect(search).toHaveAttribute('aria-activedescendant', screen.getAllByRole('option')[1].id);
 
-    expect(within(list).getAllByRole('button')[0]).toHaveAttribute('aria-pressed', 'false');
-    expect(within(list).getAllByRole('button')[1]).toHaveAttribute('aria-pressed', 'true');
+    await fireEvent.keyDown(search, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Project: app' })).toHaveFocus();
+  });
+
+  it('keeps the dropdown shut while the project has unsaved changes', async () => {
+    stubFetch([PLAIN, CLONE]);
+
+    render(Projects);
+
+    await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'changed' } });
+
+    expect(screen.getByRole('button', { name: /^Project:/ })).toBeDisabled();
   });
 
   it('says there is no local folder for a project without a slug or repo', async () => {
@@ -118,7 +163,7 @@ describe('Projects settings', () => {
 
     render(Projects);
 
-    expect(await screen.findByRole('button', { name: /widgets/ })).toHaveTextContent('No local folder');
+    expect(await screen.findByRole('button', { name: /^Project: widgets/ })).toHaveTextContent('No local folder');
   });
 
   it('opens the first project in the editor, secrets as names only', async () => {
@@ -183,7 +228,7 @@ describe('Projects settings', () => {
 
     render(Projects);
 
-    await fireEvent.click(await screen.findByRole('button', { name: /widgets/ }));
+    await fireEvent.click((await openPicker()).getByRole('option', { name: /widgets/ }));
 
     expect(screen.getByLabelText('Name')).toHaveValue('widgets');
     expect(screen.getByLabelText('Path')).toHaveValue('');
@@ -311,7 +356,7 @@ describe('Projects settings', () => {
 
     await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'renamed' } });
 
-    expect(screen.getByRole('button', { name: /widgets/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Project:/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'New project' })).toBeDisabled();
   });
 
@@ -349,7 +394,7 @@ describe('Projects settings', () => {
       },
     ]);
     // The new project joins the list, is the one being edited, and reaches the board-wide list.
-    expect(screen.getByRole('button', { name: /docs/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Project: docs' })).toBeInTheDocument();
     expect(screen.getByLabelText('Name')).toHaveValue('docs');
     expect(projects.list.map((item) => item.id)).toEqual([1, 3]);
   });
@@ -379,7 +424,8 @@ describe('Projects settings', () => {
       token: TOKEN_REF,
       reviewers: [],
     });
-    expect(await screen.findByRole('button', { name: /widgets/ })).toHaveTextContent('cloned by runner');
+    expect(await screen.findByRole('button', { name: 'Project: widgets' })).toBeInTheDocument();
+    expect((await openPicker()).getByRole('option', { name: /widgets/ })).toHaveTextContent('cloned by runner');
   });
 
   it('shows the daemon’s message when a new project is refused and keeps the form', async () => {
@@ -430,7 +476,7 @@ describe('Projects settings', () => {
     expect(confirm).not.toHaveBeenCalled();
     // The other project is edited now, and the board-wide list lost the deleted one.
     expect(screen.getByLabelText('Name')).toHaveValue('widgets');
-    expect(screen.queryByRole('button', { name: /^app/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Project: widgets' })).toBeInTheDocument();
     expect(projects.list.map((item) => item.id)).toEqual([2]);
   });
 
