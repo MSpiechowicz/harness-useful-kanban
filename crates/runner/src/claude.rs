@@ -272,7 +272,11 @@ pub fn board_note(start: &JobStart, board_url: &str) -> String {
          in the ${JOB_TOKEN_ENV} environment variable). Its token may only call this job's task_get, task_update, \
          task_ask, task_comment and task_done (pass job = {}), and ticket_attachment for this ticket (pass ticket = {}): \
          images in the ticket description are `![…](/api/attachments/<id>)` links — read each with ticket_attachment \
-         (attachment = <id>) to see the screenshot.\n",
+         (attachment = <id>) to see the screenshot.\\n\
+         Before starting, call task_get for this job. Read the ticket spec, acceptance criteria and route. \
+         This response does not include earlier jobs or comments. If essential information is missing or \
+         conflicting, use task_ask for one focused clarification and end the turn immediately. \
+         Use task_comment to share important decisions or findings before the final handoff.\\n",
         start.job_id, start.ticket.id
     )
 }
@@ -317,17 +321,39 @@ pub fn prompt(start: &JobStart) -> String {
         prompt.push_str("- Do not edit files and do not make commits.\n");
     }
 
-    prompt.push_str("- End with a short summary of what you found or did.\n");
+    prompt.push_str(
+        "- Before acting, inspect the relevant code and any supplied plans, decisions and prior findings. \
+         Distinguish evidence from assumptions. Stay within your assigned role.\\n\
+         - If missing context or conflicting requirements prevent a sound decision, stop and ask the PM \
+         for clarification (as PM, flag the decision for the user). If the board is unavailable, include \
+         the question in your summary.\\n\
+         - Complete your assignment only when you can support the result with evidence. Never claim an \
+         unrun check passed. A completed review can still recommend changes.\\n\
+         - End with a short handoff using these headings: Outcome (complete or blocked), Evidence \
+         (criteria covered, files, commits or checks and results), Open risks, Next action and owner.\\n",
+    );
 
     prompt
 }
 
 fn instruction(role: Role) -> &'static str {
     match role {
-        Role::Backend | Role::Frontend => "Implement the ticket on this branch, then commit your work.",
+        Role::Backend => {
+            "Implement the server-side changes on this branch. Trace inputs through authorization, validation \
+             and storage. Preserve existing contracts unless the ticket requires a change. Verify success and \
+             error paths with focused tests, commit your work and report any migration or client impact."
+        }
+        Role::Frontend => {
+            "Implement the user-facing changes on this branch using existing components and API contracts. \
+             Cover relevant loading, empty and error states. Check keyboard access, responsive layouts and \
+             the main interaction against the acceptance criteria. Commit your work and report what you verified."
+        }
         Role::Tester => {
             "Write or extend the tests for the ticket on this branch, then commit them. \
-             Change production code only where a test cannot work without it."
+             Map acceptance criteria to repeatable tests, including boundary and failure cases. Run the relevant \
+             suite and report commands, results, uncovered criteria and reproduction steps for failures. \
+             Never weaken assertions to pass. Change production code only where a test cannot work without it. Warn \
+             the reviewer about any such change."
         }
         Role::Pm => {
             "Read only. Study the ticket and the repository, then say what is unclear, missing or risky, and \
@@ -336,27 +362,36 @@ fn instruction(role: Role) -> &'static str {
              for every ticket. All other specialist roles are optional. Select only the additional roles needed \
              to complete the work safely and effectively. Record your findings, workflow and reasons for your \
              choices in the summary. Reassess the workflow when new information emerges. Preserve required \
-             human approval."
+             human approval. State measurable acceptance criteria, the order of work and who verifies each \
+             outcome. Flag unresolved scope decisions before work begins."
         }
         Role::Scout => {
             "Read only. Research the ticket: study the repository and say what already exists, what is unclear, \
-             missing or risky, and what a good result looks like. Put your findings in the summary."
+             missing or risky, and what a good result looks like. Trace the affected paths and existing tests. \
+             Cite files and symbols for each finding and identify questions the planner must resolve."
         }
         Role::Planner => {
             "Read only. Study the ticket, its spec and the repository, then write the plan: the steps, the files, \
-             the risks. Put the plan in the summary."
+             the risks. Map each criterion to an ordered change, its owner and a verification step. \
+             Identify dependencies and any migration or rollback needs. Leave implementation to developers."
         }
         Role::Designer => {
             "Read only. Study the ticket and the repository, then propose how it should look and behave. \
-             Put your proposal in the summary."
+             Use existing interface patterns. Describe the user flow, relevant empty and error states, \
+             responsive behavior, focus and keyboard navigation. Give the frontend and tester observable checks."
         }
         Role::Reviewer => {
             "Read only. Review the changes on this branch against the ticket, most serious findings first. \
-             Put your findings in the summary."
+             Compare the diff and tests with each acceptance criterion. Check regressions and missing coverage. \
+             Cite file locations, impact and a suggested fix for each issue. Recommend changes or state that \
+             no blocking issues were found, noting unverified areas."
         }
         Role::SecurityReviewer => {
             "Read only. Review the changes on this branch for security problems — injection, secrets, \
-             unsafe deserialization, exposed endpoints — most serious first. Put your findings in the summary."
+             unsafe deserialization, exposed endpoints — most serious first. Trace changed trust boundaries, \
+             authorization and data handling. Report evidence, impact and mitigation for each risk without \
+             exposing secrets. Distinguish confirmed issues from uncertainties and state whether any risk \
+             blocks release."
         }
     }
 }
@@ -420,6 +455,9 @@ mod tests {
         assert!(note.contains(&format!("${JOB_TOKEN_ENV}")), "{note}");
         assert!(note.contains(BOARD_SERVER), "{note}");
         assert!(note.contains("pass job = 1"), "{note}");
+        assert!(note.contains("Before starting, call task_get"));
+        assert!(note.contains("use task_ask"));
+        assert!(note.contains("end the turn immediately"));
         assert!(note.contains("ticket_attachment"), "{note}");
     }
 
@@ -801,6 +839,26 @@ mod tests {
         let prompt = prompt(&start(Role::Reviewer));
 
         assert!(!prompt.contains("Kanban-Ticket:"));
+    }
+
+    #[test]
+    fn every_role_gets_handoff_and_escalation_guidance() {
+        for role in Role::ALL {
+            let job = start(role);
+            let text = prompt(&job);
+            assert!(text.contains("stop and ask"), "{role}");
+            assert!(text.contains("Next action and owner"), "{role}");
+            assert_eq!(text.contains("Do not edit files"), !role.writes(), "{role}");
+        }
+    }
+
+    #[test]
+    fn the_pm_keeps_mandatory_roles_and_developers_get_distinct_assignments() {
+        let pm = prompt(&start(Role::Pm));
+        assert!(pm.contains("planner, tester and reviewer are mandatory"));
+        assert!(pm.contains("human approval"));
+        assert!(prompt(&start(Role::Backend)).contains("server-side changes"));
+        assert!(prompt(&start(Role::Frontend)).contains("keyboard access"));
     }
 
     #[test]
