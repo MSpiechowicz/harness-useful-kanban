@@ -331,7 +331,12 @@ fn instruction(role: Role) -> &'static str {
         }
         Role::Pm => {
             "Read only. Study the ticket and the repository, then say what is unclear, missing or risky, and \
-             what a good result looks like. Put your findings in the summary."
+             what a good result looks like. Assess each ticket's scope, complexity, risks and acceptance criteria. \
+             Define the workflow before dispatching any jobs. The planner, tester and reviewer are mandatory \
+             for every ticket. All other specialist roles are optional. Select only the additional roles needed \
+             to complete the work safely and effectively. Record your findings, workflow and reasons for your \
+             choices in the summary. Reassess the workflow when new information emerges. Preserve required \
+             human approval."
         }
         Role::Scout => {
             "Read only. Research the ticket: study the repository and say what already exists, what is unclear, \
