@@ -12,7 +12,7 @@ use harness_useful_kanban::model::{Job, JobEventNotice, JobState};
 use harness_useful_kanban::project::Project;
 use harness_useful_kanban::squad::{RoleConfig, Squad};
 use harness_useful_kanban::store::{Actor, Store};
-use harness_useful_kanban_protocol::{Effort, Runtime, Station};
+use harness_useful_kanban_protocol::{Effort, Station};
 use harness_useful_runner::{DaemonUrl, Floor, Settings, TokenSource};
 use tempfile::TempDir;
 use tokio::sync::{broadcast, oneshot};
@@ -96,7 +96,7 @@ impl World {
             backend: RoleConfig {
                 model: Some("opus".to_owned()),
                 effort: Some(Effort::High),
-                runtime: Runtime::Docker {
+                runtime: harness_useful_kanban_protocol::Runtime::Docker {
                     image: "fake:latest".to_owned(),
                 },
                 ..RoleConfig::default()
