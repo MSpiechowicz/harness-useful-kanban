@@ -21,8 +21,8 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::response::Response;
 use harness_useful_kanban_protocol::handshake::is_valid_label;
 use harness_useful_kanban_protocol::{
-    Capabilities, DaemonMessage, DaemonWelcome, Harness, JobStart, RunnerHello, RunnerMessage, Runtime, RuntimeKind,
-    TicketBrief, negotiate,
+    Capabilities, DaemonMessage, DaemonWelcome, Harness, JobStart, Role, RunnerHello, RunnerMessage, Runtime,
+    RuntimeKind, TicketBrief, negotiate,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, watch};
@@ -408,6 +408,11 @@ impl Session {
             return Ok(());
         }
 
+        match self.state.store.release_turn(job_id).await {
+            Ok(true) => return self.schedule().await,
+            Ok(false) => {}
+            Err(error) => tracing::error!("cannot release job {job_id}: {error}"),
+        }
         match self.state.store.finish_job(job_id, outcome).await {
             Ok(_) => {}
             // Cancelled in the meantime: the board already shows how it ended.
@@ -447,7 +452,10 @@ impl Session {
 
         for job_id in owned {
             let running = match self.state.store.job(job_id).await {
-                Ok(job) => job.state == crate::model::JobState::Running,
+                Ok(job) => matches!(
+                    job.state,
+                    crate::model::JobState::Running | crate::model::JobState::Parked
+                ),
                 Err(StoreError::NotFound) => false,
                 Err(error) => {
                     tracing::error!("cannot look up job {job_id}: {error}");
@@ -618,7 +626,12 @@ async fn job_start(state: &AppState, job: &Job, mcp_token: &str) -> Result<JobSt
         .project_of_ticket(job.ticket_id)
         .await
         .map_err(|error| error.to_string())?;
-    let clone = project.clone_spec();
+    let mut clone = project.clone_spec();
+    if let Some(remote) = &mut clone
+        && job.role == Role::Pm
+    {
+        remote.push = false;
+    }
 
     let (repo, base_ref) = match (&clone, &project.repo) {
         (Some(_), _) => (String::new(), project.base_branch.clone()),
@@ -651,7 +664,19 @@ async fn job_start(state: &AppState, job: &Job, mcp_token: &str) -> Result<JobSt
         ticket: TicketBrief {
             id: ticket.summary.id,
             title: ticket.summary.title,
-            description: ticket.description,
+            description: if job.role == Role::Pm {
+                state.store.briefing(job).await.map_err(|error| error.to_string())?
+            } else {
+                match state
+                    .store
+                    .resume_answer(job.id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                {
+                    Some(answer) => format!("{}\n\nResume after clarification:\n{answer}", ticket.description),
+                    None => ticket.description,
+                }
+            },
         },
         role: job.role,
         harness,

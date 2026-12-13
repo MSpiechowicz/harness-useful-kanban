@@ -10,6 +10,7 @@ mod comments;
 mod job_events;
 mod job_tokens;
 mod jobs;
+mod pm;
 mod preferences;
 mod projects;
 mod prs;
@@ -84,7 +85,8 @@ fn fail_running(
     let mut ended = Vec::with_capacity(failed.len());
 
     for changed in failed {
-        publish(hub, changed.event);
+        hub.publish(changed.report);
+        hub.publish(changed.event);
         ended.push(changed.job);
     }
 
@@ -274,8 +276,19 @@ impl Store {
     /// same transaction, so the log reads `job.cancelled` then `ticket.moved`. Moving it to the station it is in
     /// changes nothing and writes no row.
     pub async fn move_ticket(&self, actor: Actor, id: i64, station: Station) -> Result<Ticket, StoreError> {
+        self.move_if_current(actor, id, station, None).await
+    }
+
+    /// The PM may have waited on a forge. Check its decision again under the write lock.
+    pub(crate) async fn move_if_current(
+        &self,
+        actor: Actor,
+        id: i64,
+        station: Station,
+        expected: Option<(Ticket, String)>,
+    ) -> Result<Ticket, StoreError> {
         self.run(move |conn, hub| {
-            let moved = tickets::move_to(conn, actor, id, station, now_millis())?;
+            let moved = tickets::move_to(conn, actor, id, station, expected.as_ref(), now_millis())?;
 
             for event in moved.events {
                 hub.publish(event);
@@ -361,6 +374,7 @@ impl Store {
             }
 
             let notice = job_events::append(&tx, job_id, JobEvent::Ask { question }, now_millis())?
+                .filter(|notice| notice.row.kind == "ask")
                 .ok_or_else(|| StoreError::Conflict(format!("{}'s log is full", job.key)))?;
             let parked = jobs::park(&tx, actor, &job, now_millis())?;
 
@@ -541,9 +555,61 @@ impl Store {
         summary: String,
         data: Value,
     ) -> Result<(), StoreError> {
+        self.log_forge_as(Actor::Daemon, ticket_id, kind, summary, data).await
+    }
+
+    pub(crate) async fn log_forge_as(
+        &self,
+        actor: Actor,
+        ticket_id: i64,
+        kind: &'static str,
+        summary: String,
+        data: Value,
+    ) -> Result<(), StoreError> {
         self.run(move |conn, hub| {
-            let event = tickets::record(conn, Actor::Daemon, ticket_id, kind, summary, data, now_millis())?;
+            let event = tickets::record(conn, actor, ticket_id, kind, summary, data, now_millis())?;
             hub.publish(event);
+
+            Ok(())
+        })
+        .await
+    }
+
+    /// The switch is shared by every daemon serving this board.
+    pub async fn autopilot(&self) -> Result<bool, StoreError> {
+        self.run(|conn, _| {
+            let value: String = conn.query_row("SELECT value FROM settings WHERE key = 'autopilot'", (), |row| {
+                row.get(0)
+            })?;
+
+            Ok(value == "on")
+        })
+        .await
+    }
+
+    /// Publish the change only once the setting and its activity row are both durable.
+    pub async fn set_autopilot(&self, enabled: bool) -> Result<(), StoreError> {
+        self.run(move |conn, hub| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let value = if enabled { "on" } else { "off" };
+            tx.execute("UPDATE settings SET value = ?1 WHERE key = 'autopilot'", [value])?;
+
+            let activity = activity::insert(
+                &tx,
+                now_millis(),
+                &NewActivity {
+                    actor: Actor::User,
+                    ticket_id: None,
+                    station: None,
+                    round: None,
+                    kind: "autopilot.updated",
+                    summary: format!("Turned the autopilot {value}"),
+                    data: json!({ "enabled": enabled }),
+                },
+            )?;
+
+            tx.commit()?;
+            hub.publish(ActivityEvent { activity, ticket: None });
 
             Ok(())
         })
@@ -842,6 +908,47 @@ impl Store {
         self.run(move |conn, _| job_tokens::job_of(conn, &token)).await
     }
 
+    /// The end of an asking turn releases a runner slot. An answer that raced it needs a fresh
+    /// start too, otherwise the old turn's final message would close the resumed job.
+    pub(crate) async fn release_turn(&self, id: i64) -> Result<bool, StoreError> {
+        self.run(move |conn, hub| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = tx.execute(
+                "UPDATE jobs SET turn='released',seat=NULL,
+                state=CASE WHEN state='running' THEN 'queued' ELSE state END
+                WHERE id=?1 AND turn='asking' AND state IN ('running','parked')",
+                [id],
+            )?;
+            if changed == 0 {
+                return Ok(false);
+            }
+            let job = jobs::get(&tx, id)?;
+            let event = if job.state == crate::model::JobState::Queued {
+                Some(jobs::record(
+                    &tx,
+                    Actor::Runner,
+                    "job.queued",
+                    &job,
+                    format!("Queued {} after the answer", job.key),
+                    now_millis(),
+                )?)
+            } else {
+                None
+            };
+            tx.commit()?;
+            publish(hub, event);
+            Ok(true)
+        })
+        .await
+    }
+
+    pub(crate) async fn resume_answer(&self, id: i64) -> Result<Option<String>, StoreError> {
+        self.run(move |conn, _| {
+            Ok(conn.query_row("SELECT resume_answer FROM jobs WHERE id=?1", [id], |row| row.get(0))?)
+        })
+        .await
+    }
+
     /// Ends a running job, logged as the runner's doing, and frees its seat. Any other job is a
     /// [`StoreError::Conflict`].
     pub async fn finish_job(&self, id: i64, outcome: JobOutcome) -> Result<Job, StoreError> {
@@ -851,10 +958,22 @@ impl Store {
     /// As [`Self::finish_job`], logged as `actor`'s doing (the runner reports through the socket, an agent through
     /// MCP's `task_done`).
     pub async fn finish_job_as(&self, actor: Actor, id: i64, outcome: JobOutcome) -> Result<Job, StoreError> {
-        self.run(move |conn, hub| {
-            let finished = jobs::finish_as(conn, actor, id, outcome, now_millis())?;
+        self.finish_with_verdict(actor, id, None, outcome).await
+    }
 
-            publish(hub, finished.event);
+    /// An explicit MCP verdict takes precedence over the closing line.
+    pub(crate) async fn finish_with_verdict(
+        &self,
+        actor: Actor,
+        id: i64,
+        verdict: Option<&'static str>,
+        outcome: JobOutcome,
+    ) -> Result<Job, StoreError> {
+        self.run(move |conn, hub| {
+            let finished = jobs::finish_as(conn, actor, id, verdict, outcome, now_millis())?;
+
+            hub.publish(finished.report);
+            hub.publish(finished.event);
 
             Ok(finished.job)
         })
@@ -937,8 +1056,19 @@ impl Store {
         job_id: Option<i64>,
         body: String,
     ) -> Result<Comment, StoreError> {
+        self.comment(actor, ticket, job_id, body, "comment").await
+    }
+
+    pub(crate) async fn comment(
+        &self,
+        actor: Actor,
+        ticket: i64,
+        job_id: Option<i64>,
+        body: String,
+        kind: &'static str,
+    ) -> Result<Comment, StoreError> {
         self.run(move |conn, hub| {
-            let created = comments::create(conn, actor, ticket, job_id, &body, now_millis())?;
+            let created = comments::create(conn, actor, ticket, job_id, &body, now_millis(), kind)?;
             hub.publish(created.event);
 
             Ok(created.comment)

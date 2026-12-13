@@ -18,6 +18,8 @@ pub struct JobKey {
     pub ticket: i64,
     pub station: Station,
     pub round: i64,
+    /// PM turns have their own attempt sequence even when they share the station.
+    pub pm: bool,
     pub attempt: i64,
 }
 
@@ -35,7 +37,8 @@ impl std::error::Error for InvalidJobKey {}
 
 impl fmt::Display for JobKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "#{}/{}/r{}", self.ticket, self.station, self.round + 1)?;
+        let prefix = if self.pm { "pm-" } else { "" };
+        write!(f, "#{}/{prefix}{}/r{}", self.ticket, self.station, self.round + 1)?;
 
         if self.attempt > 1 {
             write!(f, ".{}", self.attempt)?;
@@ -59,7 +62,12 @@ impl FromStr for JobKey {
         };
 
         let ticket = number(ticket).ok_or_else(invalid)?;
-        let station = station.parse::<Station>().map_err(|_| invalid())?;
+        let pm = station.starts_with("pm-");
+        let station = station
+            .strip_prefix("pm-")
+            .unwrap_or(station)
+            .parse::<Station>()
+            .map_err(|_| invalid())?;
 
         let round = round.strip_prefix('r').ok_or_else(invalid)?;
         let (round, attempt) = match round.split_once('.') {
@@ -75,6 +83,7 @@ impl FromStr for JobKey {
             ticket,
             station,
             round,
+            pm,
             attempt,
         })
     }
@@ -107,11 +116,22 @@ impl<'de> Deserialize<'de> for JobKey {
 mod tests {
     use super::*;
 
+    #[test]
+    fn pm_attempts_round_trip_without_claiming_station_keys() {
+        for text in ["#12/pm-backlog/r1", "#12/pm-dev/r2.3"] {
+            let key = text.parse::<JobKey>().unwrap();
+            assert!(key.pm);
+            assert_eq!(key.to_string(), text);
+            assert_ne!(key, text.replace("pm-", "").parse().unwrap());
+        }
+    }
+
     fn key(ticket: i64, station: Station, round: i64, attempt: i64) -> JobKey {
         JobKey {
             ticket,
             station,
             round,
+            pm: false,
             attempt,
         }
     }

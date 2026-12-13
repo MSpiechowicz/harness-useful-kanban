@@ -10,6 +10,9 @@ function stubDaemon(squad: unknown, putStatus = 200, putBody: unknown = null) {
     if (path === '/api/squad' && init?.method === 'PUT') {
       return jsonResponse(putBody ?? squad, putStatus);
     }
+    if (path === '/api/autopilot') {
+      return jsonResponse(init?.method === 'PUT' ? JSON.parse(String(init.body)) : { enabled: true });
+    }
     if (path === '/api/squad') {
       return jsonResponse(squad);
     }
@@ -50,6 +53,20 @@ afterEach(() => {
 });
 
 describe('Squad settings', () => {
+  it('loads the board autopilot and saves the switch independently of the role editor', async () => {
+    const fetchMock = stubDaemon(squadStatus());
+    render(Squad);
+
+    const toggle = await screen.findByRole('switch', { name: 'Autopilot', checked: true });
+    await fireEvent.click(toggle);
+
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(fetchMock).toHaveBeenCalledWith('/api/autopilot', expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ enabled: false }),
+    }));
+  });
+
   it('lists every role by its full name on one screen and edits the first one beside the list', async () => {
     stubDaemon(squadStatus());
 

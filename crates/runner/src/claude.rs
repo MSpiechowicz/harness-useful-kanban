@@ -267,6 +267,15 @@ pub fn board_note(start: &JobStart, board_url: &str) -> String {
         return String::new();
     }
 
+    if start.role == Role::Pm {
+        return format!(
+            "\nUse the {BOARD_SERVER} MCP board at {board_url}/mcp with the scoped token in ${JOB_TOKEN_ENV}. \
+            Pass job = {} to task_get, task_update, pm_spec, pm_route, pm_move, pm_dispatch, pm_answer, pm_note, task_comment, task_ask and task_done. \
+            Read attachments with ticket_attachment for ticket = {}. Refresh the briefing with task_get first.\n",
+            start.job_id, start.ticket.id
+        );
+    }
+
     format!(
         "\nThe board is connected as the MCP server `{BOARD_SERVER}` (at {board_url}/mcp; this job's scoped token is \
          in the ${JOB_TOKEN_ENV} environment variable). Its token may only call this job's task_get, task_update, \
@@ -353,17 +362,19 @@ fn instruction(role: Role) -> &'static str {
              Map acceptance criteria to repeatable tests, including boundary and failure cases. Run the relevant \
              suite and report commands, results, uncovered criteria and reproduction steps for failures. \
              Never weaken assertions to pass. Change production code only where a test cannot work without it. Warn \
-             the reviewer about any such change."
+             the reviewer about any such change. \
+             End your summary with exactly one line: Verdict: pass or Verdict: changes. \
+             Pass the same verdict (pass or changes) to task_done."
         }
         Role::Pm => {
-            "Read only. Study the ticket and the repository, then say what is unclear, missing or risky, and \
-             what a good result looks like. Assess each ticket's scope, complexity, risks and acceptance criteria. \
-             Define the workflow before dispatching any jobs. The planner, tester and reviewer are mandatory \
-             for every ticket. All other specialist roles are optional. Select only the additional roles needed \
-             to complete the work safely and effectively. Record your findings, workflow and reasons for your \
-             choices in the summary. Reassess the workflow when new information emerges. Preserve required \
-             human approval. State measurable acceptance criteria, the order of work and who verifies each \
-             outcome. Flag unresolved scope decisions before work begins."
+            "Orchestrate one ticket for one trigger. Never edit files. Read the briefing and earlier PM notes first. \
+             Treat reports as evidence. Decide and act with the pm_* tools. On intake use pm_move to Spec, write \
+             pm_spec and pm_route, then pm_dispatch. The planner, tester and reviewer are mandatory. \
+             On review weigh the verdict, failure and findings. Move forward along the route or back to Dev with \
+             a reason, then dispatch the next role. Stop at awaiting_approval for human approval. At the round \
+             limit re-plan or escalate. Answer squad questions with pm_answer. On EVERY run record a pm_note \
+             with the decision, why, what you await and open risks. Only for a decision truly belonging to the \
+             user, record the note first, then use task_ask and end the turn."
         }
         Role::Scout => {
             "Read only. Research the ticket: study the repository and say what already exists, what is unclear, \
@@ -384,14 +395,18 @@ fn instruction(role: Role) -> &'static str {
             "Read only. Review the changes on this branch against the ticket, most serious findings first. \
              Compare the diff and tests with each acceptance criterion. Check regressions and missing coverage. \
              Cite file locations, impact and a suggested fix for each issue. Recommend changes or state that \
-             no blocking issues were found, noting unverified areas."
+             no blocking issues were found, noting unverified areas. \
+             End your summary with exactly one line: Verdict: pass or Verdict: changes. \
+             Pass the same verdict (pass or changes) to task_done."
         }
         Role::SecurityReviewer => {
             "Read only. Review the changes on this branch for security problems — injection, secrets, \
              unsafe deserialization, exposed endpoints — most serious first. Trace changed trust boundaries, \
              authorization and data handling. Report evidence, impact and mitigation for each risk without \
              exposing secrets. Distinguish confirmed issues from uncertainties and state whether any risk \
-             blocks release."
+             blocks release. \
+             End your summary with exactly one line: Verdict: pass or Verdict: changes. \
+             Pass the same verdict (pass or changes) to task_done."
         }
     }
 }
@@ -850,6 +865,18 @@ mod tests {
             assert!(text.contains("Next action and owner"), "{role}");
             assert_eq!(text.contains("Do not edit files"), !role.writes(), "{role}");
         }
+    }
+
+    #[test]
+    fn the_pm_reads_the_briefing_and_records_each_decision() {
+        let mut job = start(Role::Pm);
+        job.ticket.description = "Trigger: question from #3/dev/r2".into();
+        job.mcp_token = "token".into();
+        let text = prompt(&job);
+        assert!(text.contains(&job.ticket.description));
+        assert!(text.contains("EVERY run record a pm_note"));
+        assert!(text.contains("Never edit files"));
+        assert!(board_note(&job, "http://board").contains("pm_answer"));
     }
 
     #[test]

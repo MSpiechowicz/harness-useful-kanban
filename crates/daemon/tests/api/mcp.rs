@@ -46,7 +46,7 @@ fn text(result: &Value) -> &str {
 }
 
 /// A successful tool result's text, parsed as JSON.
-fn parsed(result: &Value) -> Value {
+pub(crate) fn parsed(result: &Value) -> Value {
     assert_eq!(result["isError"], false, "{result}");
 
     serde_json::from_str(text(result)).unwrap()
@@ -436,7 +436,7 @@ async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has(
 }
 
 #[tokio::test]
-async fn the_server_offers_exactly_the_twenty_two_board_tools() {
+async fn the_server_offers_the_board_and_pm_tools() {
     let daemon = Daemon::new();
 
     let reply = send(&daemon, "tools/list", json!({})).await;
@@ -452,6 +452,12 @@ async fn the_server_offers_exactly_the_twenty_two_board_tools() {
             "job_cancel",
             "job_dispatch",
             "job_list",
+            "pm_answer",
+            "pm_dispatch",
+            "pm_move",
+            "pm_note",
+            "pm_route",
+            "pm_spec",
             "project_list",
             "secret_list",
             "secret_request",
@@ -1428,6 +1434,24 @@ async fn task_update_and_task_ask_refuse_a_job_that_is_not_running() {
 }
 
 #[tokio::test]
+async fn an_explicit_verdict_overrides_the_closing_line() {
+    let (daemon, job) = daemon_with_running_job().await;
+
+    let done = parsed(
+        &call(
+            &daemon,
+            "task_done",
+            json!({
+                "job": job, "summary": "Verdict: pass", "verdict": "changes", "head": "abc"
+            }),
+        )
+        .await,
+    );
+
+    assert_eq!(done["verdict"], "changes");
+}
+
+#[tokio::test]
 async fn task_done_finishes_the_job_as_mcp_with_the_given_head() {
     let (daemon, job) = daemon_with_running_job().await;
 
@@ -1889,7 +1913,7 @@ fn mcp_as(token: &str, body: &Value) -> Request<axum::body::Body> {
 }
 
 /// Calls a tool with `token` and returns its `result`.
-async fn call_as(daemon: &Daemon, token: &str, tool: &str, arguments: Value) -> Value {
+pub(crate) async fn call_as(daemon: &Daemon, token: &str, tool: &str, arguments: Value) -> Value {
     let response = daemon
         .send(mcp_as(
             token,

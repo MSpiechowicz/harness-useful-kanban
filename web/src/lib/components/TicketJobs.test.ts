@@ -57,6 +57,29 @@ function detail(item: HTMLElement, term: string): string | undefined {
 }
 
 describe('the log of a job', () => {
+  it('names the trigger of a PM turn', async () => {
+    const requests = stubDaemon([job(1, { role: 'pm', trigger: 'question', state: 'parked' })]);
+    open();
+
+    expect(await screen.findByText('Trigger: question')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Dispatch to/ })).toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText('Answer the PM'), { target: { value: 'Ship locally' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Send answer' }));
+
+    expect(requests).toHaveBeenCalledWith(
+      '/api/tickets/1/answer',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ answer: 'Ship locally' }) }),
+    );
+  });
+
+  it('shows the verdict of each completed check', async () => {
+    stubDaemon([job(2, { state: 'done', verdict: 'pass' }), job(1, { state: 'done', verdict: 'changes' })]);
+    open();
+
+    expect(await screen.findByText('Verdict: Pass')).toBeInTheDocument();
+    expect(screen.getByText('Verdict: Changes requested')).toBeInTheDocument();
+  });
+
   it('is open while the job runs and shows its history', async () => {
     stubDaemon(
       [job(1, { state: 'running', seat: 'backend-1' })],

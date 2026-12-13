@@ -525,6 +525,7 @@ async fn a_finished_job_does_not_block_a_move_and_logs_no_cancel() {
             "ticket.moved",
             "job.queued",
             "job.started",
+            "comment.created",
             "job.done",
             "ticket.moved"
         ]
@@ -737,6 +738,7 @@ async fn a_seat_runs_one_job_at_a_time_in_fifo_order() {
     assert_eq!(serde_json::to_value(done.state).unwrap(), "done");
     assert_eq!(done.result.as_deref(), Some("Added the form"));
     assert!(done.finished_at.is_some());
+    assert_eq!(live.recv().await.unwrap().activity.kind, "comment.created");
     assert_eq!(live.recv().await.unwrap().activity.kind, "job.done");
 
     let next = claim(store).await.unwrap();
@@ -755,6 +757,7 @@ async fn a_seat_runs_one_job_at_a_time_in_fifo_order() {
     assert_eq!(serde_json::to_value(failed.state).unwrap(), "failed");
     assert_eq!(failed.result.as_deref(), Some("Tests broke"));
     assert_eq!(live.recv().await.unwrap().activity.kind, "job.started");
+    assert_eq!(live.recv().await.unwrap().activity.kind, "comment.created");
     assert_eq!(live.recv().await.unwrap().activity.kind, "job.failed");
 }
 
@@ -1032,6 +1035,7 @@ async fn failing_running_jobs_is_the_daemons_doing_and_leaves_the_rest_alone() {
     assert_eq!(get(&daemon, "/api/jobs/2").await.1["state"], "done");
     assert_eq!(get(&daemon, "/api/jobs/3").await.1["state"], "queued");
 
+    assert_eq!(live.recv().await.unwrap().activity.kind, "comment.created");
     let event = live.recv().await.unwrap();
     assert_eq!(event.activity.kind, "job.failed");
     assert_eq!(event.activity.actor, "daemon");

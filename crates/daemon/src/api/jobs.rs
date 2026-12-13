@@ -130,3 +130,23 @@ pub async fn events(
 
     Ok(Json(state.store.job_events(parse_id(&id)?, params.after, limit).await?))
 }
+
+#[derive(Deserialize)]
+pub struct Answer {
+    answer: String,
+}
+
+/// Answer the PM first when both tracks are parked so the PM can relay the decision.
+pub async fn answer(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<Answer>,
+) -> Result<Json<crate::model::Ticket>, ApiError> {
+    validate::ticket_text("answer", &body.answer).map_err(ApiError::invalid)?;
+    Ok(Json(
+        state
+            .store
+            .answer_question(Actor::User, parse_id(&id)?, body.answer, None)
+            .await?,
+    ))
+}

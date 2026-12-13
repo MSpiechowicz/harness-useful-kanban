@@ -67,7 +67,7 @@ export interface Job {
   /** For example `#12/dev/r1`; a re-dispatch in the same round adds the attempt (`#12/dev/r1.2`). */
   key: string;
   ticket_id: number;
-  /** The station the job belongs to; always one of the five that has a role. */
+  /** The station at dispatch time. A PM turn can start at any nonterminal station. */
   station: StationId;
   role: Role;
   round: number;
@@ -84,6 +84,9 @@ export interface Job {
   agent: AgentConfig;
   state: JobState;
   result: string | null;
+  trigger?: 'intake' | 'review' | 'question' | 'escalation';
+  subject?: number;
+  verdict?: 'pass' | 'changes';
   /** The git branch the job works on; set when a runner takes it. */
   branch: string | null;
   /** The commit the branch pointed at when the job finished as `done`. */
@@ -226,8 +229,9 @@ export interface Attachment {
   size: number;
 }
 
-/** One comment on a ticket. `actor` is `user`, `mcp` or `job#<id>`; `job_id` is set for the latter. */
+/** One comment on a ticket. `actor` is `user`, `autopilot`, `mcp` or `job#<id>`; `job_id` is set for the latter. */
 export interface Comment {
+  kind?: 'comment' | 'pm_note' | 'report';
   id: number;
   ticket_id: number;
   at: string;

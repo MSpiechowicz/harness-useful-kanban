@@ -1102,3 +1102,43 @@ async fn a_start_frame_carries_the_roles_secret_references_for_the_runner_to_res
         Some("op://Dev/app-db/url")
     );
 }
+
+#[tokio::test]
+async fn an_answer_restarts_a_parked_pm_with_the_same_job_and_a_fresh_briefing() {
+    use harness_useful_kanban::store::Actor;
+
+    let daemon = daemon();
+    let mut client = runner(daemon.listen().await).await;
+    daemon.create("Plan the database").await;
+    let store = &daemon.state.store;
+    let job = store.dispatch_job(Actor::User, 1, Some(Role::Pm)).await.unwrap();
+    let start = next(&mut client).await.unwrap();
+    assert!(
+        start["ticket"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Trigger: intake")
+    );
+
+    store
+        .ask_job(Actor::Job(job.id), job.id, "Which database?".into())
+        .await
+        .unwrap();
+    send(
+        &mut client,
+        &json!({"type":"done","job_id":job.id,"branch":start["branch"],"head":"abc","summary":"Asked"}),
+    )
+    .await;
+    assert!(is_quiet(&mut client).await);
+    store
+        .answer_question(Actor::User, 1, "SQLite".into(), None)
+        .await
+        .unwrap();
+
+    let resumed = next(&mut client).await.unwrap();
+    assert_eq!(resumed["job_id"], job.id);
+    assert_ne!(resumed["mcp_token"], start["mcp_token"]);
+    let prompt = resumed["ticket"]["description"].as_str().unwrap();
+    assert!(prompt.contains("Which database?") && prompt.contains("SQLite"));
+    assert!(store.comments(1, None, 10).await.unwrap().items.is_empty());
+}

@@ -312,6 +312,22 @@ pub struct Worktree {
     remote: Option<Remote>,
 }
 
+/// Each PM job gets a private branch based on the ticket when one exists.
+fn pm_source(branch: &str) -> Option<String> {
+    let (ticket, job) = branch.strip_prefix("kanban-pm/")?.split_once('/')?;
+    job.parse::<i64>().ok()?;
+    Some(format!("kanban/{}", ticket.parse::<i64>().ok()?))
+}
+
+async fn has_ref(git: &Git, repo: &Path, name: &str) -> Result<bool, String> {
+    Ok(git
+        .run(Scope::Repo(repo), &["rev-parse", "--verify", "--quiet", name])
+        .await
+        .map_err(|error| format!("cannot run git: {error}"))?
+        .status
+        .success())
+}
+
 impl Worktree {
     /// Makes a worktree of `repo` under `work_dir` on `branch`, which starts at `base_ref` when it does not exist.
     /// `env` is what every git of the runner gets to see.
@@ -355,7 +371,17 @@ impl Worktree {
         let _turn = locks.lock(remote.key()).await;
 
         let cache = remote.sync(&git, &work_dir).await?;
-        let base_ref = remote.start_ref(&git, &cache, branch).await?;
+        let base_ref = if let Some(ticket) = pm_source(branch) {
+            // Read the fetched ticket tip without changing the branch a worker may own.
+            let tip = format!("refs/remotes/origin/{ticket}");
+            if has_ref(&git, &cache, &tip).await? {
+                tip
+            } else {
+                remote.start_ref(&git, &cache, branch).await?
+            }
+        } else {
+            remote.start_ref(&git, &cache, branch).await?
+        };
 
         Self::make(git, &cache, &work_dir, job_id, branch, &base_ref, Some(remote.clone())).await
     }
@@ -395,12 +421,16 @@ impl Worktree {
         release_branch(&git, repo, &common, work_dir, branch).await?;
 
         let existing = format!("refs/heads/{branch}");
-        let has_branch = git
-            .run(Scope::Repo(repo), &["rev-parse", "--verify", "--quiet", &existing])
-            .await
-            .map_err(|error| format!("cannot run git: {error}"))?
-            .status
-            .success();
+        let has_branch = has_ref(&git, repo, &existing).await?;
+        let source = pm_source(branch).map(|name| format!("refs/heads/{name}"));
+        let base_ref = if remote.is_none()
+            && let Some(source) = &source
+            && has_ref(&git, repo, source).await?
+        {
+            source.as_str()
+        } else {
+            base_ref
+        };
 
         let output = if has_branch {
             git.run_within(
@@ -896,6 +926,12 @@ mod tests {
             .unwrap();
 
         assert_eq!(worktree.head().await.unwrap(), tip);
+        assert!(worktree.path().join("b.txt").exists());
+
+        let pm = Worktree::add(repo.path(), work.path(), 3, "kanban-pm/7/3", "main", &env())
+            .await
+            .unwrap();
+        assert_eq!(pm.head().await.unwrap(), tip);
         assert!(worktree.path().join("b.txt").exists());
     }
 

@@ -277,6 +277,14 @@ describe('TicketDetail page', () => {
     expect(container.querySelector('script')).toBeNull();
   });
 
+  it('labels decisions in the ticket history as PM notes', async () => {
+    stubPage({ activity: [COMMENT_ROW(1, 7)], comments: [comment(7, { kind: 'pm_note', body: 'Wait for tests.' })] });
+    open();
+
+    expect(await screen.findByText('PM note')).toBeInTheDocument();
+    expect(screen.getByText('Wait for tests.')).toBeInTheDocument();
+  });
+
   it('draws a comment row as a comment with its markdown body, and other events as one line', async () => {
     stubPage({
       activity: [activity(1, { summary: 'Created #1' }), COMMENT_ROW(2, 7)],

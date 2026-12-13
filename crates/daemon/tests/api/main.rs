@@ -3,6 +3,7 @@
 mod activity;
 mod attachments;
 mod auth;
+mod autopilot;
 mod data;
 mod events;
 mod forge;

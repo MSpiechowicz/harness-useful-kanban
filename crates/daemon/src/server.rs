@@ -115,6 +115,8 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     // on another daemon that shares the database.
     let presence = crate::presence::spawn_presence(state.clone());
 
+    let autopilot = crate::autopilot::spawn_autopilot(state.clone());
+
     // Watch open PRs on an API forge until the daemon stops — by webhook when the forge can reach the daemon, and
     // every 10 s regardless, since a webhook may be lost or the secret unconfigured.
     let poller = if crate::forge::flow::has_api_forge(&state) {
@@ -153,6 +155,7 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         .await?;
 
     pruner.abort();
+    autopilot.abort();
     presence.abort();
 
     if let Some(poller) = poller {

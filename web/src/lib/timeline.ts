@@ -66,6 +66,9 @@ export function timelineKind(kind: string): TimelineKind {
 
 /** The actor of an activity row or comment as a person reads it: `user`, `mcp`, `job` and `job#42`. */
 export function actorLabel(actor: string): string {
+  if (actor === 'autopilot') {
+    return 'PM (autopilot)';
+  }
   if (actor === 'user') {
     return 'You';
   }

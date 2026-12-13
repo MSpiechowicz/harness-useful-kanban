@@ -107,7 +107,7 @@ its redacted location and whether it answers right now. MongoDB / DocumentDB is 
 
 The squad has nine roles: `pm`, `scout`, `planner`, `designer`, `backend`, `frontend`, `tester`, `reviewer` and
 `security_reviewer`. Each works a station: `scout` and `planner` work `spec`, `designer` works `design`, `backend` and
-`frontend` work `dev` (one ticket has one open job, but either role can take it), `tester` works `test`, `reviewer`
+`frontend` work `dev` (one ticket has one open station job, but either role can take it), `tester` works `test`, `reviewer`
 works `review` and `security_reviewer` works `security_review`; the `pm` serves no station. On the board the stations
 that share a team share a column: Spec (spec + design), Development (dev) and Review (review + security review). A job
 queued for a ticket runs on its station's default role (the planner for spec, the backend for dev), or on another role
@@ -150,6 +150,27 @@ base_ref = "HEAD"      # optional: the ref a job's branch starts from
 remote = "origin"      # optional: the remote an approved ticket is pushed to
 base_branch = "main"   # optional: the branch on the remote an approved ticket is merged into
 ```
+
+### Autopilot
+
+Turn on **Settings → Squad → Autopilot** to let a PM agent orchestrate tickets. The board-wide switch starts
+off. The daemon watches for events and queues short PM turns. The PM uses its own squad configuration and seats
+(one by default), can run alongside a worker and never edits files.
+
+- **Intake** starts on the oldest available backlog ticket when no ticket is being worked on or merged.
+  The PM moves it to Spec, sets the spec, acceptance criteria and route, then dispatches the first role.
+- **Review** follows a completed or failed squad job. The PM reads the report and any `pass` or `changes`
+  verdict, decides whether to advance or send work back to Dev, and dispatches the next role.
+- **Question** wakes the PM when a worker asks for help. The PM can answer directly or ask you. Reply under
+  the parked PM job in the ticket’s Jobs section to resume it.
+- **Escalation** flags a check at the round limit. If a PM turn fails, the watcher retries once. A second
+  failure leaves a stop comment. Move the ticket, answer, comment or dispatch to take over or restart work.
+
+Every finished or failed job posts a report. PM notes preserve decisions, reasons, risks and next steps for the
+next turn. A PM turn reads the ticket history and its trigger in the prompt and can refresh it with `task_get`.
+Only its scoped token can call `pm_move`, `pm_spec`, `pm_route`, `pm_dispatch`, `pm_answer` and `pm_note`,
+all with its own job id. The PM uses `task_ask` to ask you. Approval stays human. A ticket awaiting approval
+does not block intake.
 
 ### Agent configuration per role
 
@@ -459,7 +480,8 @@ not checked.
 Jobs get their own scoped token (design 6): when a runner claims a job, the daemon mints a random token for it and
 sends it in the `start` frame; the runner hands it to the agent as `HARNESS_KANBAN_JOB_TOKEN` (also inside docker
 containers) and the prompt names the board's `/mcp` endpoint. With that token an agent may call only its own job's
-`task_get`, `task_update`, `task_ask` and `task_done` (passing its job id) — every other tool is refused, the REST API
+`task_get`, `task_update`, `task_comment`, `task_ask` and `task_done` (passing its job id), `ticket_attachment` on
+its ticket and, for a PM turn, the PM tools described above. The REST API
 and the runner socket reject the token, and the token stops working when the job ends. Those calls are logged with
 the actor `job#<id>`, so the activity log tells agents apart.
 

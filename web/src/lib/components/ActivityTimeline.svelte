@@ -79,6 +79,7 @@
             <article class="min-w-0 flex-1 rounded-md border border-line bg-surface-1" aria-label="Comment by {actorLabel(comment.actor)}">
               <header class="flex flex-wrap items-baseline gap-x-1.5 rounded-t-md border-b border-line bg-surface-2 px-3 py-2 text-sm">
                 <span class="font-semibold text-fg">{actorLabel(comment.actor)}</span>
+                {#if comment.kind === 'pm_note'}<strong class="text-accent">PM note</strong>{/if}
                 <span class="text-fg-3">commented</span>
                 <span class="text-fg-3" aria-hidden="true">·</span>
                 <time class="text-fg-3" datetime={comment.at} title={formatTime(comment.at)}>

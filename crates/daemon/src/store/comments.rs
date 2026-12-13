@@ -11,7 +11,7 @@ use crate::model::{ActivityEvent, Comment, CommentPage, JobState, rfc3339};
 /// The most comments one job's agent may write; user and board comments (no job) are not counted.
 pub const MAX_COMMENTS_PER_JOB: i64 = 200;
 
-const COMMENT_COLUMNS: &str = "id, ticket_id, at, actor, job_id, body";
+const COMMENT_COLUMNS: &str = "id, ticket_id, at, actor, job_id, body, kind";
 
 /// A comment just written and the activity row that logs it.
 pub(super) struct Created {
@@ -31,10 +31,9 @@ pub(super) fn create(
     job_id: Option<i64>,
     body: &str,
     now: i64,
+    kind: &str,
 ) -> Result<Created, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let ticket = tickets::get(&tx, ticket_id)?;
-
     if let Some(job_id) = job_id {
         let job = jobs::get(&tx, job_id)?;
 
@@ -68,14 +67,30 @@ pub(super) fn create(
         }
     }
 
+    let created = insert(&tx, actor, ticket_id, job_id, body, now, kind)?;
+    tx.commit()?;
+    Ok(created)
+}
+
+/// Closing reports and watcher stops already hold the write lock and do not spend the agent's comment quota.
+pub(super) fn insert(
+    tx: &Connection,
+    actor: Actor,
+    ticket_id: i64,
+    job_id: Option<i64>,
+    body: &str,
+    now: i64,
+    kind: &str,
+) -> Result<Created, StoreError> {
+    let ticket = tickets::get(tx, ticket_id)?;
     tx.execute(
-        "INSERT INTO comments (ticket_id, at, actor, job_id, body) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![ticket_id, now, actor.label(), job_id, body],
+        "INSERT INTO comments (ticket_id, at, actor, job_id, body, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![ticket_id, now, actor.label(), job_id, body, kind],
     )?;
     let id = tx.last_insert_rowid();
 
     let activity = activity::insert(
-        &tx,
+        tx,
         now,
         &NewActivity {
             actor,
@@ -83,15 +98,18 @@ pub(super) fn create(
             kind: "comment.created",
             station: Some(ticket.summary.station),
             round: Some(ticket.summary.round),
-            summary: format!("Commented on #{ticket_id}"),
+            summary: if kind == "pm_note" {
+                format!("PM note on #{ticket_id}")
+            } else {
+                format!("Commented on #{ticket_id}")
+            },
             data: json!({ "comment_id": id }),
         },
     )?;
 
-    tx.commit()?;
-
     Ok(Created {
         comment: Comment {
+            kind: kind.to_owned(),
             id,
             ticket_id,
             at: rfc3339(now),
@@ -145,5 +163,6 @@ fn comment_from_row(row: &Row<'_>) -> crate::db::Result<Comment> {
         actor: row.get(3)?,
         job_id: row.get(4)?,
         body: row.get(5)?,
+        kind: row.get(6)?,
     })
 }

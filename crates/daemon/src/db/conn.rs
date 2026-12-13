@@ -164,6 +164,7 @@ impl_db_params!(A, B, C, D, E, F, G, H, I, J, K, L, M);
 impl_db_params!(A, B, C, D, E, F, G, H, I, J, K, L, M, N);
 impl_db_params!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O);
 impl_db_params!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P);
+impl_db_params!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q);
 
 /// A driver result.
 pub type Result<T> = std::result::Result<T, Error>;

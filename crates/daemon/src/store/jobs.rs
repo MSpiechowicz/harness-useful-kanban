@@ -23,7 +23,7 @@ use crate::model::{ActivityEvent, Job, JobPage, JobState, RoleStatus, SeatStatus
 use crate::squad::{Squad, seat_ids};
 
 const JOB_COLUMNS: &str = "id, ticket_id, station, role, round, attempt, seat, harness, model, state, result, \
-                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image, agent, limits, env, usage, runner";
+                           created_at, started_at, finished_at, updated_at, branch, head, effort, runtime, image, agent, limits, env, usage, runner, verdict, trigger, subject, retry_of";
 
 /// A job after a mutation, and the row that logged it (none when nothing changed).
 pub(super) struct Changed {
@@ -53,6 +53,7 @@ where
 fn job_from_row(row: &Row<'_>) -> crate::db::Result<Job> {
     let ticket_id: i64 = row.get(1)?;
     let station: Station = parsed(row, 2)?;
+    let role: Role = parsed(row, 3)?;
     let round: i64 = row.get(4)?;
     let attempt: i64 = row.get(5)?;
     let started_at: Option<i64> = row.get(12)?;
@@ -99,7 +100,11 @@ fn job_from_row(row: &Row<'_>) -> crate::db::Result<Job> {
 
     Ok(Job {
         id: row.get(0)?,
+        trigger: row.get(26)?,
+        subject: row.get(27)?,
+        retry_of: row.get(28)?,
         key: JobKey {
+            pm: role == Role::Pm,
             ticket: ticket_id,
             station,
             round,
@@ -107,7 +112,7 @@ fn job_from_row(row: &Row<'_>) -> crate::db::Result<Job> {
         },
         ticket_id,
         station,
-        role: parsed(row, 3)?,
+        role,
         round,
         attempt,
         seat: row.get(6)?,
@@ -131,6 +136,7 @@ fn job_from_row(row: &Row<'_>) -> crate::db::Result<Job> {
         env,
         state: parsed(row, 9)?,
         result: row.get(10)?,
+        verdict: row.get(25)?,
         branch: row.get(15)?,
         head: row.get(16)?,
         usage,
@@ -160,7 +166,7 @@ pub(super) fn mergeable_branch(
     ticket_id: i64,
 ) -> Result<Option<(String, Option<String>)>, StoreError> {
     conn.query_row(
-        "SELECT branch, head FROM jobs WHERE ticket_id = ?1 AND state = 'done' AND branch IS NOT NULL
+        "SELECT branch, head FROM jobs WHERE ticket_id = ?1 AND role <> 'pm' AND state = 'done' AND branch IS NOT NULL
          ORDER BY id DESC LIMIT 1",
         [ticket_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
@@ -169,12 +175,26 @@ pub(super) fn mergeable_branch(
     .map_err(StoreError::from)
 }
 
-/// The job that holds the ticket, if it has one.
-pub(super) fn open_job(conn: &Connection, ticket_id: i64) -> Result<Option<Job>, StoreError> {
+/// Recheck the token's authority under the mutation lock. A human may have cancelled
+/// this turn since MCP read the job, especially while the forge was opening a PR.
+pub(super) fn check_pm(conn: &Connection, actor: Actor, ticket: i64) -> Result<(), StoreError> {
+    if let Actor::Job(id) = actor {
+        let job = get(conn, id)?;
+        if job.ticket_id != ticket || job.role != Role::Pm || job.state != JobState::Running {
+            return Err(StoreError::Conflict(
+                "the PM turn is no longer active on this ticket".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Each track holds at most one open job on this ticket.
+pub(super) fn open_job(conn: &Connection, ticket_id: i64, pm: bool) -> Result<Option<Job>, StoreError> {
     let job = conn
         .query_row(
-            &format!("SELECT {JOB_COLUMNS} FROM jobs WHERE ticket_id = ?1 AND state IN ('queued','running','parked')"),
-            [ticket_id],
+            &format!("SELECT {JOB_COLUMNS} FROM jobs WHERE ticket_id = ?1 AND (role = 'pm') = (CAST(?2 AS BIGINT) = 1) AND state IN ('queued','running','parked')"),
+            params![ticket_id, i64::from(pm)],
             job_from_row,
         )
         .optional()?;
@@ -186,7 +206,7 @@ pub(super) fn open_job(conn: &Connection, ticket_id: i64) -> Result<Option<Job>,
 pub(super) fn parked_job(conn: &Connection, ticket_id: i64) -> Result<Option<Job>, StoreError> {
     let job = conn
         .query_row(
-            &format!("SELECT {JOB_COLUMNS} FROM jobs WHERE ticket_id = ?1 AND state = 'parked'"),
+            &format!("SELECT {JOB_COLUMNS} FROM jobs WHERE ticket_id = ?1 AND state = 'parked' ORDER BY (role = 'pm') DESC LIMIT 1"),
             [ticket_id],
             job_from_row,
         )
@@ -207,7 +227,7 @@ pub(super) fn park(conn: &Connection, actor: Actor, job: &Job, now: i64) -> Resu
     }
 
     conn.execute(
-        "UPDATE jobs SET state = 'parked', seat = NULL, updated_at = ?1 WHERE id = ?2",
+        "UPDATE jobs SET state = 'parked', turn='asking', seat = NULL, updated_at = ?1 WHERE id = ?2",
         params![now, job.id],
     )?;
 
@@ -260,8 +280,10 @@ pub(super) fn resume(
         )));
     };
 
+    // If the process already exited, a runner has to claim the answered job again.
     conn.execute(
-        "UPDATE jobs SET state = 'running', seat = ?1, updated_at = ?2 WHERE id = ?3",
+        "UPDATE jobs SET state = CASE WHEN turn='released' THEN 'queued' ELSE 'running' END,
+         seat = CASE WHEN turn='released' THEN NULL ELSE ?1 END, updated_at = ?2 WHERE id = ?3",
         params![seat, now, job.id],
     )?;
 
@@ -271,7 +293,11 @@ pub(super) fn resume(
         actor,
         "job.resumed",
         &resumed,
-        format!("Resumed {} on {seat} after the answer", resumed.key),
+        if resumed.state == JobState::Queued {
+            format!("Queued {} to resume after the answer", resumed.key)
+        } else {
+            format!("Resumed {} on {seat} after the answer", resumed.key)
+        },
         now,
     )?;
 
@@ -280,20 +306,6 @@ pub(super) fn resume(
         event: Some(event),
         mcp_token: None,
     })
-}
-
-/// Resumes the ticket's parked job, if it has one; none when it has none.
-pub(super) fn resume_parked(
-    conn: &Connection,
-    squad: &Squad,
-    ticket_id: i64,
-    actor: Actor,
-    now: i64,
-) -> Result<Option<Changed>, StoreError> {
-    match parked_job(conn, ticket_id)? {
-        Some(job) => Ok(Some(resume(conn, squad, actor, &job, now)?)),
-        None => Ok(None),
-    }
 }
 
 /// A page of jobs newest first, from below `before`, for one ticket or all, in one state or any.
@@ -341,12 +353,34 @@ pub(super) fn dispatch(
 ) -> Result<Changed, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-    let ticket = tickets::get(&tx, ticket_id)?.summary;
+    let job = enqueue(&tx, squad, actor, ticket_id, role, None, now)?;
+    tx.commit()?;
+    Ok(job)
+}
+
+/// The watcher chooses the subject under the same write lock that creates the job.
+pub(super) struct Wake {
+    pub trigger: &'static str,
+    pub subject: Option<i64>,
+    pub retry_of: Option<i64>,
+}
+
+pub(super) fn enqueue(
+    tx: &Connection,
+    squad: &Squad,
+    actor: Actor,
+    ticket_id: i64,
+    role: Option<Role>,
+    wake: Option<Wake>,
+    now: i64,
+) -> Result<Changed, StoreError> {
+    check_pm(tx, actor, ticket_id)?;
+    let ticket = tickets::get(tx, ticket_id)?.summary;
     let station = ticket.station;
 
     let role = match role {
         Some(role) => {
-            if !role.serves(station) {
+            if (role != Role::Pm && !role.serves(station)) || matches!(station, Station::Done | Station::Cancelled) {
                 return Err(StoreError::Conflict(format!(
                     "the {role} role does not work the {} station",
                     station.label()
@@ -374,7 +408,7 @@ pub(super) fn dispatch(
         }
     };
 
-    if let Some(open) = open_job(&tx, ticket_id)? {
+    if let Some(open) = open_job(tx, ticket_id, role == Role::Pm)? {
         return Err(StoreError::Conflict(format!(
             "#{ticket_id} already has the open job {} ({})",
             open.key,
@@ -383,10 +417,23 @@ pub(super) fn dispatch(
     }
 
     let attempt: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(attempt), 0) + 1 FROM jobs WHERE ticket_id = ?1 AND station = ?2 AND round = ?3",
-        params![ticket_id, station.as_str(), ticket.round],
+        "SELECT COALESCE(MAX(attempt), 0) + 1 FROM jobs WHERE ticket_id = ?1 AND station = ?2 AND round = ?3 AND (role = 'pm') = (CAST(?4 AS BIGINT) = 1)",
+        params![ticket_id, station.as_str(), ticket.round,i64::from(role == Role::Pm)],
         |row| row.get(0),
     )?;
+
+    let trigger = if role == Role::Pm {
+        Some(wake.as_ref().map_or(
+            if station == Station::Backlog {
+                "intake"
+            } else {
+                "review"
+            },
+            |wake| wake.trigger,
+        ))
+    } else {
+        None
+    };
 
     let config = squad.role(role);
     let image = match &config.runtime {
@@ -405,8 +452,8 @@ pub(super) fn dispatch(
 
     tx.execute(
         "INSERT INTO jobs (ticket_id, station, role, round, attempt, harness, model, effort, runtime, image, agent,
-                           state, created_at, updated_at, limits, env)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?12, ?13, ?14)",
+                           state, created_at, updated_at, limits, env, trigger, subject, retry_of)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             ticket_id,
             station.as_str(),
@@ -421,21 +468,22 @@ pub(super) fn dispatch(
             agent,
             now,
             limits,
-            env
+            env,
+            trigger,
+            wake.as_ref().and_then(|w| w.subject),
+            wake.and_then(|w| w.retry_of)
         ],
     )?;
 
-    let job = get(&tx, tx.last_insert_rowid())?;
+    let job = get(tx, tx.last_insert_rowid())?;
     let event = record(
-        &tx,
+        tx,
         actor,
         "job.queued",
         &job,
         format!("Queued {} for the {role}", job.key),
         now,
     )?;
-
-    tx.commit()?;
 
     Ok(Changed {
         job,
@@ -520,7 +568,7 @@ pub(super) fn queued(conn: &Connection) -> Result<Vec<Queued>, StoreError> {
         .prepare(
             "SELECT id, ticket_id, role, harness, runtime FROM jobs
              WHERE state = 'queued'
-             ORDER BY EXISTS(SELECT 1 FROM jobs other WHERE other.ticket_id = jobs.ticket_id AND other.id != jobs.id) DESC, id",
+             ORDER BY (turn = 'released' AND turn IS NOT NULL) DESC, EXISTS(SELECT 1 FROM jobs other WHERE other.ticket_id = jobs.ticket_id AND other.role <> 'pm' AND other.id != jobs.id) DESC, id",
         )?
         .query_map((), |row| {
             Ok(Queued {
@@ -536,8 +584,7 @@ pub(super) fn queued(conn: &Connection) -> Result<Vec<Queued>, StoreError> {
 
 /// Starts the queued job that the runner can run (its harness and runtime are offered) and whose role has a free
 /// seat, in queue order (design 5): a job of a ticket already in flight (rework) before a new ticket, oldest first
-/// within each group. Parked jobs are not in the queue — they resume through their own session. The job runs on
-/// that seat and on the branch `kanban/<ticket>`; none when no such job waits.
+/// within each group. An answered job whose agent left gets the next available seat first.
 pub(super) fn claim_next(
     conn: &mut Connection,
     squad: &Squad,
@@ -560,16 +607,23 @@ pub(super) fn claim_next(
 
         let seat = seat_ids(job.role, squad.role(job.role).seats).find(|seat| !busy.contains(seat))?;
 
-        Some((job.id, job.ticket_id, seat))
+        Some((job.id, job.ticket_id, seat, job.role))
     });
 
-    let Some((id, ticket_id, seat)) = next else {
+    let Some((id, ticket_id, seat, role)) = next else {
         return Ok(None);
     };
 
+    // A worker can still own the ticket worktree when the PM takes a question.
+    let branch = if role == Role::Pm {
+        format!("kanban-pm/{ticket_id}/{id}")
+    } else {
+        format!("kanban/{ticket_id}")
+    };
+
     tx.execute(
-        "UPDATE jobs SET state = 'running', seat = ?1, branch = ?2, runner = ?3, started_at = ?4, updated_at = ?4 WHERE id = ?5",
-        params![seat, format!("kanban/{ticket_id}"), runner, now, id],
+        "UPDATE jobs SET state = 'running', turn=NULL, seat = ?1, branch = ?2, runner = ?3, started_at = ?4, updated_at = ?4 WHERE id = ?5",
+        params![seat,branch,runner,now,id],
     )?;
 
     let job = get(&tx, id)?;
@@ -582,6 +636,7 @@ pub(super) fn claim_next(
         now,
     )?;
     // The job's scoped MCP token, minted in the same transaction (design 6).
+    tx.execute("DELETE FROM job_tokens WHERE job_id=?1", [id])?;
     let mcp_token = super::job_tokens::mint(&tx, id, now)?;
 
     tx.commit()?;
@@ -593,15 +648,22 @@ pub(super) fn claim_next(
     }))
 }
 
+pub(super) struct Finished {
+    pub job: Job,
+    pub report: ActivityEvent,
+    pub event: ActivityEvent,
+}
+
 /// Ends a running job as done or failed, logged as `actor`'s doing (the runner reports through the socket, an agent
 /// through MCP's `task_done`).
 pub(super) fn finish_as(
     conn: &mut Connection,
     actor: Actor,
     id: i64,
+    verdict: Option<&str>,
     outcome: JobOutcome,
     now: i64,
-) -> Result<Changed, StoreError> {
+) -> Result<Finished, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     let running = get(&tx, id)?;
@@ -614,7 +676,7 @@ pub(super) fn finish_as(
         )));
     }
 
-    let finished = settle(&tx, actor, &running, outcome, now)?;
+    let finished = settle(&tx, actor, &running, verdict, outcome, now)?;
 
     tx.commit()?;
 
@@ -628,8 +690,17 @@ pub(super) fn fail_running(
     ids: Option<&[i64]>,
     message: &str,
     now: i64,
-) -> Result<Vec<Changed>, StoreError> {
+) -> Result<Vec<Finished>, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    // Parked jobs survive losing a runner. Their next answer must start a fresh turn.
+    if let Some(ids) = ids {
+        for id in ids {
+            tx.execute("UPDATE jobs SET turn='released' WHERE id=?1 AND state='parked'", [*id])?;
+        }
+    } else {
+        tx.execute("UPDATE jobs SET turn='released' WHERE state='parked'", ())?;
+    }
 
     let running: Vec<Job> = tx
         .prepare(&format!(
@@ -645,7 +716,7 @@ pub(super) fn fail_running(
             message: message.to_owned(),
         };
 
-        failed.push(settle(&tx, Actor::Daemon, job, outcome, now)?);
+        failed.push(settle(&tx, Actor::Daemon, job, None, outcome, now)?);
     }
 
     tx.commit()?;
@@ -658,9 +729,10 @@ fn settle(
     conn: &Connection,
     actor: Actor,
     running: &Job,
+    verdict: Option<&str>,
     outcome: JobOutcome,
     now: i64,
-) -> Result<Changed, StoreError> {
+) -> Result<Finished, StoreError> {
     let (state, kind, result, head, usage, summary) = match outcome {
         JobOutcome::Done { summary, head, usage } => (
             JobState::Done,
@@ -680,26 +752,43 @@ fn settle(
         ),
     };
 
+    let verdict = verdict.or_else(|| {
+        if state == JobState::Done {
+            summary_verdict(&result)
+        } else {
+            None
+        }
+    });
+
     conn.execute(
-        "UPDATE jobs SET state = ?1, result = ?2, head = ?3, usage = ?4, finished_at = ?5, updated_at = ?5 WHERE id = ?6",
+        "UPDATE jobs SET verdict = ?7, state = ?1, result = ?2, head = ?3, usage = ?4, finished_at = ?5, updated_at = ?5 WHERE id = ?6",
         params![
             state.as_str(),
             result,
             head,
             usage.map(|usage| serde_json::to_string(&usage).expect("usage serializes")),
             now,
-            running.id
+            running.id,
+            verdict
         ],
     )?;
 
     let job = get(conn, running.id)?;
+    let body: String = result.chars().take(crate::validate::MAX_DESCRIPTION_CHARS).collect();
+    let body = if body.is_empty() { &summary } else { &body };
+    let report = super::comments::insert(
+        conn,
+        Actor::Job(job.id),
+        job.ticket_id,
+        Some(job.id),
+        body,
+        now,
+        "report",
+    )?
+    .event;
     let event = record(conn, actor, kind, &job, summary, now)?;
 
-    Ok(Changed {
-        job,
-        event: Some(event),
-        mcp_token: None,
-    })
+    Ok(Finished { job, event, report })
 }
 
 /// Every role in flow order with its seats, the job running on each and the count of jobs waiting.
@@ -759,7 +848,7 @@ pub(super) fn squad_status(conn: &Connection, squad: &Squad) -> Result<SquadStat
 }
 
 /// Bumps the job's ticket and appends the `job.*` row for the job as it is now.
-fn record(
+pub(super) fn record(
     conn: &Connection,
     actor: Actor,
     kind: &'static str,
@@ -790,4 +879,28 @@ fn record(
         activity,
         ticket: Some(tickets::get(conn, job.ticket_id)?.summary),
     })
+}
+
+/// Only the closing line counts, so a verdict quoted earlier in the report cannot advance a ticket.
+fn summary_verdict(summary: &str) -> Option<&'static str> {
+    let line = summary.lines().rev().find(|line| !line.trim().is_empty())?;
+    let line = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_'));
+
+    let (label, value) = line.split_once(':')?;
+    if !label.eq_ignore_ascii_case("verdict") {
+        return None;
+    }
+
+    ["pass", "changes"]
+        .into_iter()
+        .find(|candidate| value.trim().eq_ignore_ascii_case(candidate))
+}
+
+#[test]
+fn only_a_verdict_on_the_last_nonempty_line_counts() {
+    assert_eq!(summary_verdict("Result\n **VERDICT: PASS** \n \n"), Some("pass"));
+    assert_eq!(summary_verdict("Verdict: pass\n_Verdict: Changes_"), Some("changes"));
+    assert_eq!(summary_verdict("Verdict: pass\nMore text"), None);
+    assert_eq!(summary_verdict("Verdict: passed"), None);
+    assert_eq!(summary_verdict("  "), None);
 }

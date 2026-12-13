@@ -37,7 +37,10 @@
   let previousTicket = $state(untrack(() => ticketId));
 
   const role = $derived(roleForStation(station));
-  const hasOpenJob = $derived(jobs.some((job) => isOpen(job.state)) || (badge !== null && isOpen(badge.state)));
+  const hasOpenJob = $derived(
+    jobs.some((job) => job.role !== 'pm' && isOpen(job.state)) || (badge !== null && isOpen(badge.state)),
+  );
+  let answer = $state('');
   const canDispatch = $derived(loaded && role !== undefined && !hasOpenJob);
 
   // The daemon bumps the ticket's `updated_at` on every job transition, and the badge carries the newest
@@ -51,6 +54,7 @@
 
     if (ticketId !== untrack(() => previousTicket)) {
       previousTicket = ticketId;
+      answer = '';
       jobs = [];
       loaded = false;
       error = null;
@@ -117,6 +121,13 @@
     return run(() => api.dispatchJob(ticketId), 'Could not dispatch the job.');
   }
 
+  function sendAnswer(): Promise<void> {
+    return run(async () => {
+      await api.answerQuestion(ticketId, answer.trim());
+      answer = '';
+    }, 'Could not answer the PM.');
+  }
+
   function cancel(job: Job): Promise<void> {
     return run(() => api.cancelJob(job.id), 'Could not cancel the job.');
   }
@@ -164,7 +175,8 @@
               <span class="min-w-0 flex-1">
                 <span class="block truncate font-mono text-xs text-fg">{job.key}</span>
                 <span class="block truncate text-xs text-fg-3">
-                  {ROLE_LABELS[job.role]} · {STATE_LABELS[job.state]} ·
+                  {ROLE_LABELS[job.role]} ·
+                  {#if job.role === 'pm' && job.trigger}<span>Trigger: {job.trigger}</span> · {/if} {STATE_LABELS[job.state]} ·
                   <time datetime={lastAt} title={formatTime(lastAt)}>{formatRelative(lastAt)}</time>
                 </span>
               </span>
@@ -224,12 +236,29 @@
                 {/if}
               </dl>
 
+              {#if job.state === 'done' && job.verdict}
+                <p class="text-xs font-semibold text-fg">Verdict: {job.verdict === 'pass' ? 'Pass' : 'Changes requested'}</p>
+              {/if}
+
               {#if job.result}
                 <p class="rounded-sm border border-line bg-surface-1 px-2.5 py-2 text-xs break-words whitespace-pre-wrap text-fg">{job.result}</p>
               {/if}
 
               {#if job.state !== 'queued'}
                 <JobLog {job} />
+              {/if}
+
+              {#if job.role === 'pm' && job.state === 'parked'}
+                <label class="text-sm text-fg">
+                  Answer the PM
+                  <textarea class="block w-full rounded border border-line p-2" bind:value={answer} maxlength="20000"></textarea>
+                </label>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={busy || !answer.trim()}
+                  onclick={sendAnswer}
+                >Send answer</button>
               {/if}
 
               {#if isOpen(job.state)}

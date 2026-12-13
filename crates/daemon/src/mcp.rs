@@ -2,7 +2,7 @@
 //!
 //! The server is stateless (no `Mcp-Session-Id`) and answers every `POST` with one JSON body, so `GET` and `DELETE`
 //! are 405. The auth, `Host` and `Origin` checks run before it, in [`crate::auth::guard`], which also decides the
-//! request's scope (design 6): the board token gets every tool, a job's scoped token only that job's `task_*` tools.
+//! request's scope (design 6): PM tools require a running PM job. Board tools require the master token.
 //! Each tool returns the JSON the REST route returns as one text block. Bad input and a missing ticket come back as
 //! a tool result with `isError`; a store failure is a JSON-RPC internal error whose cause is only logged.
 
@@ -47,8 +47,7 @@ pub fn service(state: AppState, max_body: usize) -> StreamableHttpService<Kanban
     service_with_scope(state, max_body, Scope::Master)
 }
 
-/// The MCP service with only `job_id`'s task tools (design 6), for a request that came in with the job's scoped
-/// token.
+/// A scoped token limits job tools to one job and its ticket.
 pub fn scoped_service(
     state: AppState,
     max_body: usize,
@@ -131,8 +130,7 @@ pub async fn entry(state: AppState, scope: McpScope, max_body: usize, request: R
     }
 }
 
-/// What one MCP caller may do (design 6): `Master` is the board token with every tool; `Job(id)` is a job's scoped
-/// token with only that job's `task_*` tools.
+/// Board operations and job-scoped operations have separate authorization checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scope {
     Master,
@@ -266,6 +264,53 @@ struct TaskAnswer {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PmMove {
+    job: i64,
+    #[schemars(schema_with = "station_schema")]
+    station: String,
+    note: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PmSpec {
+    job: i64,
+    spec: Option<String>,
+    acceptance: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PmRoute {
+    job: i64,
+    #[schemars(schema_with = "station_list_schema")]
+    route: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PmDispatch {
+    job: i64,
+    role: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PmAnswer {
+    job: i64,
+    answer: String,
+    question: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PmNote {
+    job: i64,
+    note: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct TaskRef {
     /// The job's id.
     job: i64,
@@ -288,7 +333,16 @@ struct TaskAsk {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Verdict {
+    Pass,
+    Changes,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct TaskDone {
+    /// Whether the check passed or needs another round of development.
+    verdict: Option<Verdict>,
     /// The job's id.
     job: i64,
     /// The closing summary, at most 20000 characters.
@@ -565,7 +619,122 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Read a job and its ticket — the handoff packet: title, description, spec, acceptance criteria, branch and head, round, state.",
+        description = "Move along the route or back to Dev with a reason (1 to 2000 characters). Stop at awaiting_approval for human approval."
+    )]
+    async fn pm_move(&self, Parameters(args): Parameters<PmMove>) -> Result<CallToolResult, ErrorData> {
+        reply(
+            async {
+                let (actor, id) = self.pm(args.job).await?;
+                self.move_to_as(
+                    actor,
+                    MoveTicket {
+                        id,
+                        station: args.station,
+                    },
+                    Some(args.note),
+                )
+                .await
+            }
+            .await,
+        )
+    }
+
+    #[tool(description = "Set the spec or acceptance criteria on this ticket.")]
+    async fn pm_spec(&self, Parameters(args): Parameters<PmSpec>) -> Result<CallToolResult, ErrorData> {
+        reply(
+            async {
+                let (actor, id) = self.pm(args.job).await?;
+                self.spec_as(
+                    actor,
+                    TicketSpec {
+                        id,
+                        spec: args.spec,
+                        acceptance: args.acceptance,
+                    },
+                )
+                .await
+            }
+            .await,
+        )
+    }
+
+    #[tool(description = "Set the route in train order starting at the current station. An empty route clears it.")]
+    async fn pm_route(&self, Parameters(args): Parameters<PmRoute>) -> Result<CallToolResult, ErrorData> {
+        reply(
+            async {
+                let (actor, id) = self.pm(args.job).await?;
+                self.route_as(
+                    actor,
+                    RouteTicket {
+                        id,
+                        stations: args.route,
+                    },
+                )
+                .await
+            }
+            .await,
+        )
+    }
+
+    #[tool(description = "Dispatch a squad role at the current station. Omit role for the default.")]
+    async fn pm_dispatch(&self, Parameters(args): Parameters<PmDispatch>) -> Result<CallToolResult, ErrorData> {
+        reply(
+            async {
+                let (actor, id) = self.pm(args.job).await?;
+                self.dispatch_as(
+                    actor,
+                    DispatchJob {
+                        ticket: id,
+                        role: args.role,
+                    },
+                )
+                .await
+            }
+            .await,
+        )
+    }
+
+    #[tool(description = "Answer and resume the parked squad job on this ticket.")]
+    async fn pm_answer(&self, Parameters(args): Parameters<PmAnswer>) -> Result<CallToolResult, ErrorData> {
+        reply(
+            async {
+                let (actor, id) = self.pm(args.job).await?;
+                self.answer_as(
+                    actor,
+                    TaskAnswer {
+                        ticket: id,
+                        answer: args.answer,
+                        question: args.question,
+                    },
+                )
+                .await
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Record a PM decision, rationale, risks and next steps on this ticket in at most 4096 UTF-8 bytes."
+    )]
+    async fn pm_note(&self, Parameters(args): Parameters<PmNote>) -> Result<CallToolResult, ErrorData> {
+        reply(
+            async {
+                let (actor, id) = self.pm(args.job).await?;
+                let note = validate::comment_body(&args.note)?;
+                if note.len() > 4096 {
+                    return Err(Failure::Rejected("keep a PM note within 4096 UTF-8 bytes".into()));
+                }
+                self.store
+                    .comment(actor, id, Some(args.job), note.to_owned(), "pm_note")
+                    .await
+                    .map_err(Failure::from)
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Read a job and its ticket — the handoff packet: title, description, spec, acceptance criteria, branch and head, round, state. A PM turn also receives the briefing with its trigger and ticket history.",
         annotations(read_only_hint = true)
     )]
     async fn task_get(&self, Parameters(args): Parameters<TaskRef>) -> Result<CallToolResult, ErrorData> {
@@ -580,7 +749,7 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Ask a question on a running job, then end the turn: the question lands in the job's log, the job is parked (its seat is freed, `job.parked`), and the PM answers it with `task_answer`, which resumes the job."
+        description = "Ask a question on a running job, then end the turn: the question lands in the job's log, the job is parked (its seat is freed, `job.parked`), and the PM or user can resume it by answering."
     )]
     async fn task_ask(&self, Parameters(args): Parameters<TaskAsk>) -> Result<CallToolResult, ErrorData> {
         reply(self.ask(args).await)
@@ -663,6 +832,20 @@ impl Kanban {
 
 impl Kanban {
     /// Refuses a job-scoped caller on a board-wide tool: only the board token may call `tool`.
+    /// Derive the ticket from the authenticated running job. No PM tool accepts a ticket id.
+    async fn pm(&self, id: i64) -> Result<(Actor, i64), Failure> {
+        if !matches!(self.scope, Scope::Job(job) if job==id) {
+            return Err(Failure::Rejected("use the PM job's own scoped token".into()));
+        }
+        let job = self.store.job(id).await?;
+        if job.role != Role::Pm || job.state != JobState::Running {
+            return Err(Failure::Rejected(
+                "only a running PM job may orchestrate its ticket".into(),
+            ));
+        }
+        Ok((Actor::Job(id), job.ticket_id))
+    }
+
     fn require_master(&self, tool: &str) -> Result<(), Failure> {
         match self.scope {
             Scope::Master => Ok(()),
@@ -829,13 +1012,30 @@ impl Kanban {
 
     async fn move_to(&self, args: MoveTicket) -> Result<crate::model::Ticket, Failure> {
         self.require_master("ticket_move")?;
+        self.move_to_as(Actor::Mcp, args, None).await
+    }
 
+    async fn move_to_as(
+        &self,
+        actor: Actor,
+        args: MoveTicket,
+        note: Option<String>,
+    ) -> Result<crate::model::Ticket, Failure> {
         let station = parse_station(&args.station)?;
         let ticket = self
             .store
             .ticket(args.id)
             .await
             .map_err(|error| ticket_failure(error, args.id))?;
+
+        if let Some(reason) = &note {
+            if reason.trim().is_empty() || reason.chars().count() > 2000 {
+                return Err(Failure::Rejected("give a move note of 1 to 2000 characters".into()));
+            }
+            if matches!(station, Station::Merge | Station::Done) {
+                return Err(Failure::Rejected("approval stays human".into()));
+            }
+        }
 
         // PM-driven moves follow the train (design 5): forward, or back to dev with findings. When the PM set a
         // route, forward moves must stay on it. Moving to the station the ticket is in stays a no-op; manual moves
@@ -854,7 +1054,7 @@ impl Kanban {
 
         // The forge runs on `awaiting_approval` and `merge` too (design 10): an API forge opens the PR, the plain
         // forge merges and pushes — the same as a move by hand on the board.
-        crate::forge::flow::move_with_forge(&self.state, Actor::Mcp, args.id, station)
+        crate::forge::flow::move_with_expected(&self.state, actor, args.id, station, note.map(|note| (ticket, note)))
             .await
             .map_err(|error| match error {
                 crate::forge::flow::FlowError::Conflict(message) => Failure::Rejected(message),
@@ -866,7 +1066,10 @@ impl Kanban {
     /// the ticket is in.
     async fn route(&self, args: RouteTicket) -> Result<crate::model::Ticket, Failure> {
         self.require_master("ticket_route")?;
+        self.route_as(Actor::Mcp, args).await
+    }
 
+    async fn route_as(&self, actor: Actor, args: RouteTicket) -> Result<crate::model::Ticket, Failure> {
         let ticket = self
             .store
             .ticket(args.id)
@@ -894,7 +1097,7 @@ impl Kanban {
         }
 
         self.store
-            .set_route(Actor::Mcp, args.id, stations)
+            .set_route(actor, args.id, stations)
             .await
             .map_err(|error| ticket_failure(error, args.id))
     }
@@ -911,7 +1114,10 @@ impl Kanban {
 
     async fn spec(&self, args: TicketSpec) -> Result<crate::model::Ticket, Failure> {
         self.require_master("ticket_spec")?;
+        self.spec_as(Actor::Mcp, args).await
+    }
 
+    async fn spec_as(&self, actor: Actor, args: TicketSpec) -> Result<crate::model::Ticket, Failure> {
         if args.spec.is_none() && args.acceptance.is_none() {
             return Err(Failure::Rejected(
                 "nothing to write: give `spec` and/or `acceptance`".to_owned(),
@@ -927,18 +1133,21 @@ impl Kanban {
         }
 
         self.store
-            .set_spec(Actor::Mcp, args.id, args.spec, args.acceptance)
+            .set_spec(actor, args.id, args.spec, args.acceptance)
             .await
             .map_err(|error| ticket_failure(error, args.id))
     }
 
     async fn answer(&self, args: TaskAnswer) -> Result<crate::model::Ticket, Failure> {
         self.require_master("task_answer")?;
+        self.answer_as(Actor::Mcp, args).await
+    }
 
+    async fn answer_as(&self, actor: Actor, args: TaskAnswer) -> Result<crate::model::Ticket, Failure> {
         validate::ticket_text("answer", &args.answer)?;
 
         self.store
-            .answer_question(Actor::Mcp, args.ticket, args.answer, args.question)
+            .answer_question(actor, args.ticket, args.answer, args.question)
             .await
             .map_err(|error| ticket_failure(error, args.ticket))
     }
@@ -957,6 +1166,11 @@ impl Kanban {
             .ticket(job.ticket_id)
             .await
             .map_err(|error| ticket_failure(error, job.ticket_id))?;
+
+        if job.role == Role::Pm {
+            let briefing = self.store.briefing(&job).await?;
+            return Ok(json!({"job":job,"ticket":ticket,"briefing":briefing}));
+        }
 
         Ok(json!({ "job": job, "ticket": ticket }))
     }
@@ -977,7 +1191,7 @@ impl Kanban {
         Ok(json!({
             "event": event,
             "job": job,
-            "note": "asked, end your turn — the job is parked until the PM answers with task_answer",
+            "note": "asked, end your turn — the job is parked until its question is answered",
         }))
     }
 
@@ -1100,9 +1314,13 @@ impl Kanban {
         };
 
         self.store
-            .finish_job_as(
+            .finish_with_verdict(
                 actor,
                 args.job,
+                args.verdict.map(|verdict| match verdict {
+                    Verdict::Pass => "pass",
+                    Verdict::Changes => "changes",
+                }),
                 JobOutcome::Done {
                     summary: args.summary,
                     head,
@@ -1149,7 +1367,10 @@ impl Kanban {
     /// Queues a job, with the role picked when the station has more than one.
     async fn dispatch(&self, args: DispatchJob) -> Result<Job, Failure> {
         self.require_master("job_dispatch")?;
+        self.dispatch_as(Actor::Mcp, args).await
+    }
 
+    async fn dispatch_as(&self, actor: Actor, args: DispatchJob) -> Result<Job, Failure> {
         let role = args
             .role
             .map(|name| {
@@ -1161,8 +1382,12 @@ impl Kanban {
             })
             .transpose()?;
 
+        if matches!(actor, Actor::Job(_)) && role == Some(Role::Pm) {
+            return Err(Failure::Rejected("choose a squad role".into()));
+        }
+
         self.store
-            .dispatch_job(Actor::Mcp, args.ticket, role)
+            .dispatch_job(actor, args.ticket, role)
             .await
             .map_err(|error| ticket_failure(error, args.ticket))
     }

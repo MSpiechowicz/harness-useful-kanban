@@ -34,11 +34,22 @@ pub fn has_api_forge(state: &AppState) -> bool {
 /// Moves a ticket, running its project's forge's part of the move: `awaiting_approval` opens the PR on an API forge,
 /// `merge` approves (plain) or merges an approved PR (API forge). Anything else is a plain move.
 pub async fn move_with_forge(state: &AppState, actor: Actor, id: i64, station: Station) -> Result<Ticket, FlowError> {
+    move_with_expected(state, actor, id, station, None).await
+}
+
+/// Keep the PM's snapshot through the forge call without keeping a database transaction open.
+pub(crate) async fn move_with_expected(
+    state: &AppState,
+    actor: Actor,
+    id: i64,
+    station: Station,
+    expected: Option<(Ticket, String)>,
+) -> Result<Ticket, FlowError> {
     let (project, forge) = state.project_of_ticket(id).await?;
     let api = project.forge.is_api();
 
     if api && station == Station::AwaitingApproval {
-        return open_pr_on_approval(state, actor, id, &project, forge.as_ref()).await;
+        return open_pr_on_approval(state, actor, id, &project, forge.as_ref(), expected).await;
     }
 
     if station == Station::Merge {
@@ -52,7 +63,7 @@ pub async fn move_with_forge(state: &AppState, actor: Actor, id: i64, station: S
         return approve_plain_merge(state, actor, id, &project).await;
     }
 
-    Ok(state.store.move_ticket(actor, id, station).await?)
+    Ok(state.store.move_if_current(actor, id, station, expected).await?)
 }
 
 /// The plain-git forge's approval (design 10): merge the ticket's branch into the remote's base branch and push, then
@@ -115,7 +126,13 @@ async fn open_pr_on_approval(
     id: i64,
     project: &Project,
     forge: &dyn Forge,
+    expected: Option<(Ticket, String)>,
 ) -> Result<Ticket, FlowError> {
+    let log_actor = if matches!(actor, Actor::Job(_)) {
+        actor
+    } else {
+        Actor::Daemon
+    };
     let cloned = project.clone_spec().is_some();
 
     if project.repo.is_none() && !cloned {
@@ -136,7 +153,8 @@ async fn open_pr_on_approval(
     if !cloned && let Err(reason) = super::plain::push_branch(project, &branch).await {
         state
             .store
-            .log_forge(
+            .log_forge_as(
+                log_actor,
                 id,
                 "forge.pr_failed",
                 format!("Pushing {branch} to {} failed: {reason}", project.remote),
@@ -163,7 +181,8 @@ async fn open_pr_on_approval(
         Err(error) => {
             state
                 .store
-                .log_forge(
+                .log_forge_as(
+                    log_actor,
                     id,
                     "forge.pr_failed",
                     format!("Opening a PR for {branch} failed: {error}"),
@@ -177,13 +196,17 @@ async fn open_pr_on_approval(
         }
     };
 
-    state.store.move_ticket(actor, id, Station::AwaitingApproval).await?;
+    state
+        .store
+        .move_if_current(actor, id, Station::AwaitingApproval, expected)
+        .await?;
 
     state.store.open_pr(id, pr.number, &pr.url, &pr.head_sha).await?;
 
     state
         .store
-        .log_forge(
+        .log_forge_as(
+            log_actor,
             id,
             "forge.pr_opened",
             format!("Opened PR #{} for {branch} ({})", pr.number, pr.url),

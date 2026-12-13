@@ -141,7 +141,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 24);
+    assert_eq!(db::supported_version(), 26);
 }
 
 #[test]
@@ -1363,9 +1363,11 @@ fn migration_twenty_three_adds_the_attachments_table_to_a_version_twenty_two_dat
     let path = dir.path().join("kanban.sqlite3");
 
     // A database as the previous build left it: no attachments table, version 22, a ticket to keep.
-    drop(db::open(&path).unwrap());
-    let old = RawConnection::open(&path).unwrap();
-    old.execute_batch("DROP TABLE runners; DROP TABLE attachments").unwrap();
+    let old = version_twenty_five(&path);
+    old.execute_batch(
+        "DROP TABLE settings; ALTER TABLE jobs DROP COLUMN verdict; DROP TABLE runners; DROP TABLE attachments",
+    )
+    .unwrap();
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'backlog', 1, 1)",
         (),
@@ -1402,9 +1404,9 @@ fn migration_twenty_four_adds_the_runners_table_to_a_version_twenty_three_databa
     let path = dir.path().join("kanban.sqlite3");
 
     // A database as the previous build left it: no runners table, version 23, a ticket to keep.
-    drop(db::open(&path).unwrap());
-    let old = RawConnection::open(&path).unwrap();
-    old.execute_batch("DROP TABLE runners").unwrap();
+    let old = version_twenty_five(&path);
+    old.execute_batch("DROP TABLE settings; ALTER TABLE jobs DROP COLUMN verdict; DROP TABLE runners")
+        .unwrap();
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'backlog', 1, 1)",
         (),
@@ -1433,4 +1435,81 @@ fn migration_twenty_four_adds_the_runners_table_to_a_version_twenty_three_databa
         .query_row("SELECT COUNT(*) FROM tickets", (), |row| row.get(0))
         .unwrap();
     assert_eq!(kept, 1);
+}
+
+#[test]
+fn migration_twenty_five_adds_the_autopilot_to_a_version_twenty_four_database() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    // A database as the previous build left it: version 24, a ticket to keep.
+    let old = version_twenty_five(&path);
+    old.execute_batch("DROP TABLE settings; ALTER TABLE jobs DROP COLUMN verdict")
+        .unwrap();
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'backlog', 1, 1)",
+        (),
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 24).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    let setting: String = conn
+        .query_row("SELECT value FROM settings WHERE key = 'autopilot'", (), |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(setting, "off");
+    conn.prepare("SELECT verdict FROM jobs").unwrap();
+
+    let kept: String = conn
+        .query_row("SELECT title FROM tickets", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, "Kept");
+}
+
+fn version_twenty_five(path: &std::path::Path) -> RawConnection {
+    version_twenty_one(path, None);
+    let old = RawConnection::open(path).unwrap();
+    old.execute("DELETE FROM tickets", ()).unwrap();
+    for sql in [
+        include_str!("../../src/db/migrations/022_projects.sql"),
+        include_str!("../../src/db/migrations/023_attachments.sql"),
+        include_str!("../../src/db/migrations/024_runners.sql"),
+        include_str!("../../src/db/migrations/025_autopilot.sql"),
+    ] {
+        old.execute_batch(sql).unwrap();
+    }
+    old.pragma_update(None, "user_version", 25).unwrap();
+    old
+}
+
+#[test]
+fn migration_twenty_six_keeps_the_station_job_and_opens_a_separate_pm_track() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+    let old = version_twenty_five(&path);
+    old.execute_batch(
+        "INSERT INTO tickets(title,station,created_at,updated_at) VALUES ('Kept','dev',1,1);
+        INSERT INTO jobs(ticket_id,station,role,round,harness,state,created_at,updated_at)
+        VALUES(1,'dev','backend',0,'claude','parked',1,1)",
+    )
+    .unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO jobs(ticket_id,station,role,round,harness,state,created_at,updated_at,trigger)
+        VALUES(1,'dev','pm',0,'claude','queued',1,1,'question')",
+        (),
+    )
+    .unwrap();
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM jobs", (), |row| row.get::<i64>(0))
+            .unwrap(),
+        2
+    );
 }

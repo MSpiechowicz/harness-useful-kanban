@@ -12,6 +12,7 @@
     type RoleDraft,
   } from '$lib/squad';
 
+  import Autopilot from './Autopilot.svelte';
   import Select, { type SelectOption } from '../ui/Select.svelte';
   import SettingRow from './SettingRow.svelte';
   import SettingsGroup from './SettingsGroup.svelte';
@@ -195,6 +196,8 @@
       </button>
     {/snippet}
   </SettingsHeader>
+
+  <Autopilot />
 
   {#if error}
     <p role="alert" class="notice-error">{error}</p>

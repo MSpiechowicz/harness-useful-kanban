@@ -23,7 +23,7 @@ const SUMMARY_WIDTH: usize = 15;
 /// round before a job of that round was dispatched — the badge is the seat working on the card now, not the last
 /// round's job. Also joins the ticket's PR row, for the link on the card.
 pub(super) const SUMMARY_JOIN: &str = "LEFT JOIN jobs j ON j.id =
-    (SELECT MAX(id) FROM jobs WHERE ticket_id = t.id AND station = t.station AND round = t.round)
+    (SELECT MAX(id) FROM jobs WHERE ticket_id = t.id AND role <> 'pm' AND station = t.station AND round = t.round)
     LEFT JOIN prs p ON p.ticket_id = t.id";
 
 /// What a mutation changed: the ticket afterwards, and the row it logged (none when nothing changed).
@@ -110,12 +110,31 @@ pub(super) fn move_to(
     actor: Actor,
     id: i64,
     to: Station,
+    expected: Option<&(Ticket, String)>,
     now: i64,
 ) -> Result<Moved, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    jobs::check_pm(&tx, actor, id)?;
 
     let before = get(&tx, id)?;
     let from = before.summary.station;
+
+    if let Some((expected, _)) = expected {
+        let card = &expected.summary;
+        if from != card.station
+            || before.summary.round != card.round
+            || before.route != expected.route
+            || before.summary.job.as_ref().map(|job| job.id) != card.job.as_ref().map(|job| job.id)
+        {
+            return Err(StoreError::Conflict(format!(
+                "#{id} changed before the autopilot could move it"
+            )));
+        }
+
+        if from == Station::Backlog && list(&tx, None)?.iter().any(crate::autopilot::in_progress) {
+            return Err(StoreError::Conflict("another ticket is already in progress".into()));
+        }
+    }
 
     if from == to {
         return Ok(Moved {
@@ -141,7 +160,14 @@ pub(super) fn move_to(
 
     let mut events = Vec::new();
 
-    if let Some(open) = jobs::open_job(&tx, id)? {
+    // A human move supersedes a pending turn. A PM must stay alive to dispatch and record its decision.
+    if let Some(pm) = jobs::open_job(&tx, id, true)?
+        && actor != Actor::Job(pm.id)
+    {
+        events.extend(jobs::cancel(&tx, actor, &pm, now)?.event);
+    }
+
+    if let Some(open) = jobs::open_job(&tx, id, false)? {
         // The row carries the ticket as it is before the move; `ticket.moved` follows with the ticket after it.
         events.extend(jobs::cancel(&tx, actor, &open, now)?.event);
     }
@@ -156,11 +182,14 @@ pub(super) fn move_to(
         params![to.as_str(), route_text, round, now, id],
     )?;
 
-    let data = if rework {
+    let mut data = if rework {
         json!({ "from": from.as_str(), "to": to.as_str(), "round": round })
     } else {
         json!({ "from": from.as_str(), "to": to.as_str() })
     };
+    if let Some((_, note)) = expected {
+        data["note"] = json!(note);
+    }
     let summary = if rework {
         format!(
             "Moved #{id} from {} to {} (round r{})",
@@ -273,6 +302,7 @@ pub(super) fn set_spec(
     now: i64,
 ) -> Result<SpecSet, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    jobs::check_pm(&tx, actor, id)?;
     let before = get(&tx, id)?;
 
     let spec_changed = spec.as_ref().is_some_and(|value| *value != before.spec);
@@ -355,11 +385,20 @@ pub(super) fn answer(
     now: i64,
 ) -> Result<Answered, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    jobs::check_pm(&tx, actor, ticket_id)?;
     let ticket = get(&tx, ticket_id)?;
+
+    let parked = jobs::parked_job(&tx, ticket_id)?;
+    if matches!(actor, Actor::Job(_)) && parked.as_ref().is_none_or(|job| job.role == Role::Pm) {
+        return Err(StoreError::Conflict("there is no parked squad job to answer".into()));
+    }
+    if actor == Actor::User && parked.is_none() {
+        return Err(StoreError::Conflict("this question has already been handled".into()));
+    }
 
     let question = match question {
         Some(question) => Some(question),
-        None => newest_ask(&tx, ticket_id)?,
+        None => newest_ask(&tx, ticket_id, matches!(actor, Actor::Job(_)))?,
     };
 
     let Some(question) = question else {
@@ -386,7 +425,19 @@ pub(super) fn answer(
             data: serde_json::json!({ "question": question, "answer": answer_text }),
         },
     )?;
-    let resumed = jobs::resume_parked(&tx, squad, ticket_id, actor, now)?;
+    tx.execute(
+        "INSERT INTO ticket_answers(id,ticket_id,data) VALUES (?1,?2,?3)",
+        params![activity.id, ticket_id, activity.data.to_string()],
+    )?;
+
+    let resumed = if let Some(job) = parked {
+        let context = format!("Question: {question}\nAnswer: {answer_text}");
+        tx.execute("UPDATE jobs SET resume_answer=?1 WHERE id=?2", params![context, job.id])?;
+        jobs::resume(&tx, squad, actor, &job, now)?.event
+    } else {
+        None
+    };
+
     let summary = get(&tx, ticket_id)?.summary;
 
     tx.commit()?;
@@ -396,7 +447,7 @@ pub(super) fn answer(
             activity,
             ticket: Some(summary),
         },
-        resumed: resumed.and_then(|changed| changed.event),
+        resumed,
     })
 }
 
@@ -416,6 +467,7 @@ pub(super) fn set_route(
     now: i64,
 ) -> Result<Routed, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    jobs::check_pm(&tx, actor, id)?;
     let before = get(&tx, id)?;
 
     let route_text = serde_json::to_string(&stations).map_err(|error| StoreError::Conflict(error.to_string()))?;
@@ -472,12 +524,12 @@ fn consume_route(route: &[Station], to: Station) -> Vec<Station> {
 }
 
 /// The newest `ask` event of the ticket's jobs, as its question text; none when no job asked.
-fn newest_ask(conn: &Connection, ticket_id: i64) -> Result<Option<String>, StoreError> {
+fn newest_ask(conn: &Connection, ticket_id: i64, squad_only: bool) -> Result<Option<String>, StoreError> {
     let data: Option<String> = conn
         .query_row(
             "SELECT e.data FROM job_events e JOIN jobs j ON j.id = e.job_id
-             WHERE j.ticket_id = ?1 AND e.kind = 'ask' ORDER BY e.id DESC LIMIT 1",
-            [ticket_id],
+             WHERE j.ticket_id = ?1 AND e.kind = 'ask' AND (CAST(?2 AS BIGINT) = 0 OR j.role <> 'pm') ORDER BY (j.state = 'parked') DESC, (j.role = 'pm' AND j.state = 'parked') DESC,e.id DESC LIMIT 1",
+            params![ticket_id,i64::from(squad_only)],
             |row| row.get(0),
         )
         .optional()?;
@@ -560,6 +612,7 @@ fn badge_from_row(row: &Row<'_>, offset: usize, ticket_id: i64) -> crate::db::Re
     Ok(Some(JobBadge {
         id,
         key: JobKey {
+            pm: false,
             ticket: ticket_id,
             station: parsed::<Station>(row, offset + 1)?,
             round: row.get(offset + 2)?,

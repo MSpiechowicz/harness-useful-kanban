@@ -2,6 +2,7 @@
 
 mod activity;
 mod attachments;
+mod autopilot;
 mod comments;
 mod data;
 mod error;
@@ -49,7 +50,9 @@ pub fn routes() -> Router<AppState> {
         .route("/jobs", get(jobs::list).post(jobs::dispatch))
         .route("/jobs/{id}", get(jobs::show))
         .route("/jobs/{id}/events", get(jobs::events))
+        .route("/tickets/{id}/answer", post(jobs::answer))
         .route("/jobs/{id}/cancel", post(jobs::cancel))
+        .route("/autopilot", get(autopilot::show).put(autopilot::update))
         .route("/queue", get(jobs::queue))
         .route("/squad", get(squad::show).put(squad::update))
         .route("/squad/import", post(squad::import))

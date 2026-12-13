@@ -129,6 +129,10 @@ export class ApiClient {
     return this.request('GET', `/api/jobs/${id}/events${suffix}`);
   }
 
+  answerQuestion(ticket: number, answer: string): Promise<Ticket> {
+    return this.request('POST', `/api/tickets/${ticket}/answer`, { body: { answer } });
+  }
+
   cancelJob(id: number): Promise<Job> {
     return this.request('POST', `/api/jobs/${id}/cancel`);
   }
@@ -209,6 +213,14 @@ export class ApiClient {
 
   updateData(update: DataUpdate): Promise<DataInfo> {
     return this.request('PUT', '/api/data', { body: update });
+  }
+
+  autopilot(): Promise<{ enabled: boolean }> {
+    return this.request('GET', '/api/autopilot');
+  }
+
+  setAutopilot(enabled: boolean): Promise<{ enabled: boolean }> {
+    return this.request('PUT', '/api/autopilot', { body: { enabled } });
   }
 
   preferences(): Promise<Preferences> {

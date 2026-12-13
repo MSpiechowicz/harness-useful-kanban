@@ -18,6 +18,8 @@ const MILLIS_PER_DAY: i64 = 86_400_000;
 pub enum Actor {
     /// The person at the board, through the REST API.
     User,
+    /// The watcher queuing a PM turn or reporting a stop.
+    Autopilot,
     /// An agent, through the MCP server.
     Mcp,
     /// A runner, as it takes a job and reports it finished.
@@ -32,6 +34,7 @@ impl Actor {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",
+            Self::Autopilot => "autopilot",
             Self::Mcp => "mcp",
             Self::Runner => "runner",
             Self::Daemon => "daemon",
@@ -63,6 +66,22 @@ pub(super) struct NewActivity {
 
 /// Appends a row and returns it as it was stored.
 pub(super) fn insert(conn: &Connection, at: i64, row: &NewActivity) -> Result<Activity, StoreError> {
+    // Keep the human intervention boundary even after activity retention removes this row.
+    if matches!(row.actor, Actor::User | Actor::Mcp)
+        && matches!(
+            row.kind,
+            "ticket.moved" | "task.answered" | "comment.created" | "job.queued"
+        )
+        && let Some(id) = row.ticket_id
+    {
+        conn.execute(
+            "UPDATE tickets SET pm_stopped=NULL, pm_reset=COALESCE(
+                (SELECT MAX(id) FROM jobs WHERE ticket_id=?1 AND role='pm' AND state='failed'),0)
+             WHERE id=?1",
+            [id],
+        )?;
+    }
+
     conn.execute(
         "INSERT INTO activity (at, ticket_id, kind, actor, station, round, summary, data)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -83,7 +102,7 @@ pub(super) fn insert(conn: &Connection, at: i64, row: &NewActivity) -> Result<Ac
         at: rfc3339(at),
         ticket_id: row.ticket_id,
         kind: row.kind.to_owned(),
-        actor: row.actor.as_str().to_owned(),
+        actor: row.actor.label(),
         station: row.station.map(|station| station.as_str().to_owned()),
         round: row.round,
         summary: row.summary.clone(),

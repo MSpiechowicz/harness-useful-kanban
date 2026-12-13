@@ -144,6 +144,16 @@ pub struct Job {
     pub state: JobState,
     /// The summary of a job that is `done`, or the message of one that `failed`.
     pub result: Option<String>,
+    /// A checking job can request another round of development.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    /// The watcher records the event that caused this turn so a restart never repeats it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<i64>,
+    #[serde(skip)]
+    pub retry_of: Option<i64>,
     /// The git branch the job works on; set when a runner takes it.
     pub branch: Option<String>,
     /// The commit the branch pointed at when the job finished as `done`.
@@ -466,6 +476,7 @@ pub struct PreferencesUpdate {
 /// A comment on a ticket, from the user (`user`), an agent (`mcp`) or a job's agent (`job#<id>`).
 #[derive(Debug, Clone, Serialize)]
 pub struct Comment {
+    pub kind: String,
     pub id: i64,
     pub ticket_id: i64,
     pub at: String,

@@ -52,6 +52,8 @@ pub struct AppState {
     pub hello_timeout: Duration,
     /// How often a connected runner's row is touched, and the presence task prunes and compares the live runners.
     pub runner_heartbeat: Duration,
+    /// How often to catch up with activity on other daemons.
+    pub autopilot_interval: Duration,
     /// How long a runner's row may go untouched before it no longer counts as connected: a daemon that crashed left it.
     pub runner_stale: Duration,
     /// The config file the daemon was started with, when there is one; `POST /api/squad/import` and
@@ -74,6 +76,7 @@ impl AppState {
             forge_lock: Arc::new(Mutex::new(())),
             hello_timeout: HELLO_TIMEOUT,
             runner_heartbeat: RUNNER_HEARTBEAT,
+            autopilot_interval: Duration::from_secs(10),
             runner_stale: RUNNER_STALE,
             config_file: None,
             database: Backend::Local(PathBuf::new()),

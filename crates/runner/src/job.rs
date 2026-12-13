@@ -733,14 +733,21 @@ fn conclude(
         }
         Agent::Finished(finished) if finished.is_error => Outcome::Failed(with_note(finished.text)),
         Agent::Finished(finished) => match (head, push_error) {
-            (Ok(_), Some(message)) => Outcome::Failed(with_note(message)),
+            (Ok(_), Some(message)) | (Err(message), _) => {
+                // A failed push or head lookup should not discard the agent's handoff.
+                let report = if finished.text.is_empty() {
+                    message
+                } else {
+                    format!("{message}\n\n{}", finished.text)
+                };
+                Outcome::Failed(with_note(report))
+            }
             (Ok(head), None) => Outcome::Done {
                 branch: start.branch.clone(),
                 head,
                 summary: with_note(finished.text),
                 usage,
             },
-            (Err(message), _) => Outcome::Failed(with_note(message)),
         },
     }
 }
@@ -838,6 +845,7 @@ mod tests {
             panic!("not failed");
         };
 
+        assert!(message.contains("All done."));
         assert!(message.starts_with("pushing kanban/1 to https://forge failed: denied for ***"));
         assert!(!message.contains("ghp_supersecret"));
         assert!(message.contains("uncommitted changes"));
