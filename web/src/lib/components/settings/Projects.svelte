@@ -393,27 +393,27 @@
   {#if list === null}
     <p class="text-sm text-fg-3">Loading…</p>
   {:else}
-    <SettingsGroup label="Project list">
+    <!-- Like the squad's role list: inset rounded rows, so selection, hover and focus all follow the corners. -->
+    <section
+      aria-label="Project list"
+      class="flex max-h-80 flex-col gap-0.5 overflow-y-auto rounded-md border border-line bg-surface-2 p-1"
+    >
       {#each list as item (item.id)}
         {@const active = selected === item.id}
         {@const Icon = item.forge === 'plain' ? GitBranch : GitPullRequest}
 
         <button
           type="button"
-          class="relative flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 {active
-            ? 'bg-surface-3'
+          class="flex w-full min-w-0 shrink-0 items-center gap-3 rounded-sm px-3 py-2 text-left transition-colors focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-60 {active
+            ? 'bg-accent-wash'
             : 'hover:bg-hover disabled:hover:bg-transparent'}"
           aria-pressed={active}
           disabled={dirty && !active}
           title={dirty && !active ? 'Save or discard the unsaved changes first.' : undefined}
           onclick={() => select(item.id)}
         >
-          {#if active}
-            <span class="absolute inset-y-0 left-0 w-0.5 bg-accent" aria-hidden="true"></span>
-          {/if}
-
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-sm font-medium text-fg">{item.name}</span>
+            <span class="block truncate text-sm text-fg {active ? 'font-semibold' : 'font-medium'}">{item.name}</span>
             {#if summaryOf(item)}
               <span class="mt-0.5 block truncate font-mono text-xs text-fg-3">{summaryOf(item)}</span>
             {:else}
@@ -431,9 +431,9 @@
           </span>
         </button>
       {:else}
-        <p class="px-4 py-3 text-sm text-fg-3">No projects yet. Add one to give the jobs a repository to work in.</p>
+        <p class="px-3 py-2 text-sm text-fg-3">No projects yet. Add one to give the jobs a repository to work in.</p>
       {/each}
-    </SettingsGroup>
+    </section>
   {/if}
 
   {#if draft !== null}
