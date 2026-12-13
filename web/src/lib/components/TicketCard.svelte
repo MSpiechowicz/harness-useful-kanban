@@ -4,9 +4,10 @@
   import type { TicketSummary } from '$lib/api/types';
   import { ticketStateIcon } from '$lib/columnStyle';
   import { startTicketDrag } from '$lib/dragDrop';
-  import { ROLE_LABELS, STATE_LABELS } from '$lib/jobs';
+  import { blockedLabel, ROLE_LABELS, STATE_LABELS } from '$lib/jobs';
   import { safeWebHref } from '$lib/markdown';
   import { projects } from '$lib/stores/projects.svelte';
+import { queue } from '$lib/stores/queue.svelte';
   import { ticketHref } from '$lib/stores/route.svelte';
 
   import ColumnIcon from './ColumnIcon.svelte';
@@ -27,6 +28,10 @@
 
   // Named only when the board has several projects: with one, the label would say nothing.
   const projectLabel = $derived(projects.labelOf(ticket.project));
+
+  // Only a queued job that cannot start until something changes says so; ordinary queueing stays quiet. The reason
+  // comes from the queue store: the card's job badge is rebuilt by every event and carries none.
+  const blocked = $derived(ticket.job?.state === 'queued' ? queue.blockingFor(ticket.job.id) : undefined);
 
   // A card is dragged, not clicked, when the pointer moves with the button down; the drag carries the ticket id.
   let dragging = $state(false);
@@ -77,6 +82,11 @@
           <span>{ROLE_LABELS[ticket.job.role]}</span>
           <span aria-hidden="true">·</span>
           <span><span class="sr-only">job{' '}</span>{STATE_LABELS[ticket.job.state]}</span>
+          {#if blocked}
+            <span class="chip tone-yellow" title={blocked.message} data-waiting={blocked.kind}>
+              <span class="sr-only">waiting:{' '}</span>{blockedLabel(blocked)}
+            </span>
+          {/if}
         </span>
       {/if}
 

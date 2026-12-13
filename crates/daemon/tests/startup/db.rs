@@ -141,7 +141,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 23);
+    assert_eq!(db::supported_version(), 24);
 }
 
 #[test]
@@ -1365,7 +1365,7 @@ fn migration_twenty_three_adds_the_attachments_table_to_a_version_twenty_two_dat
     // A database as the previous build left it: no attachments table, version 22, a ticket to keep.
     drop(db::open(&path).unwrap());
     let old = RawConnection::open(&path).unwrap();
-    old.execute_batch("DROP TABLE attachments").unwrap();
+    old.execute_batch("DROP TABLE runners; DROP TABLE attachments").unwrap();
     old.execute(
         "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'backlog', 1, 1)",
         (),
@@ -1389,6 +1389,45 @@ fn migration_twenty_three_adds_the_attachments_table_to_a_version_twenty_two_dat
         .unwrap();
     assert_eq!(id, 1);
     assert_eq!(data, [0x89, 0x50, 0x4E]);
+
+    let kept: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tickets", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[test]
+fn migration_twenty_four_adds_the_runners_table_to_a_version_twenty_three_database() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    // A database as the previous build left it: no runners table, version 23, a ticket to keep.
+    drop(db::open(&path).unwrap());
+    let old = RawConnection::open(&path).unwrap();
+    old.execute_batch("DROP TABLE runners").unwrap();
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'backlog', 1, 1)",
+        (),
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 23).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    conn.execute(
+        "INSERT INTO runners (id, runner, version, harnesses, runtimes, labels, slots, connected_at, last_seen)
+         VALUES ('abc', NULL, '1.2.3', '[\"claude\"]', '[\"process\"]', '[]', 2, 10, 20)",
+        (),
+    )
+    .unwrap();
+    let (busy, slots): (i64, i64) = conn
+        .query_row("SELECT busy, slots FROM runners WHERE id = 'abc'", (), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((busy, slots), (0, 2), "a runner starts with no job");
 
     let kept: i64 = conn
         .query_row("SELECT COUNT(*) FROM tickets", (), |row| row.get(0))

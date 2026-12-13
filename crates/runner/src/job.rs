@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitStatus;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -35,6 +36,10 @@ pub struct Shared {
     pub docker: PathBuf,
     /// How many jobs this runner takes at once.
     pub slots: u32,
+    /// How often a connected runner asks again what it offers; zero is never.
+    pub recheck: Duration,
+    /// Whether the sweep of containers an earlier run left behind has run: it runs once, when docker first answers.
+    pub docker_swept: AtomicBool,
     pub floor: Floor,
     /// The environment the agent gets, already cut down to what it may see.
     pub env: Vars,

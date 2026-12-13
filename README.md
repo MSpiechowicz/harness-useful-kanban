@@ -190,7 +190,19 @@ as its slots (`--slots <n>`, 1 to 16, default 1), each on a free seat of the job
 …), so `seats > 1` splits a role's work over several runners or over one runner with several slots. A role with
 `requires = ["gpu"]` only gets jobs from runners started with `--label gpu`. A `docker` job waits
 until a runner that offers docker connects — the local runner offers it when `docker version` answers (`--docker
-<path>` names the program, default `docker`). A job fails when a runner takes it and the config has no
+<path>` names the program, default `docker`). The runner never starts Docker itself, but it asks again every 30 s
+(`--recheck <seconds>`, 5 to 3600, or 0 for never), so starting Docker after the runner is enough: the runner tells
+the daemon (a daemon on protocol 1.0 learns it from a new hello once the runner is idle) and the waiting job starts.
+The same re-check notices a claude or codex CLI that was installed or went away.
+
+The board says why a queued job still waits: the ticket's job list shows the reason (no runner connected, no
+connected runner offers the harness or docker, none has the role's labels, every seat of the role is busy, every
+fitting runner is busy, or simply waiting its turn), and a board card shows a small hint while its job is blocked.
+`GET /api/queue` lists every queued job with its reason, and `GET /api/jobs` adds `waiting` to queued jobs. The
+daemon knows the connected runners from the `runners` table, so it works when several daemons share a team
+database: each connection's row is refreshed every 30 s and ignored after 90 s without one.
+
+A job fails when a runner takes it and the config has no
 `[project] repo`. A runner that starts with `--id gpu-box` says so in its hello, and the daemon records it on the
 jobs it takes (`runner` on the job, so the activity log's "where" names the machine).
 
@@ -408,7 +420,8 @@ blocking discussions count as "requested changes", the latest pipeline is the ch
 ## Connect a runner
 
 A runner connects to the daemon at `ws://127.0.0.1:4327/runner` and takes jobs. The protocol is JSON text frames:
-`hello`, `welcome` or `refusal`, then `start`, `cancel`, `event`, `done` and `error` (see the `runner` module of
+`hello`, `welcome` or `refusal`, then `start`, `cancel`, `event`, `done`, `error` and, from protocol 1.1,
+`capabilities` (what the runner now offers; see the `runner` module of
 `harness_useful_kanban_protocol`). It takes the daemon token as a bearer header, never a cookie, and refuses any
 `Origin`. A job shows its runner's events as a log in the ticket's detail. When the connection drops the daemon fails
 the jobs the runner held ("runner disconnected"), and when the daemon starts it fails every job that was running

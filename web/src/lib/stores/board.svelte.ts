@@ -3,6 +3,7 @@ import { connectEvents, type StreamStatus } from '$lib/api/events';
 import type { BoardStation, StreamEvent, TicketSummary } from '$lib/api/types';
 
 import { jobEvents } from './jobEvents.svelte';
+import { queue } from './queue.svelte';
 
 export interface BoardState {
   stations: BoardStation[];
@@ -64,6 +65,11 @@ export function applyEvent(state: BoardState, event: StreamEvent): BoardState {
   return { stations, cursor: event.activity.id };
 }
 
+/** Whether an event can change why a job waits: a job moved, or the squad (seats, harness, runtime) was edited. */
+function changesQueue(kind: string): boolean {
+  return kind.startsWith('job.') || kind === 'squad.updated';
+}
+
 export type ActivityListener = (event: StreamEvent) => void;
 
 class BoardStore {
@@ -118,14 +124,28 @@ class BoardStore {
     this.cursor = 0;
     this.loaded = false;
     this.status = 'connecting';
+    queue.reset();
   }
 
   /** Starts the live connection; returns a function that stops it. */
   connect(): () => void {
     return connectEvents({
-      prepare: () => this.load(),
+      prepare: async () => {
+        await this.load();
+
+        // After the board, so a refused sign-in is the board's answer; and not awaited, so a slow or failing
+        // queue never holds the board back (it keeps its last reasons on an error).
+        void queue.load();
+      },
       cursor: () => this.cursor,
-      onEvent: (event) => this.apply(event),
+      onEvent: (event) => {
+        this.apply(event);
+
+        if (changesQueue(event.activity.kind)) {
+          queue.refresh();
+        }
+      },
+      onRunners: () => queue.refresh(),
       onJobEvent: (event) => jobEvents.publish(event),
       onOpen: () => jobEvents.reset(),
       onStatus: (status) => {

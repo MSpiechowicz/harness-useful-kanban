@@ -50,6 +50,7 @@ pub fn routes() -> Router<AppState> {
         .route("/jobs/{id}", get(jobs::show))
         .route("/jobs/{id}/events", get(jobs::events))
         .route("/jobs/{id}/cancel", post(jobs::cancel))
+        .route("/queue", get(jobs::queue))
         .route("/squad", get(squad::show).put(squad::update))
         .route("/squad/import", post(squad::import))
         .route("/projects", get(project::list).post(project::create))

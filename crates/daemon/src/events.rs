@@ -1,4 +1,5 @@
-//! Fans new activity rows and job events out to the open event streams, and tells them when the daemon is stopping.
+//! Fans new activity rows, job events and changes of the connected runners out to the open event streams, and tells
+//! them when the daemon is stopping.
 
 use std::sync::Arc;
 
@@ -9,20 +10,28 @@ use crate::model::{ActivityEvent, JobEventNotice};
 /// How many events a slow stream may fall behind before it is told to resync.
 const CAPACITY: usize = 256;
 
-/// Delivers each committed activity row, and each stored job event, to every subscriber. The two have separate
-/// channels: a job's chatter must not push the rows that move the board out of a slow stream's buffer.
+/// Delivers each committed activity row, each stored job event and each change of the connected runners to every
+/// subscriber. They have separate channels: a job's chatter must not push the rows that move the board out of a slow
+/// stream's buffer.
 #[derive(Debug, Clone)]
 pub struct EventHub {
     sender: broadcast::Sender<Arc<ActivityEvent>>,
     job_events: broadcast::Sender<Arc<JobEventNotice>>,
+    /// Carries no data: a subscriber that hears it reads the runners again.
+    runners: broadcast::Sender<()>,
 }
 
 impl EventHub {
     pub fn new() -> Self {
         let (sender, _) = broadcast::channel(CAPACITY);
         let (job_events, _) = broadcast::channel(CAPACITY);
+        let (runners, _) = broadcast::channel(CAPACITY);
 
-        Self { sender, job_events }
+        Self {
+            sender,
+            job_events,
+            runners,
+        }
     }
 
     /// Sends the event to the current subscribers. Call it after the transaction that wrote the row committed.
@@ -42,6 +51,15 @@ impl EventHub {
 
     pub fn subscribe_job_events(&self) -> broadcast::Receiver<Arc<JobEventNotice>> {
         self.job_events.subscribe()
+    }
+
+    /// Tells the subscribers that the connected runners, or what they offer, changed, like [`Self::publish`].
+    pub fn publish_runners(&self) {
+        let _ = self.runners.send(());
+    }
+
+    pub fn subscribe_runners(&self) -> broadcast::Receiver<()> {
+        self.runners.subscribe()
     }
 }
 

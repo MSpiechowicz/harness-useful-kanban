@@ -11,7 +11,7 @@ pub struct ProtocolVersion {
 }
 
 /// The version this build speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
 
 /// The majors this build accepts from the other side.
 pub const ACCEPTED_MAJORS: RangeInclusive<u32> = 1..=1;

@@ -16,6 +16,7 @@ use rusqlite::types::Type;
 use serde_json::json;
 
 use super::activity::{self, Actor, NewActivity};
+use super::queue;
 use super::tickets;
 use super::{JobOutcome, JobQuery, StoreError};
 use crate::model::{ActivityEvent, Job, JobPage, JobState, RoleStatus, SeatStatus, SquadStatus, rfc3339};
@@ -134,6 +135,7 @@ fn job_from_row(row: &Row<'_>) -> crate::db::Result<Job> {
         head: row.get(16)?,
         usage,
         runner,
+        waiting: None,
         created_at: rfc3339(row.get(11)?),
         started_at: started_at.map(rfc3339),
         finished_at: finished_at.map(rfc3339),
@@ -494,6 +496,44 @@ pub(super) fn cancel(conn: &Connection, actor: Actor, job: &Job, now: i64) -> Re
     })
 }
 
+/// A queued job, with what a runner must offer to take it.
+pub(super) struct Queued {
+    pub id: i64,
+    pub ticket_id: i64,
+    pub role: Role,
+    pub harness: String,
+    pub runtime: RuntimeKind,
+}
+
+/// The seats a running job holds.
+pub(super) fn busy_seats(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    Ok(conn
+        .prepare("SELECT seat FROM jobs WHERE state = 'running' AND seat IS NOT NULL")?
+        .query_map((), |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+/// The queued jobs in the order they are handed out: a job of a ticket already in flight (rework) before a new
+/// ticket, oldest first within each group.
+pub(super) fn queued(conn: &Connection) -> Result<Vec<Queued>, StoreError> {
+    Ok(conn
+        .prepare(
+            "SELECT id, ticket_id, role, harness, runtime FROM jobs
+             WHERE state = 'queued'
+             ORDER BY EXISTS(SELECT 1 FROM jobs other WHERE other.ticket_id = jobs.ticket_id AND other.id != jobs.id) DESC, id",
+        )?
+        .query_map((), |row| {
+            Ok(Queued {
+                id: row.get(0)?,
+                ticket_id: row.get(1)?,
+                role: parsed(row, 2)?,
+                harness: row.get(3)?,
+                runtime: parsed(row, 4)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
 /// Starts the queued job that the runner can run (its harness and runtime are offered) and whose role has a free
 /// seat, in queue order (design 5): a job of a ticket already in flight (rework) before a new ticket, oldest first
 /// within each group. Parked jobs are not in the queue — they resume through their own session. The job runs on
@@ -509,37 +549,18 @@ pub(super) fn claim_next(
 ) -> Result<Option<Changed>, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-    let busy: Vec<String> = tx
-        .prepare("SELECT seat FROM jobs WHERE state = 'running' AND seat IS NOT NULL")?
-        .query_map((), |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
+    let busy = busy_seats(&tx)?;
 
-    let queued: Vec<(i64, i64, Role, String, RuntimeKind)> = tx
-        .prepare(
-            "SELECT id, ticket_id, role, harness, runtime FROM jobs
-             WHERE state = 'queued'
-             ORDER BY EXISTS(SELECT 1 FROM jobs other WHERE other.ticket_id = jobs.ticket_id AND other.id != jobs.id) DESC, id",
-        )?
-        .query_map((), |row| {
-            Ok((row.get(0)?, row.get(1)?, parsed(row, 2)?, row.get(3)?, parsed(row, 4)?))
-        })?
-        .collect::<Result<_, _>>()?;
+    let next = queued(&tx)?.into_iter().find_map(|job| {
+        let requires = &squad.role(job.role).requires;
 
-    let next = queued.into_iter().find_map(|(id, ticket_id, role, harness, runtime)| {
-        let offered = harnesses.iter().any(|offered| offered.as_str() == harness) && runtimes.contains(&runtime);
-        let labels_fit = squad
-            .role(role)
-            .requires
-            .iter()
-            .all(|required| labels.iter().any(|label| label == required));
-
-        if !offered || !labels_fit {
+        if !queue::fits(harnesses, runtimes, labels, &job, requires) {
             return None;
         }
 
-        let seat = seat_ids(role, squad.role(role).seats).find(|seat| !busy.contains(seat))?;
+        let seat = seat_ids(job.role, squad.role(job.role).seats).find(|seat| !busy.contains(seat))?;
 
-        Some((id, ticket_id, seat))
+        Some((job.id, job.ticket_id, seat))
     });
 
     let Some((id, ticket_id, seat)) = next else {

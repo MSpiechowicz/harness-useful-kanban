@@ -14,6 +14,7 @@ mod jobs;
 mod mcp;
 mod project;
 mod projects;
+mod queue;
 mod runner;
 mod squad;
 mod support;

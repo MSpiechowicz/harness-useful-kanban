@@ -16,6 +16,7 @@ mod headers;
 pub mod mcp;
 pub mod model;
 pub mod password;
+pub mod presence;
 pub mod project;
 pub mod retention;
 pub mod runner;

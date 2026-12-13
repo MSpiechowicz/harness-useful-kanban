@@ -6,6 +6,10 @@
 //! of a job it owns, and stores the events and the end of its jobs. When the connection drops, the jobs it owned
 //! fail: nothing is left running that nobody can report.
 //!
+//! Each connection also has a row in the `runners` table for as long as it lasts: what the runner offers (its hello,
+//! replaced by each `capabilities` message), how many jobs it runs, and when it was last seen. A heartbeat touches the
+//! row and looks for work again, so a job queued on another daemon that shares the database is picked up too.
+//!
 //! The guard in [`crate::auth`] has already checked the `Host`, refused any `Origin` and required the bearer token.
 
 use std::collections::HashSet;
@@ -17,23 +21,29 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::response::Response;
 use harness_useful_kanban_protocol::handshake::is_valid_label;
 use harness_useful_kanban_protocol::{
-    DaemonMessage, DaemonWelcome, Harness, JobStart, RunnerHello, RunnerMessage, Runtime, RuntimeKind, TicketBrief,
-    negotiate,
+    Capabilities, DaemonMessage, DaemonWelcome, Harness, JobStart, RunnerHello, RunnerMessage, Runtime, RuntimeKind,
+    TicketBrief, negotiate,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 use crate::VERSION;
 use crate::model::{ActivityEvent, Job};
 use crate::state::AppState;
-use crate::store::{Claimed, JobOutcome, StoreError};
+use crate::store::{Claimed, JobOutcome, RunnerOffer, StoreError};
 
 /// Where a runner connects.
 pub const PATH: &str = "/runner";
 
 /// How long a new connection may take to send `hello`.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often a connection touches its row in `runners` and looks for work.
+pub const RUNNER_HEARTBEAT: Duration = Duration::from_secs(30);
+
+/// How long a row in `runners` may go untouched before its runner no longer counts as connected: three heartbeats.
+pub const RUNNER_STALE: Duration = Duration::from_secs(90);
 
 /// The largest message either side may send, in bytes.
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
@@ -55,7 +65,7 @@ const MAX_HEAD_BYTES: usize = 128;
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 /// The `type` of every message a runner sends; a message of another type comes from a newer protocol minor.
-const KNOWN_TYPES: [&str; 4] = ["hello", "event", "done", "error"];
+const KNOWN_TYPES: [&str; 5] = ["hello", "event", "done", "error", "capabilities"];
 
 /// The `type` of every job event a runner sends; an event of another type comes from a newer protocol minor.
 const KNOWN_EVENT_KINDS: [&str; 5] = ["progress", "tool", "message", "usage", "ask"];
@@ -78,7 +88,17 @@ async fn connection(mut socket: WebSocket, state: AppState) {
         return;
     };
 
-    let mut session = Session::new(socket, state, &hello);
+    let id = match crate::auth::new_session_id() {
+        Ok(id) => id,
+        Err(error) => {
+            tracing::error!("cannot make an id for a runner connection: {error}");
+            close(&mut socket, close_code::ERROR, "cannot make a connection id").await;
+
+            return;
+        }
+    };
+
+    let mut session = Session::new(socket, state, id, &hello);
 
     session.run().await;
     session.disconnected().await;
@@ -131,15 +151,17 @@ async fn accept(socket: &mut WebSocket, state: &AppState) -> Option<RunnerHello>
     }
 }
 
-/// Reads a runner message, leaving out the runtime names of a hello that this daemon does not know (a newer protocol
-/// minor may add some); the known ones stay.
+/// Reads a runner message, leaving out the runtime names of a hello or a capabilities message that this daemon does
+/// not know (a newer protocol minor may add some); the known ones stay.
 fn parse_runner_message(text: &str) -> Option<RunnerMessage> {
     let mut value = serde_json::from_str::<Value>(text).ok()?;
 
-    if value.get("type").and_then(Value::as_str) == Some("hello")
-        && let Some(runtimes) = value
-            .pointer_mut("/capabilities/runtimes")
-            .and_then(Value::as_array_mut)
+    if matches!(
+        value.get("type").and_then(Value::as_str),
+        Some("hello" | "capabilities")
+    ) && let Some(runtimes) = value
+        .pointer_mut("/capabilities/runtimes")
+        .and_then(Value::as_array_mut)
     {
         runtimes.retain(|name| name.as_str().is_some_and(|name| name.parse::<RuntimeKind>().is_ok()));
     }
@@ -192,52 +214,56 @@ struct Stop;
 struct Session {
     socket: WebSocket,
     state: AppState,
-    harnesses: Vec<Harness>,
-    runtimes: Vec<RuntimeKind>,
-    labels: Vec<String>,
+    /// Names this connection's row in `runners`; made by the daemon, since runners may share the id they give.
+    id: String,
+    /// What the runner offers: its hello's capabilities, replaced by each `capabilities` message.
+    offer: RunnerOffer,
     /// The id the runner gave in its hello; recorded on the jobs it takes.
     runner_id: Option<String>,
-    slots: usize,
+    /// Its version, from the hello.
+    version: String,
     /// The ids of the running jobs this connection was given and has not seen end.
     owned: HashSet<i64>,
+    /// How many jobs the row in `runners` says the runner runs.
+    reported_busy: usize,
     activity: broadcast::Receiver<Arc<ActivityEvent>>,
     shutdown: watch::Receiver<bool>,
 }
 
 impl Session {
-    fn new(socket: WebSocket, state: AppState, hello: &RunnerHello) -> Self {
-        let capabilities = &hello.capabilities;
-
+    fn new(socket: WebSocket, state: AppState, id: String, hello: &RunnerHello) -> Self {
         Self {
             socket,
             // Subscribed before the first claim, so a job queued from here on wakes the connection.
             activity: state.store.subscribe(),
             shutdown: state.shutdown.subscribe(),
             state,
-            harnesses: capabilities
-                .clis
-                .iter()
-                .filter_map(|cli| cli.name.parse::<Harness>().ok())
-                .collect(),
-            runtimes: capabilities.runtimes.clone(),
+            id,
+            offer: offer_of(&hello.capabilities),
             runner_id: hello.id.clone(),
-            // Unknown label names are dropped, like unknown runtime names in the hello above.
-            labels: capabilities
-                .labels
-                .iter()
-                .filter(|label| is_valid_label(label))
-                .cloned()
-                .collect(),
-            slots: capabilities.slots as usize,
+            version: hello.runner_version.clone(),
             owned: HashSet::new(),
+            reported_busy: 0,
         }
+    }
+
+    /// Takes what the runner offers now in place of what it offered before.
+    fn apply(&mut self, capabilities: &Capabilities) {
+        self.offer = offer_of(capabilities);
     }
 
     /// Serves the runner until it leaves, misbehaves or the daemon stops.
     async fn run(&mut self) {
+        self.register().await;
+
         if self.schedule().await.is_err() {
             return;
         }
+
+        // The first beat is one interval away: the row was written just now.
+        let beat = self.state.runner_heartbeat;
+        let mut heartbeat = interval_at(Instant::now() + beat, beat);
+        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
         loop {
             let step = tokio::select! {
@@ -255,11 +281,14 @@ impl Session {
                 },
 
                 received = self.activity.recv() => Step::Activity(received),
+
+                _ = heartbeat.tick() => Step::Heartbeat,
             };
 
             let outcome = match step {
                 Step::Frame(message) => self.on_message(message).await,
                 Step::Activity(received) => self.on_activity(received).await,
+                Step::Heartbeat => self.on_heartbeat().await,
             };
 
             if outcome.is_err() {
@@ -291,6 +320,16 @@ impl Session {
                 close(&mut self.socket, close_code::PROTOCOL, "hello twice").await;
 
                 Err(Stop)
+            }
+            RunnerMessage::Capabilities { capabilities } => {
+                self.apply(&capabilities);
+
+                if let Err(error) = self.state.store.update_runner(&self.id, &self.offer).await {
+                    tracing::error!("cannot store the capabilities of a runner: {error}");
+                }
+
+                // A runner that gained a CLI or docker may be able to take what was waiting.
+                self.schedule().await
             }
             RunnerMessage::Event { job_id, event } => {
                 self.on_event(job_id, event).await;
@@ -432,13 +471,45 @@ impl Session {
             .map_err(|_| Stop)
     }
 
-    /// Hands the runner jobs while it has free slots and something it can run waits.
+    /// Touches the runner's row and looks for work, which also picks up a job another daemon queued. A row that is
+    /// gone (pruned after a stall, or never stored because the database failed at connect) is stored again, so the
+    /// runner does not stay invisible to the board until it reconnects.
+    async fn on_heartbeat(&mut self) -> Result<(), Stop> {
+        match self.state.store.touch_runner(&self.id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                self.register().await;
+
+                // The new row says 0 jobs; the schedule below writes the real count.
+                self.reported_busy = 0;
+            }
+            Err(error) => tracing::warn!("cannot touch the row of a runner: {error}"),
+        }
+
+        self.schedule().await
+    }
+
+    /// Hands the runner jobs while it has free slots and something it can run waits, then records how many it runs.
+    /// Every change of `owned` is followed by a call to this.
     async fn schedule(&mut self) -> Result<(), Stop> {
-        while self.owned.len() < self.slots {
+        let scheduled = self.claim_available().await;
+
+        self.report_busy().await;
+
+        scheduled
+    }
+
+    async fn claim_available(&mut self) -> Result<(), Stop> {
+        while self.owned.len() < self.offer.slots as usize {
             let claimed = match self
                 .state
                 .store
-                .claim_next(&self.harnesses, &self.runtimes, &self.labels, self.runner_id.as_deref())
+                .claim_next(
+                    &self.offer.harnesses,
+                    &self.offer.runtimes,
+                    &self.offer.labels,
+                    self.runner_id.as_deref(),
+                )
                 .await
             {
                 Ok(Some(claimed)) => claimed,
@@ -475,8 +546,39 @@ impl Session {
             .map_err(|_| Stop)
     }
 
-    /// The connection ended: the jobs it still owns have no runner.
+    /// Adds this connection's row to `runners`.
+    async fn register(&mut self) {
+        let registered = self
+            .state
+            .store
+            .register_runner(&self.id, self.runner_id.as_deref(), &self.version, &self.offer)
+            .await;
+
+        if let Err(error) = registered {
+            tracing::error!("cannot store a runner that connected: {error}");
+        }
+    }
+
+    /// Writes how many jobs the runner runs to its row, when that changed.
+    async fn report_busy(&mut self) {
+        let busy = self.owned.len();
+
+        if busy == self.reported_busy {
+            return;
+        }
+
+        match self.state.store.set_runner_busy(&self.id, busy as u32).await {
+            Ok(()) => self.reported_busy = busy,
+            Err(error) => tracing::warn!("cannot store how many jobs a runner runs: {error}"),
+        }
+    }
+
+    /// The connection ended: its row goes, and the jobs it still owns have no runner.
     async fn disconnected(&mut self) {
+        if let Err(error) = self.state.store.remove_runner(&self.id).await {
+            tracing::error!("cannot remove a runner that left: {error}");
+        }
+
         if self.owned.is_empty() {
             return;
         }
@@ -486,6 +588,26 @@ impl Session {
         if let Err(error) = self.state.store.fail_jobs(ids, "runner disconnected".to_owned()).await {
             tracing::error!("cannot fail the jobs of a runner that left: {error}");
         }
+    }
+}
+
+/// What a runner offers, from its capabilities: the harnesses the daemon knows, the runtimes, and the valid labels.
+fn offer_of(capabilities: &Capabilities) -> RunnerOffer {
+    RunnerOffer {
+        harnesses: capabilities
+            .clis
+            .iter()
+            .filter_map(|cli| cli.name.parse::<Harness>().ok())
+            .collect(),
+        runtimes: capabilities.runtimes.clone(),
+        // Unknown label names are dropped, like unknown runtime names when a message is read.
+        labels: capabilities
+            .labels
+            .iter()
+            .filter(|label| is_valid_label(label))
+            .cloned()
+            .collect(),
+        slots: capabilities.slots,
     }
 }
 
@@ -558,6 +680,7 @@ async fn fail(state: &AppState, job_id: i64, message: String) {
 enum Step {
     Frame(Message),
     Activity(Result<Arc<ActivityEvent>, broadcast::error::RecvError>),
+    Heartbeat,
 }
 
 /// Completes when the daemon starts shutting down.

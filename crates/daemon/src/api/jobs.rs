@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::extract::{ApiJson, ApiQuery};
 use super::{ApiError, parse_id};
-use crate::model::{Job, JobEventPage, JobPage, JobState};
+use crate::model::{Job, JobEventPage, JobPage, JobState, Queue};
 use crate::state::AppState;
 use crate::store::{Actor, JobQuery};
 use crate::validate;
@@ -47,11 +47,41 @@ pub async fn dispatch(State(state): State<AppState>, ApiJson(body): ApiJson<Disp
     Ok((StatusCode::CREATED, [(LOCATION, location)], Json(job)).into_response())
 }
 
+/// `GET /api/jobs/{id}`: a queued job carries `waiting`, why it has not started.
 pub async fn show(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Job>, ApiError> {
-    Ok(Json(state.store.job(parse_id(&id)?).await?))
+    let mut job = state.store.job(parse_id(&id)?).await?;
+
+    add_waiting(&state, std::slice::from_mut(&mut job)).await?;
+
+    Ok(Json(job))
 }
 
-/// `GET /api/jobs?ticket=&state=&before=&limit=`: newest first.
+/// `GET /api/queue`: every queued job with why it has not started, in the order the queue hands them out.
+pub async fn queue(State(state): State<AppState>) -> Result<Json<Queue>, ApiError> {
+    let waiting = state.store.waiting(state.runners_stale_before()).await?;
+
+    Ok(Json(Queue { waiting }))
+}
+
+/// Sets `waiting` on the queued jobs among `jobs`; the others have none.
+async fn add_waiting(state: &AppState, jobs: &mut [Job]) -> Result<(), ApiError> {
+    if jobs.iter().all(|job| job.state != JobState::Queued) {
+        return Ok(());
+    }
+
+    let waiting = state.store.waiting(state.runners_stale_before()).await?;
+
+    for job in jobs.iter_mut().filter(|job| job.state == JobState::Queued) {
+        job.waiting = waiting
+            .iter()
+            .find(|waiting| waiting.job_id == job.id)
+            .map(|waiting| waiting.reason.clone());
+    }
+
+    Ok(())
+}
+
+/// `GET /api/jobs?ticket=&state=&before=&limit=`: newest first; the queued jobs carry `waiting`.
 pub async fn list(
     State(state): State<AppState>,
     ApiQuery(params): ApiQuery<ListParams>,
@@ -71,7 +101,11 @@ pub async fn list(
         state: state_filter,
     };
 
-    Ok(Json(state.store.jobs(query).await?))
+    let mut page = state.store.jobs(query).await?;
+
+    add_waiting(&state, &mut page.items).await?;
+
+    Ok(Json(page))
 }
 
 /// `POST /api/jobs/{id}/cancel`: 200 with the cancelled job; a job cancelled already answers 200 too. 409 for one

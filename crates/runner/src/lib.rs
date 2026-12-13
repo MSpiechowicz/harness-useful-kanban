@@ -26,6 +26,7 @@ pub mod token;
 
 use std::future::Future;
 use std::path::PathBuf;
+use std::time::Duration;
 
 pub use claude::Floor;
 pub use connection::Backoff;
@@ -48,6 +49,9 @@ pub struct Settings {
     pub docker: PathBuf,
     /// How many jobs this runner takes at once; advertised as the runner's slots.
     pub slots: u32,
+    /// How often a connected runner asks again what it offers (a CLI or docker that came or went), so a job queued for
+    /// something that was missing starts once it is there. Zero turns it off.
+    pub recheck: Duration,
     /// Labels this runner advertises; a role whose `requires` names them gets its jobs.
     pub labels: Vec<String>,
     /// What this runner calls itself on the board (`--id`), sent in the hello; the daemon records it on its jobs.

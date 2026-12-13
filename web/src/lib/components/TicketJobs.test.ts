@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Job, JobEventData, JobEventNotice, JobEventRow } from '$lib/api/types';
 import { jobEvents } from '$lib/stores/jobEvents.svelte';
+import { queue } from '$lib/stores/queue.svelte';
 import { job, jobEvent, jsonResponse } from '$lib/testing/fixtures';
 
 import TicketJobs from './TicketJobs.svelte';
@@ -44,6 +45,7 @@ function eventRequests(fetchMock: ReturnType<typeof stubDaemon>): string[] {
 
 afterEach(() => {
   cleanup();
+  queue.reset();
   vi.unstubAllGlobals();
 });
 
@@ -306,5 +308,48 @@ describe('what a job row shows', () => {
     expect(detail(item, 'Effort')).toBeUndefined();
     expect(detail(item, 'Branch')).toBeUndefined();
     expect(detail(item, 'Head')).toBeUndefined();
+  });
+});
+
+describe('why a queued job waits', () => {
+  const noDocker = { kind: 'no_runtime', runtime: 'docker', message: 'No connected runner offers docker' } as const;
+  const busy = { kind: 'seats_busy', role: 'backend', seats: 1, message: 'All 1 backend seat is busy' } as const;
+
+  it('shows the reason the daemon sent with the job', async () => {
+    stubDaemon([job(1, { state: 'queued', waiting: noDocker })]);
+    open();
+
+    const item = (await screen.findByText('#1/dev/r1')).closest('li')!;
+
+    expect(detail(item, 'Waiting')).toBe('No connected runner offers docker');
+  });
+
+  it('follows the live queue, which wins over the reason the list loaded with', async () => {
+    stubDaemon([job(1, { state: 'queued', waiting: noDocker })]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) =>
+        path.startsWith('/api/queue')
+          ? jsonResponse({ waiting: [{ job_id: 1, ticket_id: 1, reason: busy }] })
+          : jsonResponse({ items: [job(1, { state: 'queued', waiting: noDocker })], next_before: null }),
+      ),
+    );
+    open();
+
+    const item = (await screen.findByText('#1/dev/r1')).closest('li')!;
+    expect(detail(item, 'Waiting')).toBe('No connected runner offers docker');
+
+    await queue.load();
+
+    await waitFor(() => expect(detail(item, 'Waiting')).toBe('All 1 backend seat is busy'));
+  });
+
+  it('is not shown for a job that is no longer queued', async () => {
+    stubDaemon([job(1, { state: 'running', seat: 'backend-1' })]);
+    open();
+
+    const item = (await screen.findByText('#1/dev/r1')).closest('li')!;
+
+    expect(detail(item, 'Waiting')).toBeUndefined();
   });
 });

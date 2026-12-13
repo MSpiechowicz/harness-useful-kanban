@@ -1,14 +1,15 @@
 //! The messages the daemon and a runner exchange over the `/runner` WebSocket, one JSON object per text frame.
 //!
 //! Both enums are tagged by `type` in snake case. The runner opens with `hello`; the daemon answers `welcome` or
-//! `refusal`, and from then on sends `start` and `cancel` while the runner sends `event`, `done` and `error`.
+//! `refusal`, and from then on sends `start` and `cancel` while the runner sends `event`, `done`, `error` and (from
+//! protocol 1.1) `capabilities`.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentConfig;
-use crate::handshake::{DaemonWelcome, Refusal, RunnerHello};
+use crate::handshake::{Capabilities, DaemonWelcome, Refusal, RunnerHello};
 use crate::harness::{Effort, Harness, Runtime};
 use crate::role::Role;
 
@@ -32,6 +33,9 @@ pub enum RunnerMessage {
     },
     /// The job failed, or the runner cannot run it.
     Error { job_id: i64, message: String },
+    /// What the runner offers changed since its hello (a CLI or docker came or went); replaces the hello's
+    /// capabilities. Added in protocol 1.1: a runner sends it only to a daemon whose welcome says minor 1 or later.
+    Capabilities { capabilities: Capabilities },
 }
 
 /// What the daemon sends to a runner.
@@ -456,7 +460,7 @@ mod tests {
         let hello = round_trip(&hello);
 
         assert_eq!(hello["type"], "hello");
-        assert_eq!(hello["protocol"], json!({ "major": 1, "minor": 0 }));
+        assert_eq!(hello["protocol"], json!({ "major": 1, "minor": 1 }));
         assert_eq!(hello["capabilities"]["runtimes"], json!(["process"]));
         assert!(hello.get("id").is_none(), "an unset id is left out: {hello}");
 
@@ -511,6 +515,20 @@ mod tests {
                 message: "boom".to_owned(),
             }),
             json!({ "type": "error", "job_id": 7, "message": "boom" })
+        );
+        assert_eq!(
+            round_trip(&RunnerMessage::Capabilities {
+                capabilities: Capabilities {
+                    clis: Vec::new(),
+                    labels: vec!["gpu".to_owned()],
+                    slots: 2,
+                    runtimes: vec![RuntimeKind::Process, RuntimeKind::Docker],
+                },
+            }),
+            json!({
+                "type": "capabilities",
+                "capabilities": { "clis": [], "labels": ["gpu"], "slots": 2, "runtimes": ["process", "docker"] }
+            })
         );
     }
 

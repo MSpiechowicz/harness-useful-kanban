@@ -6,6 +6,7 @@
   import { jobStateIcon } from '$lib/columnStyle';
   import { formatTime } from '$lib/format';
   import { isOpen, ROLE_LABELS, roleForStation, STATE_LABELS } from '$lib/jobs';
+  import { queue } from '$lib/stores/queue.svelte';
   import { formatRelative } from '$lib/timeline';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
@@ -151,6 +152,7 @@
     <ul class="mt-3 flex flex-col overflow-hidden rounded-md border border-line bg-surface-1">
       {#each jobs as job (job.id)}
         {@const lastAt = job.finished_at ?? job.started_at ?? job.created_at}
+        {@const waiting = job.state === 'queued' ? (queue.reasonFor(job.id) ?? job.waiting) : undefined}
 
         <li class="border-line not-last:border-b" data-job-id={job.id}>
           <details class="group" open={startsOpen(job)}>
@@ -205,6 +207,11 @@
 
                 <dt class="text-fg-3">Queued</dt>
                 <dd class="text-fg-2"><time datetime={job.created_at}>{formatTime(job.created_at)}</time></dd>
+
+                {#if waiting}
+                  <dt class="text-fg-3">Waiting</dt>
+                  <dd class="text-fg-2" data-waiting={waiting.kind}>{waiting.message}</dd>
+                {/if}
 
                 {#if job.started_at}
                   <dt class="text-fg-3">Started</dt>

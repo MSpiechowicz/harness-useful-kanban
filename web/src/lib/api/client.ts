@@ -16,6 +16,7 @@ import type {
   PreferencesUpdate,
   ProjectInfo,
   ProjectPayload,
+  QueueStatus,
   SessionInfo,
   SignInBody,
   SquadPayload,
@@ -130,6 +131,11 @@ export class ApiClient {
 
   cancelJob(id: number): Promise<Job> {
     return this.request('POST', `/api/jobs/${id}/cancel`);
+  }
+
+  /** Every queued job with the reason it still waits. */
+  queue(): Promise<QueueStatus> {
+    return this.request('GET', '/api/queue');
   }
 
   /** The squad as it stands: every role with its seats and queue. */

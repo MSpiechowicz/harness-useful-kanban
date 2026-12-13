@@ -123,6 +123,6 @@ mod tests {
         assert_eq!(refusal.runner_protocol, offered);
         assert_eq!(refusal.daemon_accepts, PROTOCOL_VERSION);
         assert!(refusal.message.contains("2.0"));
-        assert!(refusal.message.contains("1.0"));
+        assert!(refusal.message.contains("1.1"));
     }
 }

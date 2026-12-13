@@ -11,8 +11,9 @@ use crate::auth::Auth;
 use crate::db::Backend;
 use crate::events::Shutdown;
 use crate::forge::{self, Forge};
+use crate::model::now_millis;
 use crate::project::{Project, ProjectPayload};
-use crate::runner::HELLO_TIMEOUT;
+use crate::runner::{HELLO_TIMEOUT, RUNNER_HEARTBEAT, RUNNER_STALE};
 use crate::store::{Actor, Store, StoreError};
 
 /// A project as the daemon runs with it: the project and the forge built from it.
@@ -49,6 +50,10 @@ pub struct AppState {
     pub forge_lock: Arc<Mutex<()>>,
     /// How long a runner connection may take to say `hello`.
     pub hello_timeout: Duration,
+    /// How often a connected runner's row is touched, and the presence task prunes and compares the live runners.
+    pub runner_heartbeat: Duration,
+    /// How long a runner's row may go untouched before it no longer counts as connected: a daemon that crashed left it.
+    pub runner_stale: Duration,
     /// The config file the daemon was started with, when there is one; `POST /api/squad/import` and
     /// `POST /api/project/import` re-read it.
     pub config_file: Option<PathBuf>,
@@ -68,9 +73,18 @@ impl AppState {
             data_dir: PathBuf::new(),
             forge_lock: Arc::new(Mutex::new(())),
             hello_timeout: HELLO_TIMEOUT,
+            runner_heartbeat: RUNNER_HEARTBEAT,
+            runner_stale: RUNNER_STALE,
             config_file: None,
             database: Backend::Local(PathBuf::new()),
         }
+    }
+
+    /// The time (unix milliseconds) before which a runner's row is stale: one not touched since then is not connected.
+    pub fn runners_stale_before(&self) -> i64 {
+        let stale = i64::try_from(self.runner_stale.as_millis()).unwrap_or(i64::MAX);
+
+        now_millis().saturating_sub(stale)
     }
 
     fn running(&self) -> std::sync::RwLockReadGuard<'_, Vec<Running>> {

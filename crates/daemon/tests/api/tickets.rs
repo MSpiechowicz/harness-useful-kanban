@@ -661,7 +661,7 @@ async fn the_version_names_the_daemon_and_the_protocol() {
 
     assert_eq!(version["name"], "harness-useful-kanban");
     assert_eq!(version["version"], harness_useful_kanban::VERSION);
-    assert_eq!(version["protocol"], json!({ "major": 1, "minor": 0 }));
+    assert_eq!(version["protocol"], json!({ "major": 1, "minor": 1 }));
 }
 
 #[tokio::test]

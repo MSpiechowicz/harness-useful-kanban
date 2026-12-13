@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use harness_useful_kanban::AppState;
 use harness_useful_kanban::events::{EventHub, Shutdown};
-use harness_useful_kanban::model::{Job, JobEventNotice, JobState};
+use harness_useful_kanban::model::{Job, JobEventNotice, JobState, Waiting};
 use harness_useful_kanban::project::Project;
 use harness_useful_kanban::squad::{RoleConfig, Squad};
 use harness_useful_kanban::store::{Actor, Store};
-use harness_useful_kanban_protocol::{Effort, Station};
+use harness_useful_kanban_protocol::{Effort, RuntimeKind, Station};
 use harness_useful_runner::{DaemonUrl, Floor, Settings, TokenSource};
 use tempfile::TempDir;
 use tokio::sync::{broadcast, oneshot};
@@ -107,6 +107,31 @@ impl World {
         Self::start_full(|_, _| {}, squad, env!("CARGO_BIN_EXE_fake-docker"), 1, Vec::new()).await
     }
 
+    /// Like [`World::start_docker`], but `docker` is a program that answers only while `docker_up` exists, and the
+    /// runner re-checks what it offers every 100 ms.
+    #[cfg(unix)]
+    async fn start_docker_later(docker: &Path) -> Self {
+        let squad = Squad {
+            backend: RoleConfig {
+                runtime: harness_useful_kanban_protocol::Runtime::Docker {
+                    image: "fake:latest".to_owned(),
+                },
+                ..RoleConfig::default()
+            },
+            ..Squad::default()
+        };
+
+        Self::start_rechecking(
+            |_, _| {},
+            squad,
+            docker.to_str().unwrap(),
+            1,
+            Vec::new(),
+            Duration::from_millis(100),
+        )
+        .await
+    }
+
     /// Like [`World::start`], but the backend role gets `E2E_SECRET` resolved from the runner's own
     /// `E2E_RUNNER_SECRET` (design 9).
     async fn start_with_secrets() -> Self {
@@ -163,6 +188,18 @@ impl World {
         slots: u32,
         labels: Vec<String>,
     ) -> Self {
+        Self::start_rechecking(before, squad, docker, slots, labels, Duration::ZERO).await
+    }
+
+    /// Like [`World::start_full`], with the runner asking again every `recheck` what it offers.
+    async fn start_rechecking(
+        before: impl FnOnce(&Path, &Path),
+        squad: Squad,
+        docker: &str,
+        slots: u32,
+        labels: Vec<String>,
+        recheck: Duration,
+    ) -> Self {
         let dir = TempDir::new().unwrap();
         let repo = dir.path().join("repo");
         let work_dir = dir.path().join("work");
@@ -202,6 +239,7 @@ impl World {
             claude: env!("CARGO_BIN_EXE_fake-claude").into(),
             docker: docker.into(),
             slots,
+            recheck,
             labels,
             work_dir: work_dir.clone(),
             floor: Floor::default(),
@@ -405,6 +443,63 @@ async fn a_docker_job_runs_in_a_container_with_the_worktree_mounted_and_is_clean
         "the per-job home folder should be gone"
     );
     assert!(world.worktrees().is_empty(), "{:?}", world.worktrees());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_docker_job_queued_while_docker_is_down_runs_once_docker_comes_up_without_restarting_the_runner() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // A docker that answers only while `docker-up` exists, and is `fake-docker` then.
+    let switch = TempDir::new().unwrap();
+    let docker_up = switch.path().join("docker-up");
+    let docker = switch.path().join("docker");
+    std::fs::write(
+        &docker,
+        format!(
+            "#!/bin/sh\n[ -e '{}' ] || exit 1\nexec '{}' \"$@\"\n",
+            docker_up.display(),
+            env!("CARGO_BIN_EXE_fake-docker")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let world = World::start_docker_later(&docker).await;
+    let job = world.dispatch("Add a login page", "With a form.").await;
+
+    // The runner is connected, but offers no docker: the job waits, and the board says why.
+    let waiting = timeout(WAIT, async {
+        loop {
+            let waiting = world.store.waiting(0).await.unwrap();
+            let reason = waiting
+                .iter()
+                .find(|entry| entry.job_id == job.id)
+                .map(|entry| entry.reason.clone());
+
+            if let Some(reason @ Waiting::NoRuntime { .. }) = reason {
+                return reason;
+            }
+
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the job never waited for docker");
+
+    assert_eq!(
+        waiting,
+        Waiting::NoRuntime {
+            runtime: RuntimeKind::Docker
+        }
+    );
+    assert_eq!(world.store.job(job.id).await.unwrap().state, JobState::Queued);
+
+    std::fs::write(&docker_up, "").unwrap();
+
+    let done = world.until_finished(job.id).await;
+
+    assert_eq!(done.state, JobState::Done, "{:?}", done.result);
 }
 
 #[tokio::test]

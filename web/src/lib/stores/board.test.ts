@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { activity, badge, job, snapshot, ticket } from '$lib/testing/fixtures';
+import { activity, badge, job, jsonResponse, snapshot, ticket } from '$lib/testing/fixtures';
 
 import { applyEvent, board, type BoardState } from './board.svelte';
+import { queue } from './queue.svelte';
 
 function stationOf(state: BoardState, id: string) {
   return state.stations.find((station) => station.id === id)!;
@@ -107,6 +108,111 @@ describe('board.onActivity', () => {
 
     board.apply({ activity: activity(3, { ticket_id: null }), ticket: null });
     expect(listener).toHaveBeenCalledTimes(1);
+
+    stop();
+  });
+});
+
+describe('board.connect and the queue', () => {
+  class FakeSource {
+    static last: FakeSource;
+
+    private listeners = new Map<string, (message: { data: string }) => void>();
+
+    constructor(readonly url: string) {
+      FakeSource.last = this;
+    }
+
+    addEventListener(name: string, listener: (message: { data: string }) => void): void {
+      this.listeners.set(name, listener);
+    }
+
+    close(): void {}
+
+    emit(name: string, data: unknown): void {
+      this.listeners.get(name)?.({ data: JSON.stringify(data) });
+    }
+  }
+
+  const reason = { kind: 'no_runner', message: 'No runner is connected' };
+  let queueBody: () => Response;
+  let queueRequests: number;
+
+  function stubDaemon() {
+    queueRequests = 0;
+    vi.stubGlobal('EventSource', FakeSource);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) => {
+        if (path === '/api/queue') {
+          queueRequests += 1;
+
+          return queueBody();
+        }
+
+        return jsonResponse(snapshot([ticket(1, 'dev')], 3));
+      }),
+    );
+  }
+
+  afterEach(() => {
+    board.reset();
+    vi.unstubAllGlobals();
+  });
+
+  it('loads the queue with the board', async () => {
+    queueBody = () => jsonResponse({ waiting: [{ job_id: 1, ticket_id: 1, reason }] });
+    stubDaemon();
+
+    const stop = board.connect();
+    await vi.waitFor(() => expect(board.loaded).toBe(true));
+
+    await vi.waitFor(() => expect(queue.reasonFor(1)).toEqual(reason));
+
+    stop();
+  });
+
+  it('still shows the board when the queue cannot be read', async () => {
+    queueBody = () => jsonResponse({ error: 'internal', message: 'boom' }, 500);
+    stubDaemon();
+
+    const stop = board.connect();
+    await vi.waitFor(() => expect(board.loaded).toBe(true));
+
+    await vi.waitFor(() => expect(queueRequests).toBe(1));
+
+    expect(board.find(1)).toBeDefined();
+    expect(queue.reasonFor(1)).toBeUndefined();
+
+    stop();
+  });
+
+  it('reads the queue again after a runner change, a job event or a squad edit, but not a comment', async () => {
+    queueBody = () => jsonResponse({ waiting: [] });
+    stubDaemon();
+
+    const stop = board.connect();
+    await vi.waitFor(() => expect(board.loaded).toBe(true));
+    await vi.waitFor(() => expect(FakeSource.last).toBeDefined());
+
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+    const initial = queueRequests;
+
+    FakeSource.last.emit('runners.changed', {});
+    await settle();
+    expect(queueRequests).toBe(initial + 1);
+
+    FakeSource.last.emit('job.started', { activity: activity(4, { kind: 'job.started' }), ticket: null });
+    await settle();
+    expect(queueRequests).toBe(initial + 2);
+
+    FakeSource.last.emit('squad.updated', { activity: activity(5, { kind: 'squad.updated' }), ticket: null });
+    await settle();
+    expect(queueRequests).toBe(initial + 3);
+
+    FakeSource.last.emit('comment.created', { activity: activity(6, { kind: 'comment.created' }), ticket: null });
+    await settle();
+    expect(queueRequests).toBe(initial + 3);
 
     stop();
   });

@@ -116,6 +116,25 @@ describe('connectEvents', () => {
     expect(events).toEqual([]);
   });
 
+  it('tells the board when the runners change, without treating it as an activity event', async () => {
+    const runners = vi.fn();
+
+    connectEvents({
+      prepare,
+      cursor: () => cursor,
+      onEvent: (event) => events.push(event),
+      onRunners: runners,
+      onStatus: () => {},
+      createSource: (url) => new FakeSource(url) as unknown as EventSource,
+    });
+    await flush();
+
+    FakeSource.instances[0].emit('runners.changed', {});
+
+    expect(runners).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+  });
+
   it('tells the logs when a connection opens, so they read what they missed', async () => {
     const opened = vi.fn();
 

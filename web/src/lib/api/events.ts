@@ -11,6 +11,8 @@ export interface StreamOptions {
   onEvent: (event: StreamEvent) => void;
   /** A job's agent did something. These have no id: they are not replayed, so a log reloads its history on `onOpen`. */
   onJobEvent?: (event: JobEventNotice) => void;
+  /** The set of connected runners changed (connected, left, or offers something new). No id: not replayed. */
+  onRunners?: () => void;
   /** Runs when a connection opens, so what was missed before it can be read again. */
   onOpen?: () => void;
   onStatus: (status: StreamStatus) => void;
@@ -95,6 +97,8 @@ export function connectEvents(options: StreamOptions): () => void {
         options.onJobEvent?.(event);
       }
     });
+
+    source.addEventListener('runners.changed', () => options.onRunners?.());
 
     for (const kind of ACTIVITY_KINDS) {
       source.addEventListener(kind, (message) => {

@@ -22,12 +22,12 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::support::{Daemon, TOKEN, authed, json_body, request, with_json, without_body};
 
-const WAIT: Duration = Duration::from_secs(5);
+pub(crate) const WAIT: Duration = Duration::from_secs(5);
 
 /// Long enough to be sure nothing is coming, short enough to keep the suite fast.
 const QUIET: Duration = Duration::from_millis(400);
 
-type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// A daemon with a project, whose developer runs claude `opus` at `high` effort.
 fn daemon() -> Daemon {
@@ -63,11 +63,11 @@ async fn connect_with(addr: SocketAddr, token: Option<&str>) -> Result<Client, E
     Ok(connect_async(request).await?.0)
 }
 
-async fn connect(addr: SocketAddr) -> Client {
+pub(crate) async fn connect(addr: SocketAddr) -> Client {
     connect_with(addr, Some(TOKEN)).await.unwrap()
 }
 
-fn hello(major: u32, clis: &[&str], runtimes: &[&str]) -> Value {
+pub(crate) fn hello(major: u32, clis: &[&str], runtimes: &[&str]) -> Value {
     json!({
         "type": "hello",
         "protocol": { "major": major, "minor": 0 },
@@ -81,12 +81,12 @@ fn hello(major: u32, clis: &[&str], runtimes: &[&str]) -> Value {
     })
 }
 
-async fn send(client: &mut Client, message: &Value) {
+pub(crate) async fn send(client: &mut Client, message: &Value) {
     client.send(Message::text(message.to_string())).await.unwrap();
 }
 
 /// The next text message of the daemon, or `None` when the socket closed.
-async fn next(client: &mut Client) -> Option<Value> {
+pub(crate) async fn next(client: &mut Client) -> Option<Value> {
     loop {
         match timeout(WAIT, client.next()).await.expect("the daemon went quiet")? {
             Ok(Message::Text(text)) => return Some(serde_json::from_str(text.as_str()).unwrap()),
@@ -97,7 +97,7 @@ async fn next(client: &mut Client) -> Option<Value> {
 }
 
 /// True when nothing arrives for [`QUIET`].
-async fn is_quiet(client: &mut Client) -> bool {
+pub(crate) async fn is_quiet(client: &mut Client) -> bool {
     timeout(QUIET, next(client)).await.is_err()
 }
 
@@ -111,7 +111,7 @@ async fn runner(addr: SocketAddr) -> Client {
     client
 }
 
-async fn ticket_at(daemon: &Daemon, station: &str) -> i64 {
+pub(crate) async fn ticket_at(daemon: &Daemon, station: &str) -> i64 {
     let id = daemon.create("A ticket").await["id"].as_i64().unwrap();
     let response = daemon
         .send(with_json(
@@ -124,7 +124,7 @@ async fn ticket_at(daemon: &Daemon, station: &str) -> i64 {
     id
 }
 
-async fn dispatch(daemon: &Daemon, ticket: i64) -> Job {
+pub(crate) async fn dispatch(daemon: &Daemon, ticket: i64) -> Job {
     daemon
         .state
         .store
@@ -133,7 +133,7 @@ async fn dispatch(daemon: &Daemon, ticket: i64) -> Job {
         .unwrap()
 }
 
-async fn job(daemon: &Daemon, id: i64) -> Value {
+pub(crate) async fn job(daemon: &Daemon, id: i64) -> Value {
     let response = daemon
         .send(without_body(authed("GET", &format!("/api/jobs/{id}"))))
         .await;
@@ -244,7 +244,7 @@ async fn protocol_1_x_is_welcomed_with_the_version_both_sides_speak() {
     let welcome = next(&mut client).await.unwrap();
 
     assert_eq!(welcome["type"], "welcome");
-    assert_eq!(welcome["protocol"], json!({ "major": 1, "minor": 0 }));
+    assert_eq!(welcome["protocol"], json!({ "major": 1, "minor": 1 }));
     assert_eq!(welcome["daemon_version"], harness_useful_kanban::VERSION);
 }
 
@@ -258,10 +258,10 @@ async fn protocol_2_0_is_refused_naming_both_versions_and_the_socket_closes() {
     let refusal = next(&mut client).await.unwrap();
     assert_eq!(refusal["type"], "refusal");
     assert_eq!(refusal["runner_protocol"], json!({ "major": 2, "minor": 0 }));
-    assert_eq!(refusal["daemon_accepts"], json!({ "major": 1, "minor": 0 }));
+    assert_eq!(refusal["daemon_accepts"], json!({ "major": 1, "minor": 1 }));
 
     let message = refusal["message"].as_str().unwrap();
-    assert!(message.contains("2.0") && message.contains("1.0"), "{message}");
+    assert!(message.contains("2.0") && message.contains("1.1"), "{message}");
 
     assert!(next(&mut client).await.is_none(), "the daemon closes after the refusal");
 }

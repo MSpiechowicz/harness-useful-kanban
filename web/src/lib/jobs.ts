@@ -1,4 +1,4 @@
-import type { JobEventData, JobEventRow, JobState, Role, StationId } from '$lib/api/types';
+import type { JobEventData, JobEventRow, JobState, Role, StationId, WaitingReason } from '$lib/api/types';
 
 /** The board's name of each station, in words. */
 export const STATION_LABELS: Record<StationId, string> = {
@@ -53,6 +53,28 @@ export function roleForStation(station: StationId): Role | undefined {
 /** A job that still holds the ticket: the daemon allows only one of these per ticket. */
 export function isOpen(state: JobState): boolean {
   return state === 'queued' || state === 'running' || state === 'parked';
+}
+
+/**
+ * A short label for a queued job that cannot start until something changes (a runner connects, a role is
+ * reconfigured); undefined for ordinary queueing (`slots_full`, `in_queue`), which the card leaves unsaid.
+ */
+export function blockedLabel(reason: WaitingReason): string | undefined {
+  switch (reason.kind) {
+    case 'no_runner':
+      return 'no runner';
+    case 'no_harness':
+      return `no ${reason.harness}`;
+    case 'no_runtime':
+      return `no ${reason.runtime}`;
+    case 'no_labels':
+      return 'needs labels';
+    case 'seats_busy':
+      return 'seats busy';
+    case 'slots_full':
+    case 'in_queue':
+      return undefined;
+  }
 }
 
 /** How many events of a job's log the board keeps and shows. */

@@ -130,8 +130,11 @@ async fn dispatch_queues_a_job_with_the_harness_and_model_of_its_role() {
     );
     assert!(live.try_recv().is_err(), "dispatch logs exactly one row");
 
-    let (status, read) = get(&daemon, "/api/jobs/1").await;
+    // Read back, a queued job also says why it waits; the dispatch response and the log row do not.
+    let (status, mut read) = get(&daemon, "/api/jobs/1").await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(read["waiting"]["kind"], "no_runner");
+    read.as_object_mut().unwrap().remove("waiting");
     assert_eq!(read, job);
 
     // A role the squad does not mention gets the defaults.

@@ -3,11 +3,14 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use harness_useful_kanban_protocol::{DaemonMessage, JobStart, PROTOCOL_VERSION, RunnerHello, RunnerMessage};
+use harness_useful_kanban_protocol::{
+    Capabilities, DaemonMessage, JobStart, PROTOCOL_VERSION, ProtocolVersion, RunnerHello, RunnerMessage, RuntimeKind,
+};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
@@ -87,6 +90,8 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
         codex: settings.codex,
         docker: settings.docker,
         slots: settings.slots,
+        recheck: settings.recheck,
+        docker_swept: AtomicBool::new(false),
         floor: settings.floor,
         runner_env: settings.env.clone(),
         env: child_env(&settings.env),
@@ -100,11 +105,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
 
     // Containers of jobs an earlier runner left running; this runner holds none yet (the lock is ours).
     if crate::docker::version(&shared.docker, &shared.env).await.is_some() {
-        let swept = crate::docker::sweep(&shared.docker, &shared.env).await;
-
-        if swept > 0 {
-            eprintln!("harness-useful-runner: removed {swept} job container(s) an earlier run left behind");
-        }
+        sweep_containers_once(&shared).await;
     }
 
     // Clean worktrees those runs left behind; this runner holds none yet.
@@ -120,7 +121,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
     let mut backoff = Backoff::new();
 
     loop {
-        let offers = Offers::detect(
+        let mut offers = Offers::detect(
             &shared.claude,
             &shared.codex,
             &shared.docker,
@@ -138,20 +139,20 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
             );
         }
 
-        if !offers
-            .capabilities
-            .runtimes
-            .contains(&harness_useful_kanban_protocol::RuntimeKind::Docker)
-        {
+        if offers.capabilities.runtimes.contains(&RuntimeKind::Docker) {
+            // Docker may have come up since the start, when there was nothing to sweep it with.
+            sweep_containers_once(&shared).await;
+        } else {
             eprintln!(
                 "harness-useful-runner: cannot run `{} version`; docker jobs stay queued until docker is found (use --docker)",
                 shared.docker.display()
             );
         }
 
-        match connect_once(&url, &token, &offers, &shared, &mut shutdown).await {
+        match connect_once(&url, &token, &mut offers, &shared, &mut shutdown).await {
             Ended::Shutdown => return Ok(()),
             Ended::Fatal(error) => return Err(error),
+            Ended::Reconnect => backoff.reset(),
             Ended::Lost { served, why } => {
                 if served {
                     backoff.reset();
@@ -170,9 +171,26 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
     }
 }
 
+/// Removes the job containers an earlier run left behind, the first time this is called with docker answering: at the
+/// start, or later when docker came up after the runner did. Once is enough: from then on every container is ours.
+async fn sweep_containers_once(shared: &Shared) {
+    if shared.docker_swept.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let swept = crate::docker::sweep(&shared.docker, &shared.env).await;
+
+    if swept > 0 {
+        eprintln!("harness-useful-runner: removed {swept} job container(s) an earlier run left behind");
+    }
+}
+
 /// How one connection attempt ended.
 enum Ended {
     Shutdown,
+    /// The runner closed the connection to say what it now offers to a daemon that cannot be told on the open one:
+    /// connect again at once.
+    Reconnect,
     /// Trying again cannot help.
     Fatal(RunError),
     /// `served` is true when the daemon had accepted the runner.
@@ -191,7 +209,7 @@ impl Ended {
     }
 }
 
-async fn connect_once<S>(url: &str, token: &str, offers: &Offers, shared: &Arc<Shared>, shutdown: &mut S) -> Ended
+async fn connect_once<S>(url: &str, token: &str, offers: &mut Offers, shared: &Arc<Shared>, shutdown: &mut S) -> Ended
 where
     S: Future<Output = ()> + Unpin,
 {
@@ -235,19 +253,21 @@ where
         answer = timeout(WELCOME_WAIT, next_message(&mut frames)) => answer,
     };
 
-    match welcome {
+    let daemon_protocol = match welcome {
         Ok(Some(DaemonMessage::Welcome(welcome))) => {
             eprintln!(
                 "harness-useful-runner: connected to the daemon {} (protocol {})",
                 welcome.daemon_version, welcome.protocol
             );
+
+            welcome.protocol
         }
         Ok(Some(DaemonMessage::Refusal(refusal))) => return Ended::Fatal(RunError::Refused(refusal.message)),
         Ok(_) => return Ended::lost("the daemon did not welcome this runner"),
         Err(_) => return Ended::lost("the daemon did not answer the hello"),
-    }
+    };
 
-    serve(sink, frames, offers, shared, shutdown).await
+    serve(sink, frames, offers, daemon_protocol, shared, shutdown).await
 }
 
 fn request(url: &str, token: &str) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, RunError> {
@@ -285,15 +305,39 @@ fn connect_failed(error: &WsError) -> Ended {
     Ended::lost(format!("cannot connect to the daemon: {error}"))
 }
 
-/// Serves an accepted connection: takes the daemon's jobs and cancellations, and sends what the jobs report.
-async fn serve<S>(mut sink: Sink, mut frames: Frames, offers: &Offers, shared: &Arc<Shared>, shutdown: &mut S) -> Ended
+/// Serves an accepted connection: takes the daemon's jobs and cancellations, and sends what the jobs report. While it
+/// does, a task re-checks what the runner offers; a change goes to the daemon in a `capabilities` message (protocol
+/// 1.1), or, for an older daemon that would ignore it, in a new hello once no job is running.
+async fn serve<S>(
+    mut sink: Sink,
+    mut frames: Frames,
+    offers: &mut Offers,
+    daemon_protocol: ProtocolVersion,
+    shared: &Arc<Shared>,
+    shutdown: &mut S,
+) -> Ended
 where
     S: Future<Output = ()> + Unpin,
 {
     let (tx, mut rx) = mpsc::channel::<Out>(QUEUE);
     let mut jobs = Jobs::new(Arc::clone(shared), tx);
 
+    // Dropping the set at the end of this function stops the re-check, however the connection ended.
+    let mut detector = JoinSet::new();
+    let mut fresh = spawn_detector(&mut detector, shared, offers);
+
+    // What the daemon knows this runner offers: the hello, then each `capabilities` message.
+    let mut announced = offers.capabilities.clone();
+    let can_announce = (daemon_protocol.major, daemon_protocol.minor) >= (1, 1);
+
     let ended = loop {
+        // A daemon that cannot be told of a change learns it from a new hello, but not at the cost of a running job.
+        if !can_announce && announced != offers.capabilities && jobs.is_idle() {
+            eprintln!("harness-useful-runner: reconnecting to tell the daemon what this runner now offers");
+
+            break Ended::Reconnect;
+        }
+
         tokio::select! {
             biased;
 
@@ -308,6 +352,27 @@ where
                     && send(&mut sink, &reply).await.is_err()
                 {
                     break Ended::Lost { served: true, why: "the connection to the daemon failed".to_owned() };
+                }
+            }
+
+            Some(latest) = fresh.recv() => {
+                if latest.capabilities == offers.capabilities {
+                    continue;
+                }
+
+                report_change(&offers.capabilities, &latest.capabilities);
+
+                // The runner takes the change at once, so a job it can no longer run is refused for the right reason.
+                *offers = latest;
+
+                if can_announce {
+                    let update = RunnerMessage::Capabilities { capabilities: offers.capabilities.clone() };
+
+                    if send(&mut sink, &update).await.is_err() {
+                        break Ended::Lost { served: true, why: "the connection to the daemon failed".to_owned() };
+                    }
+
+                    announced = offers.capabilities.clone();
                 }
             }
 
@@ -326,11 +391,86 @@ where
     // Jobs run for the daemon's sake: with the connection gone, or the runner stopping, none is left running.
     jobs.stop(matches!(ended, Ended::Shutdown)).await;
 
-    if matches!(ended, Ended::Shutdown) {
+    // A clean close, so the daemon sees the runner leave instead of a connection that broke.
+    if matches!(ended, Ended::Shutdown | Ended::Reconnect) {
         let _ = timeout(Duration::from_secs(2), sink.close()).await;
     }
 
     ended
+}
+
+/// Starts the task that asks again, every `recheck` (the first time one period from now), what the runner offers, and
+/// returns what it finds. Asking runs the CLIs and docker, which may take seconds, so it is a task of its own: the
+/// connection's messages and the jobs' output never wait for it. No task starts when re-checking is off.
+fn spawn_detector(tasks: &mut JoinSet<()>, shared: &Arc<Shared>, offers: &Offers) -> mpsc::Receiver<Offers> {
+    let (tx, rx) = mpsc::channel(1);
+
+    if shared.recheck.is_zero() {
+        return rx;
+    }
+
+    let shared = Arc::clone(shared);
+    let id = offers.id.clone();
+    let labels = offers.capabilities.labels.clone();
+
+    tasks.spawn(async move {
+        loop {
+            sleep(shared.recheck).await;
+
+            let latest = Offers::detect(
+                &shared.claude,
+                &shared.codex,
+                &shared.docker,
+                &shared.runner_env,
+                shared.slots,
+                labels.clone(),
+                id.clone(),
+            )
+            .await;
+
+            // Before the runner takes docker jobs: no container of this run exists yet to be swept by mistake.
+            if latest.capabilities.runtimes.contains(&RuntimeKind::Docker) {
+                sweep_containers_once(&shared).await;
+            }
+
+            if tx.send(latest).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    rx
+}
+
+/// Says on stderr what a re-check found different: which CLIs and runtimes came or went.
+fn report_change(old: &Capabilities, new: &Capabilities) {
+    let mut said = say_change(
+        "docker",
+        old.runtimes.contains(&RuntimeKind::Docker),
+        new.runtimes.contains(&RuntimeKind::Docker),
+    );
+
+    for name in old.clis.iter().chain(&new.clis).map(|cli| cli.name.as_str()) {
+        let offered_before = old.clis.iter().any(|cli| cli.name == name);
+        let offered_now = new.clis.iter().any(|cli| cli.name == name);
+
+        said |= say_change(name, offered_before, offered_now);
+    }
+
+    if !said {
+        eprintln!("harness-useful-runner: what this runner offers changed; telling the daemon");
+    }
+}
+
+/// Prints the line for one program that came or went; whether it did.
+fn say_change(name: &str, offered_before: bool, offered_now: bool) -> bool {
+    match (offered_before, offered_now) {
+        (false, true) => eprintln!("harness-useful-runner: {name} is now available; offering {name} jobs"),
+        (true, false) => eprintln!("harness-useful-runner: {name} no longer answers; {name} jobs stay queued"),
+        _ => return false,
+    }
+
+    true
 }
 
 /// The jobs of one connection.
@@ -396,6 +536,11 @@ impl Jobs {
 
     fn forget(&mut self, job_id: i64) {
         self.cancels.remove(&job_id);
+    }
+
+    /// Whether no job is running: each is in `cancels` from its start until its last message has been sent.
+    fn is_idle(&self) -> bool {
+        self.cancels.is_empty()
     }
 
     /// Ends every job. `politely` cancels them first, so each stops its process, tidies its worktree and goes; without

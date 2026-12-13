@@ -532,7 +532,9 @@ async fn a_job_is_dispatched_over_mcp_as_mcp() {
     let board = parsed(&call(&daemon, "board_list", json!({})).await);
     assert_eq!(board["stations"][3]["tickets"][0]["job"]["key"], "#1/dev/r1");
 
-    let rest = json_body(daemon.send(without_body(authed("GET", "/api/jobs/1"))).await).await;
+    // The route also says why a queued job waits; the tool shows the job itself.
+    let mut rest = json_body(daemon.send(without_body(authed("GET", "/api/jobs/1"))).await).await;
+    rest.as_object_mut().unwrap().remove("waiting");
     assert_eq!(rest, job);
 }
 
@@ -633,7 +635,12 @@ async fn job_list_pages_the_jobs_like_the_rest_route() {
     assert_eq!(ids, [2, 1]);
     assert_eq!(all["next_before"], Value::Null);
 
-    let rest = json_body(daemon.send(without_body(authed("GET", "/api/jobs"))).await).await;
+    let mut rest = json_body(daemon.send(without_body(authed("GET", "/api/jobs"))).await).await;
+
+    for job in rest["items"].as_array_mut().unwrap() {
+        job.as_object_mut().unwrap().remove("waiting");
+    }
+
     assert_eq!(all, rest);
 
     // Filter by ticket and by state; page with before/limit.

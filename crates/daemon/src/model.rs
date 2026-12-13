@@ -154,10 +154,84 @@ pub struct Job {
     /// The id of the runner that took the job, from its hello; none when the runner sent no id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
+    /// Why a queued job is not running yet. Worked out when the job is read and never stored, so it is never in an
+    /// activity row; only a queued job read through the jobs API carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub updated_at: String,
+}
+
+/// Why a queued job has not started, as the first check that fails says (see `store::queue`). Sent as
+/// `{"kind": "no_runtime", "runtime": "docker", "message": "..."}`: the fields of the kind, and a `message` the
+/// daemon writes so a client can show it as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(remote = "Self", tag = "kind", rename_all = "snake_case")]
+pub enum Waiting {
+    /// No runner is connected at all.
+    NoRunner,
+    /// Runners are connected, but none offers the job's harness.
+    NoHarness { harness: String },
+    /// Some runner offers the harness, but none of those offers the job's runtime.
+    NoRuntime { runtime: RuntimeKind },
+    /// Some runner offers the harness and the runtime, but none of those has every label the role requires.
+    NoLabels { labels: Vec<String> },
+    /// A runner could take the job, but every seat of its role is busy.
+    SeatsBusy { role: Role, seats: u32 },
+    /// A seat is free, but every runner that fits the job runs as many jobs as it has slots.
+    SlotsFull,
+    /// Nothing holds the job back but the queue: it is waiting for its turn.
+    InQueue,
+}
+
+impl Waiting {
+    /// The sentence that says it.
+    pub fn message(&self) -> String {
+        match self {
+            Self::NoRunner => "No runner is connected".to_owned(),
+            Self::NoHarness { harness } => format!("No connected runner offers {harness}"),
+            Self::NoRuntime { runtime } => format!("No connected runner offers {}", runtime.as_str()),
+            Self::NoLabels { labels } => format!("No connected runner has the labels {}", labels.join(", ")),
+            Self::SeatsBusy { role, seats } => {
+                format!("All {seats} {} seat(s) are busy", role.as_str().replace('_', " "))
+            }
+            Self::SlotsFull => "Every matching runner is busy".to_owned(),
+            Self::InQueue => "Waiting its turn in the queue".to_owned(),
+        }
+    }
+}
+
+impl Serialize for Waiting {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct WithMessage<'a> {
+            #[serde(flatten, with = "Waiting")]
+            reason: &'a Waiting,
+            message: String,
+        }
+
+        WithMessage {
+            reason: self,
+            message: self.message(),
+        }
+        .serialize(serializer)
+    }
+}
+
+/// A queued job and why it waits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WaitingJob {
+    pub job_id: i64,
+    pub ticket_id: i64,
+    pub reason: Waiting,
+}
+
+/// The queued jobs that wait, with the reason each does; `GET /api/queue`.
+#[derive(Debug, Serialize)]
+pub struct Queue {
+    pub waiting: Vec<WaitingJob>,
 }
 
 /// One page of jobs, newest first.

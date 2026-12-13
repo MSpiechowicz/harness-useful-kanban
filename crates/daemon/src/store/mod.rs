@@ -13,6 +13,8 @@ mod jobs;
 mod preferences;
 mod projects;
 mod prs;
+mod queue;
+mod runners;
 mod sessions;
 mod tickets;
 mod users;
@@ -29,6 +31,7 @@ pub use activity::Actor;
 pub use comments::MAX_COMMENTS_PER_JOB;
 pub use job_events::{MAX_EVENT_BYTES, MAX_EVENTS_PER_JOB};
 pub use prs::PrRow;
+pub use runners::{RunnerOffer, RunnerRow};
 pub use users::{MAX_USERNAME_CHARS, is_valid_username};
 
 use crate::db::{self, DbError};
@@ -36,7 +39,7 @@ use crate::events::EventHub;
 use crate::model::{
     Activity, ActivityEvent, ActivityPage, Attachment, AttachmentInfo, Board, Comment, CommentPage, Job,
     JobEventNotice, JobEventPage, JobEventRow, JobPage, JobState, Preferences, PreferencesUpdate, SquadStatus, Ticket,
-    TicketSummary, User, now_millis,
+    TicketSummary, User, WaitingJob, now_millis,
 };
 use crate::project::{Project, ProjectPayload};
 use crate::squad::Squad;
@@ -233,6 +236,17 @@ impl Store {
         self.hub.subscribe_job_events()
     }
 
+    /// Tells the open event streams that the connected runners changed, for a change the store did not make itself
+    /// (another daemon's runner, or a row that went stale).
+    pub fn publish_runners(&self) {
+        self.hub.publish_runners();
+    }
+
+    /// Hears every change of the connected runners from now on.
+    pub fn subscribe_runners(&self) -> broadcast::Receiver<()> {
+        self.hub.subscribe_runners()
+    }
+
     /// Creates a ticket in the backlog, logged as `actor`'s doing. It belongs to the default project.
     pub async fn create_ticket(&self, actor: Actor, title: String, description: String) -> Result<Ticket, StoreError> {
         self.create_ticket_in(actor, title, description, None).await
@@ -414,6 +428,82 @@ impl Store {
         self.run(move |conn, _| jobs::mergeable_branch(conn, ticket_id)).await
     }
 
+    /// Adds a runner that just connected (`id` is made for the connection; `runner` is the id from its hello), with no
+    /// job yet. Tells the open event streams that the runners changed.
+    pub async fn register_runner(
+        &self,
+        id: &str,
+        runner: Option<&str>,
+        version: &str,
+        offer: &RunnerOffer,
+    ) -> Result<(), StoreError> {
+        let id = id.to_owned();
+        let runner = runner.map(str::to_owned);
+        let version = version.to_owned();
+        let offer = offer.clone();
+
+        self.run(move |conn, hub| {
+            runners::register(conn, &id, runner.as_deref(), &version, &offer, now_millis())?;
+            hub.publish_runners();
+
+            Ok(())
+        })
+        .await
+    }
+
+    /// Replaces what a connected runner offers and tells the open event streams.
+    pub async fn update_runner(&self, id: &str, offer: &RunnerOffer) -> Result<(), StoreError> {
+        let id = id.to_owned();
+        let offer = offer.clone();
+
+        self.run(move |conn, hub| {
+            runners::update(conn, &id, &offer, now_millis())?;
+            hub.publish_runners();
+
+            Ok(())
+        })
+        .await
+    }
+
+    /// Records how many jobs a connected runner runs now.
+    pub async fn set_runner_busy(&self, id: &str, busy: u32) -> Result<(), StoreError> {
+        let id = id.to_owned();
+
+        self.run(move |conn, _| runners::set_busy(conn, &id, busy)).await
+    }
+
+    /// Marks a connected runner as seen now: its heartbeat. False when the runner has no row (it was pruned).
+    pub async fn touch_runner(&self, id: &str) -> Result<bool, StoreError> {
+        let id = id.to_owned();
+
+        self.run(move |conn, _| runners::touch(conn, &id, now_millis())).await
+    }
+
+    /// Removes a runner whose connection ended and tells the open event streams.
+    pub async fn remove_runner(&self, id: &str) -> Result<(), StoreError> {
+        let id = id.to_owned();
+
+        self.run(move |conn, hub| {
+            runners::remove(conn, &id)?;
+            hub.publish_runners();
+
+            Ok(())
+        })
+        .await
+    }
+
+    /// The runners seen since `stale_before` (unix milliseconds), on this daemon and on any other that shares the
+    /// database, oldest connection first.
+    pub async fn live_runners(&self, stale_before: i64) -> Result<Vec<RunnerRow>, StoreError> {
+        self.run(move |conn, _| runners::live(conn, stale_before)).await
+    }
+
+    /// Deletes the runners not seen since `stale_before` (a daemon that crashed left them); how many. Publishes
+    /// nothing: the presence task compares what is live and does that.
+    pub async fn prune_runners(&self, stale_before: i64) -> Result<u64, StoreError> {
+        self.run(move |conn, _| runners::prune(conn, stale_before)).await
+    }
+
     /// Opens (or replaces) the ticket's PR row as `open`.
     pub async fn open_pr(&self, ticket_id: i64, number: i64, url: &str, head: &str) -> Result<(), StoreError> {
         let url = url.to_owned();
@@ -509,6 +599,18 @@ impl Store {
     /// A page of jobs, newest first.
     pub async fn jobs(&self, query: JobQuery) -> Result<JobPage, StoreError> {
         self.run(move |conn, _| jobs::page(conn, query)).await
+    }
+
+    /// Every queued job with why it has not started, in the order the queue hands them out. Read in one go from the
+    /// squad, the runners seen since `stale_before` (unix milliseconds) and the seats that are busy; nothing is stored.
+    pub async fn waiting(&self, stale_before: i64) -> Result<Vec<WaitingJob>, StoreError> {
+        self.run(move |conn, _| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+            let squad = Squad::load(&tx)?;
+
+            queue::waiting(&tx, &squad, stale_before)
+        })
+        .await
     }
 
     /// The roles in flow order with their harness, model, seats and queue.

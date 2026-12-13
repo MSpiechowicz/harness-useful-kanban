@@ -18,20 +18,20 @@ const WAIT: Duration = Duration::from_secs(5);
 
 /// One server-sent event.
 #[derive(Debug)]
-struct Sent {
-    id: Option<String>,
-    event: String,
-    data: Value,
+pub(crate) struct Sent {
+    pub(crate) id: Option<String>,
+    pub(crate) event: String,
+    pub(crate) data: Value,
 }
 
 /// Reads a stream's body and cuts it into events, skipping keep-alive comments.
-struct Reader {
+pub(crate) struct Reader {
     body: Body,
     buffer: String,
 }
 
 impl Reader {
-    fn new(body: Body) -> Self {
+    pub(crate) fn new(body: Body) -> Self {
         Self {
             body,
             buffer: String::new(),
@@ -39,7 +39,7 @@ impl Reader {
     }
 
     /// The next event, or `None` when the stream ended.
-    async fn next(&mut self) -> Option<Sent> {
+    pub(crate) async fn next(&mut self) -> Option<Sent> {
         loop {
             if let Some(end) = self.buffer.find("\n\n") {
                 let block: String = self.buffer.drain(..end + 2).collect();
@@ -80,7 +80,7 @@ fn parse(block: &str) -> Option<Sent> {
     })
 }
 
-async fn connect(daemon: &Daemon, uri: &str) -> Reader {
+pub(crate) async fn connect(daemon: &Daemon, uri: &str) -> Reader {
     let response = daemon.send(without_body(authed("GET", uri))).await;
 
     assert_eq!(response.status(), StatusCode::OK);

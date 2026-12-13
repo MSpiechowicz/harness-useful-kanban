@@ -95,6 +95,7 @@ fn settings_with_docker(mock: &Mock, claude: &str, docker: &str, work_dir: &Temp
         claude: claude.into(),
         docker: docker.into(),
         slots: 1,
+        recheck: Duration::ZERO,
         labels: Vec::new(),
         work_dir: work_dir.path().to_owned(),
         floor: Floor::default(),
@@ -123,6 +124,11 @@ async fn write_json(socket: &mut WebSocketStream<TcpStream>, value: &Value) {
 
 fn welcome() -> Value {
     json!({ "type": "welcome", "protocol": { "major": 1, "minor": 0 }, "daemon_version": "0.0.0-test" })
+}
+
+/// A welcome from a daemon that speaks protocol 1.`minor`.
+fn welcome_minor(minor: u32) -> Value {
+    json!({ "type": "welcome", "protocol": { "major": 1, "minor": minor }, "daemon_version": "0.0.0-test" })
 }
 
 fn start(job_id: i64, harness: &str, runtime: Value) -> Value {
@@ -161,7 +167,7 @@ async fn it_connects_with_the_bearer_token_and_no_origin_and_says_hello() {
     let hello = read_json(&mut socket).await;
 
     assert_eq!(hello["type"], "hello");
-    assert_eq!(hello["protocol"], json!({ "major": 1, "minor": 0 }));
+    assert_eq!(hello["protocol"], json!({ "major": 1, "minor": 1 }));
     assert_eq!(hello["capabilities"]["slots"], 1);
     assert_eq!(hello["capabilities"]["runtimes"], json!(["process"]));
     assert_eq!(hello["capabilities"]["clis"][0]["name"], "claude");
@@ -300,6 +306,144 @@ async fn a_runner_that_found_docker_offers_it_and_takes_a_docker_job() {
     assert_eq!(reply["type"], "error");
     assert_eq!(reply["job_id"], 10);
     assert!(reply["message"].as_str().unwrap().contains("/nowhere"), "{reply}");
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}
+
+/// A docker that answers `version` only while the file `docker-up` exists in `dir`, and logs each `ps` (the sweep of
+/// leftover containers) to `docker-ps.log`, so a test can bring docker up and down.
+#[cfg(unix)]
+fn switchable_docker(dir: &TempDir) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.path().join("switchable-docker");
+    let up = dir.path().join("docker-up");
+    let log = dir.path().join("docker-ps.log");
+
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\n  version) [ -e '{}' ] || exit 1; echo 27.0.0-fake ;;\n  ps) echo ps >> '{}' ;;\nesac\nexit 0\n",
+            up.display(),
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    path.to_str().unwrap().to_owned()
+}
+
+/// The runtimes of a `hello` or `capabilities` message.
+fn runtimes(message: &Value) -> Value {
+    message["capabilities"]["runtimes"].clone()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn docker_that_comes_and_goes_is_told_to_a_daemon_that_takes_capabilities() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let docker = switchable_docker(&work);
+    let up = work.path().join("docker-up");
+    let settings = Settings {
+        recheck: Duration::from_millis(150),
+        ..settings_with_docker(&mock, some_program(), &docker, &work)
+    };
+    let (runner, stop) = spawn_runner(settings);
+
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+
+    let hello = read_json(&mut socket).await;
+
+    assert_eq!(runtimes(&hello), json!(["process"]));
+
+    write_json(&mut socket, &welcome_minor(1)).await;
+
+    // Before docker is up a docker job is refused.
+    write_json(
+        &mut socket,
+        &start(1, "claude", json!({ "kind": "docker", "image": "rust:1" })),
+    )
+    .await;
+
+    let refused = read_json(&mut socket).await;
+
+    assert_eq!(refused["message"], "this runner does not offer docker");
+
+    std::fs::write(&up, "").unwrap();
+
+    let update = read_json(&mut socket).await;
+
+    assert_eq!(update["type"], "capabilities");
+    assert_eq!(runtimes(&update), json!(["process", "docker"]));
+
+    // The leftover containers were swept once, before docker was offered.
+    let log = std::fs::read_to_string(work.path().join("docker-ps.log")).unwrap();
+
+    assert_eq!(log.lines().count(), 1, "{log}");
+
+    // The runner now takes a docker job: it fails later, because /nowhere is no repository.
+    write_json(
+        &mut socket,
+        &start(2, "claude", json!({ "kind": "docker", "image": "rust:1" })),
+    )
+    .await;
+
+    let reply = read_json(&mut socket).await;
+
+    assert_eq!(reply["type"], "error");
+    assert_eq!(reply["job_id"], 2);
+    assert!(reply["message"].as_str().unwrap().contains("/nowhere"), "{reply}");
+
+    std::fs::remove_file(&up).unwrap();
+
+    let update = read_json(&mut socket).await;
+
+    assert_eq!(update["type"], "capabilities");
+    assert_eq!(runtimes(&update), json!(["process"]));
+
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn docker_that_comes_up_makes_a_runner_reconnect_to_a_daemon_of_protocol_1_0() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let docker = switchable_docker(&work);
+    let settings = Settings {
+        recheck: Duration::from_millis(150),
+        ..settings_with_docker(&mock, some_program(), &docker, &work)
+    };
+    let (runner, stop) = spawn_runner(settings);
+
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+
+    assert_eq!(runtimes(&read_json(&mut socket).await), json!(["process"]));
+
+    write_json(&mut socket, &welcome_minor(0)).await;
+
+    std::fs::write(work.path().join("docker-up"), "").unwrap();
+
+    // Nothing is sent that a 1.0 daemon would not know: the runner leaves, with a close.
+    loop {
+        match timeout(WAIT, socket.next()).await.unwrap() {
+            None | Some(Err(_) | Ok(Message::Close(_))) => break,
+            Some(Ok(Message::Text(text))) => panic!("a frame for a 1.0 daemon: {text}"),
+            Some(Ok(_)) => {}
+        }
+    }
+
+    // And comes back at once (the wait after a connection that worked is a second), offering docker.
+    let (again, _) = mock.accept(None).await;
+    let mut again = again.unwrap();
+
+    assert_eq!(runtimes(&read_json(&mut again).await), json!(["process", "docker"]));
 
     stop.send(()).unwrap();
     runner.await.unwrap().unwrap();
@@ -754,6 +898,7 @@ fn a_settings_value_does_not_print_the_token() {
         claude: "claude".into(),
         docker: "docker".into(),
         slots: 1,
+        recheck: Duration::ZERO,
         labels: Vec::new(),
         work_dir: "/w".into(),
         floor: Floor::default(),

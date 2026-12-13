@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use harness_useful_kanban_protocol::PROTOCOL_VERSION;
 
@@ -16,6 +17,11 @@ pub const ENV_URL: &str = "HARNESS_KANBAN_URL";
 
 /// The runner's folder name inside the per-machine data folder.
 const APP_FOLDER: &str = "harness-useful-runner";
+
+/// How often `--recheck` asks again what the runner offers when it is not given, and the limits it accepts (0 is off).
+const DEFAULT_RECHECK_SECS: u64 = 30;
+const MIN_RECHECK_SECS: u64 = 5;
+const MAX_RECHECK_SECS: u64 = 3600;
 
 /// What the command line asks for.
 #[derive(Debug)]
@@ -44,6 +50,9 @@ pub fn usage() -> String {
          \x20 --codex <path>             the codex program (default: codex), also names the CLI inside its image\n\
          \x20 --docker <path>            the docker program, for runtime = \"docker\" jobs (default: docker);\n\
          \x20                             docker is offered only when `docker version` answers\n\
+         \x20 --recheck <seconds>        how often a connected runner checks again which CLIs and docker it can offer, so a\n\
+         \x20                             docker job queued while docker was down starts once it is up (default {DEFAULT_RECHECK_SECS};\n\
+         \x20                             {MIN_RECHECK_SECS} to {MAX_RECHECK_SECS}, or 0 to never check again)\n\
          \x20 --slots <n>                how many jobs this runner takes at once (default 1, at most 16)\n\
          \x20 --label <name>             a label this runner has, repeatable (e.g. --label gpu); a role whose\n\
          \x20                             `requires` names it gets this runner's jobs\n\
@@ -82,6 +91,7 @@ struct Flags {
     codex: Option<PathBuf>,
     docker: Option<PathBuf>,
     slots: Option<u32>,
+    recheck: Option<u64>,
     labels: Vec<String>,
     id: Option<String>,
     work_dir: Option<PathBuf>,
@@ -121,6 +131,7 @@ fn parse_run(args: Vec<OsString>, env: Vars) -> Result<Settings, UsageError> {
                 | "--codex"
                 | "--docker"
                 | "--slots"
+                | "--recheck"
                 | "--label"
                 | "--id"
                 | "--work-dir"
@@ -189,6 +200,20 @@ fn store(flags: &mut Flags, name: &str, value: OsString) -> Result<(), UsageErro
                     })?,
             );
         }
+        "--recheck" => {
+            let text = text(value)?;
+
+            flags.recheck = Some(
+                text.parse::<u64>()
+                    .ok()
+                    .filter(|seconds| *seconds == 0 || (MIN_RECHECK_SECS..=MAX_RECHECK_SECS).contains(seconds))
+                    .ok_or_else(|| {
+                        UsageError(format!(
+                            "--recheck must be 0 (off) or {MIN_RECHECK_SECS} to {MAX_RECHECK_SECS} seconds, not `{text}`"
+                        ))
+                    })?,
+            );
+        }
         _ => flags.work_dir = Some(PathBuf::from(value)),
     }
 
@@ -234,6 +259,7 @@ fn settings(flags: Flags, env: Vars) -> Result<Settings, UsageError> {
         claude: flags.claude.unwrap_or_else(|| PathBuf::from("claude")),
         docker: flags.docker.unwrap_or_else(|| PathBuf::from("docker")),
         slots: flags.slots.unwrap_or(crate::capabilities::DEFAULT_SLOTS),
+        recheck: Duration::from_secs(flags.recheck.unwrap_or(DEFAULT_RECHECK_SECS)),
         labels: flags.labels,
         id: flags.id,
         work_dir,
@@ -391,6 +417,32 @@ mod tests {
             let error = run(&["run", "--token-file", "/t", "--work-dir", "/w", "--slots", bad], &[]).unwrap_err();
 
             assert!(error.0.contains("--slots must be 1 to 16"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn recheck_defaults_to_thirty_seconds_and_takes_zero_or_five_to_3600() {
+        let base = ["run", "--token-file", "/t", "--work-dir", "/w"];
+
+        assert_eq!(run(&base, &[]).unwrap().recheck, Duration::from_secs(30));
+
+        for (value, expected) in [("0", 0), ("5", 5), ("3600", 3600), ("90", 90)] {
+            let settings = run(&[&base[..], &["--recheck", value]].concat(), &[]).unwrap();
+
+            assert_eq!(settings.recheck, Duration::from_secs(expected), "{value}");
+        }
+
+        let settings = run(&[&base[..], &["--recheck=0"]].concat(), &[]).unwrap();
+
+        assert!(settings.recheck.is_zero());
+
+        for bad in ["1", "4", "3601", "-1", "often", ""] {
+            let error = run(&[&base[..], &["--recheck", bad]].concat(), &[]).unwrap_err();
+
+            assert!(
+                error.0.contains("--recheck must be 0 (off) or 5 to 3600"),
+                "{bad}: {error}"
+            );
         }
     }
 

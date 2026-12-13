@@ -92,6 +92,31 @@ export interface Job {
   started_at: string | null;
   finished_at: string | null;
   updated_at: string;
+  /** Why a queued job still waits; only a queued job carries it. */
+  waiting?: WaitingReason;
+}
+
+/** Why a queued job has not started. `message` is written by the daemon and is the full text to show. */
+export type WaitingReason = { message: string } & (
+  | { kind: 'no_runner' }
+  | { kind: 'no_harness'; harness: string }
+  | { kind: 'no_runtime'; runtime: RuntimeKind }
+  | { kind: 'no_labels'; labels: string[] }
+  | { kind: 'seats_busy'; role: Role; seats: number }
+  | { kind: 'slots_full' }
+  | { kind: 'in_queue' }
+);
+
+/** A queued job and the reason it waits, as `GET /api/queue` lists it. */
+export interface WaitingJob {
+  job_id: number;
+  ticket_id: number;
+  reason: WaitingReason;
+}
+
+/** Every queued job with its reason, in queue order. */
+export interface QueueStatus {
+  waiting: WaitingJob[];
 }
 
 /** What a card shows of the newest job at the ticket's station. */
@@ -420,7 +445,7 @@ export interface JobEventNotice extends JobEventRow {
   ticket_id: number;
 }
 
-/** Event names the daemon sends with an id; `resync` and the id-less `job.event` are handled separately. */
+/** Event names the daemon sends with an id; `resync` and the id-less `job.event` and `runners.changed` are handled separately. */
 export const ACTIVITY_KINDS = [
   'ticket.created',
   'ticket.moved',

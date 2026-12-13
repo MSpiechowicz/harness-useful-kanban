@@ -6,6 +6,9 @@
 //! The job events of running jobs come on the same stream as `job.event`, without an id: they are not in the activity
 //! log, so a reconnect does not replay them (the board reads a job's history from `GET /api/jobs/{id}/events`). A
 //! client that fell behind on them is told to `resync` too.
+//!
+//! `runners.changed` (also without an id, with `{}` as data) says that the connected runners, or what they offer, changed:
+//! a client reads what it shows of them again. A client that fell behind on it gets one.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -39,6 +42,7 @@ struct Feed {
     pending: VecDeque<Event>,
     live: broadcast::Receiver<Arc<ActivityEvent>>,
     job_events: broadcast::Receiver<Arc<JobEventNotice>>,
+    runners: broadcast::Receiver<()>,
     shutdown: watch::Receiver<bool>,
     /// The newest row the replay sent: live events up to it were sent already.
     replayed: i64,
@@ -54,10 +58,12 @@ pub async fn stream(
     // Subscribe before reading the log: a row committed in between is then in the replay or in the stream, or both.
     let live = state.store.subscribe();
     let job_events = state.store.subscribe_job_events();
+    let runners = state.store.subscribe_runners();
     let mut feed = Feed {
         pending: VecDeque::new(),
         live,
         job_events,
+        runners,
         shutdown: state.shutdown.subscribe(),
         replayed: 0,
     };
@@ -122,6 +128,12 @@ async fn next_event(mut feed: Feed) -> Option<(Result<Event, Infallible>, Feed)>
                 Err(RecvError::Lagged(_)) => return Some((Ok(resync()), feed)),
                 Err(RecvError::Closed) => return None,
             },
+
+            // A runner change carries nothing, so a client that missed some needs the same single event.
+            received = feed.runners.recv() => match received {
+                Ok(()) | Err(RecvError::Lagged(_)) => return Some((Ok(runners_changed()), feed)),
+                Err(RecvError::Closed) => return None,
+            },
         }
     }
 }
@@ -146,6 +158,11 @@ fn job_event_to_sse(notice: &JobEventNotice) -> Event {
         .event("job.event")
         .json_data(notice)
         .unwrap_or_else(|_| resync())
+}
+
+/// Tells the board to read the connected runners again; it has no id, so it never moves the client's cursor.
+fn runners_changed() -> Event {
+    Event::default().event("runners.changed").data("{}")
 }
 
 /// Tells the board to reload; it has no id, so it never moves the client's cursor.
