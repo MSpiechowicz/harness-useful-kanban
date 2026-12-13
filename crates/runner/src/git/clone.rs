@@ -791,7 +791,10 @@ mod tests {
         assert_eq!(worktree.head().await.unwrap(), first);
         assert!(worktree.path().join("a.txt").exists());
         assert_eq!(run(&cache, &["rev-parse", "--is-bare-repository"]), "true");
-        assert_eq!(worktree.common_dir(), cache.canonicalize().unwrap());
+        assert_eq!(
+            worktree.common_dir().canonicalize().unwrap(),
+            cache.canonicalize().unwrap()
+        );
         assert_eq!(worktree.finish().await, Cleanup::Removed);
 
         let config = std::fs::read_to_string(cache.join("config")).unwrap();
@@ -1029,6 +1032,9 @@ mod tests {
         assert!(sweep_worktrees(work.path(), &env()).await.is_empty());
     }
 
+    // Unix host paths in the mounts; the Docker runtime on Windows is an open backlog item.
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_container_gets_the_bare_clone_read_only_with_the_same_writable_folders() {
         let forge = Forge::new();

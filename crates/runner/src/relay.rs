@@ -573,7 +573,12 @@ mod tests {
             ),
             (
                 "declared oversize",
-                post(&own, "", &"x".repeat(MAX_BODY + 1)),
+                // Only declared: sending the body too races the early 413 and the close (a reset on Windows).
+                format!(
+                    "POST /mcp HTTP/1.1\r\nhost: {own}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    MAX_BODY + 1
+                )
+                .into_bytes(),
                 "HTTP/1.1 413",
             ),
         ];

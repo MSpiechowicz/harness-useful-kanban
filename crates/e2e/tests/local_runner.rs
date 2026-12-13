@@ -90,6 +90,7 @@ impl World {
 
     /// A world whose backend role runs its jobs in a docker container of `fake:latest`, with `fake-docker` as the
     /// docker program.
+    #[cfg(unix)]
     async fn start_docker() -> Self {
         let squad = Squad {
             backend: RoleConfig {
@@ -348,6 +349,9 @@ async fn a_dispatched_job_ends_as_a_commit_with_both_trailers_on_the_ticket_bran
     assert!(world.worktrees().is_empty(), "{:?}", world.worktrees());
 }
 
+// Unix host paths in the mounts; the Docker runtime on Windows is an open backlog item.
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_docker_job_runs_in_a_container_with_the_worktree_mounted_and_is_cleaned_up_afterwards() {
     let world = World::start_docker().await;
@@ -568,6 +572,9 @@ async fn a_job_over_its_cost_budget_fails_and_names_the_amounts() {
     assert!(reason.contains("$0.0100 of $0.0050"), "{reason}");
 }
 
+// Unix host paths in the mounts; the Docker runtime on Windows is an open backlog item.
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_cancelled_docker_job_kills_the_agent_and_removes_the_container() {
     let mut world = World::start_docker().await;

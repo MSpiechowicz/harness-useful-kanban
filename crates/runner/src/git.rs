@@ -1500,8 +1500,12 @@ mod tests {
             .unwrap();
         let common = repo.path().join(".git").canonicalize().unwrap();
 
-        assert_eq!(worktree.common_dir(), common);
-        assert_eq!(worktree.admin_dir().parent(), Some(common.join("worktrees").as_path()));
+        // Both sides canonical: on Windows `canonicalize` adds the `\\?\` prefix git's own paths lack.
+        assert_eq!(worktree.common_dir().canonicalize().unwrap(), common);
+        assert_eq!(
+            worktree.admin_dir().parent().unwrap().canonicalize().unwrap(),
+            common.join("worktrees")
+        );
         assert_eq!(worktree.identity().await, (Some("Ada".to_owned()), None));
     }
 }

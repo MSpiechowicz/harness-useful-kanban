@@ -540,6 +540,7 @@ mod tests {
     }
 
     /// The arguments for a worktree at `/w/job-1-1` with the given git mounts and variables.
+    #[cfg(unix)]
     fn args_with(git: Option<&GitMounts>, env_names: &[OsString], literal_env: &[(String, String)]) -> Vec<String> {
         run_args(&RunSpec {
             image: "rust:1",
@@ -597,6 +598,9 @@ mod tests {
         assert_eq!(names, ["ANTHROPIC_API_KEY", "LANG", "MY_SECRET"].map(OsString::from));
     }
 
+    // Unix host paths in the mounts; the Docker runtime on Windows is an open backlog item.
+
+    #[cfg(unix)]
     #[test]
     fn the_variables_go_by_name_so_no_value_is_in_the_arguments() {
         let vars = env(&[
@@ -611,6 +615,9 @@ mod tests {
         assert!(!args.join("\n").contains("tok-123"));
     }
 
+    // Unix host paths in the mounts; the Docker runtime on Windows is an open backlog item.
+
+    #[cfg(unix)]
     #[test]
     fn the_hosts_path_shell_user_and_config_dir_are_not_passed_and_home_is_the_mounted_folder() {
         let vars = env(&[
@@ -630,6 +637,9 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("/home/me") || a.contains("/cfg")));
     }
 
+    // Unix host paths in the mounts; the Docker runtime on Windows is an open backlog item.
+
+    #[cfg(unix)]
     #[test]
     fn literal_variables_are_passed_with_their_value() {
         let literal = git_env(Some("Ada"), Some("ada@example.com"));
@@ -831,6 +841,9 @@ mod tests {
         assert!(error.contains("not inside"), "{error}");
     }
 
+    // Unix host paths in the mounts; the Docker runtime on Windows is an open backlog item.
+
+    #[cfg(unix)]
     #[test]
     fn a_path_a_mount_value_cannot_carry_is_refused() {
         for bad in ["/w/a,b", "/w/a\"b", "/w/a\nb"] {
@@ -871,6 +884,9 @@ mod tests {
         assert!(error.contains("not absolute"), "{error}");
     }
 
+    // Unix host paths in the mounts; the Docker runtime on Windows is an open backlog item.
+
+    #[cfg(unix)]
     #[test]
     fn the_host_alias_is_added_when_asked_for() {
         let args = run_args(&RunSpec {
@@ -890,6 +906,9 @@ mod tests {
         assert!(args.contains(&"--add-host=host.docker.internal:172.17.0.1".to_owned()));
     }
 
+    // Unix host paths in the mounts; the Docker runtime on Windows is an open backlog item.
+
+    #[cfg(unix)]
     #[test]
     fn the_image_comes_right_after_the_last_flag_and_then_the_agent_and_its_arguments() {
         let literal = git_env(None, None);
