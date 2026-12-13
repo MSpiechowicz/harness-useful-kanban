@@ -799,7 +799,8 @@ mod tests {
 
         let config = std::fs::read_to_string(cache.join("config")).unwrap();
 
-        assert!(config.contains(&forge.url()), "{config}");
+        // Through git, not the file: the file escapes a Windows path's backslashes.
+        assert_eq!(run(&cache, &["config", "--get", "remote.origin.url"]), forge.url());
         assert!(config.contains(FETCH_REFSPEC), "{config}");
 
         // The remote moves on; the next job, on another branch, starts from the new commit.

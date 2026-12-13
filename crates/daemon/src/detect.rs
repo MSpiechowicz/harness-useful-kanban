@@ -434,7 +434,11 @@ mod tests {
         // A sub-folder of the checkout is enough.
         let found = detect(work.join("src").to_str().unwrap()).await.unwrap();
 
-        assert_eq!(found.repo, work.canonicalize().unwrap().to_str().unwrap());
+        // Both canonical: git prints `C:/…` on Windows, `canonicalize` gives `\\?\C:\…`.
+        assert_eq!(
+            Path::new(&found.repo).canonicalize().unwrap(),
+            work.canonicalize().unwrap()
+        );
         assert_eq!(found.name, "the-app");
         assert_eq!(found.remote, "origin");
         assert_eq!(found.base_branch, "trunk");
@@ -463,8 +467,9 @@ mod tests {
     #[tokio::test]
     async fn a_relative_path_a_missing_folder_and_a_folder_without_git_are_refused() {
         assert!(detect("relative/app").await.unwrap_err().contains("absolute"));
+        let missing = tempfile::tempdir().unwrap().path().join("no-such-folder");
         assert!(
-            detect("/no/such/folder/here")
+            detect(missing.to_str().unwrap())
                 .await
                 .unwrap_err()
                 .contains("not a folder")
