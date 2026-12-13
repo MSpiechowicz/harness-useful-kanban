@@ -141,7 +141,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 26);
+    assert_eq!(db::supported_version(), 27);
 }
 
 #[test]
@@ -1462,7 +1462,8 @@ fn migration_twenty_five_adds_the_autopilot_to_a_version_twenty_four_database() 
             row.get(0)
         })
         .unwrap();
-    assert_eq!(setting, "off");
+    // Off when 025 added it, then on by default from 027: nobody had chosen.
+    assert_eq!(setting, "on");
     conn.prepare("SELECT verdict FROM jobs").unwrap();
 
     let kept: String = conn
@@ -1485,6 +1486,39 @@ fn version_twenty_five(path: &std::path::Path) -> RawConnection {
     }
     old.pragma_update(None, "user_version", 25).unwrap();
     old
+}
+
+#[test]
+fn migration_twenty_seven_turns_the_autopilot_on_unless_someone_already_chose() {
+    for (chose, expected) in [(false, "on"), (true, "off")] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("kanban.sqlite3");
+
+        // A version 26 board: the autopilot off, as 025 left it, and maybe a user who turned it off themselves.
+        let old = version_twenty_five(&path);
+        old.execute_batch(include_str!("../../src/db/migrations/026_pm.sql"))
+            .unwrap();
+
+        if chose {
+            old.execute(
+                "INSERT INTO activity (at, kind, actor, summary) VALUES (1, 'autopilot.updated', 'user', 'Turned the autopilot off')",
+                (),
+            )
+            .unwrap();
+        }
+
+        old.pragma_update(None, "user_version", 26).unwrap();
+        drop(old);
+
+        let conn = db::open(&path).unwrap();
+        let setting: String = conn
+            .query_row("SELECT value FROM settings WHERE key = 'autopilot'", (), |row| {
+                row.get(0)
+            })
+            .unwrap();
+
+        assert_eq!(setting, expected, "a user chose: {chose}");
+    }
 }
 
 #[test]

@@ -21,16 +21,13 @@ async fn card(daemon: &Daemon, id: i64) -> TicketSummary {
 }
 
 #[tokio::test]
-async fn the_switch_defaults_off_and_logs_the_users_change() {
+async fn the_switch_defaults_on_and_logs_the_users_change() {
     let daemon = Daemon::new();
-    daemon.create("First").await;
-    tick(&daemon.state).await.unwrap();
-    assert_eq!(card(&daemon, 1).await.station, Station::Backlog);
 
     let get = || daemon.send(without_body(authed("GET", "/api/autopilot")));
-    assert_eq!(json_body(get().await).await, json!({"enabled": false}));
+    assert_eq!(json_body(get().await).await, json!({"enabled": true}));
 
-    for (enabled, value) in [(true, "on"), (false, "off")] {
+    for (enabled, value) in [(false, "off"), (true, "on")] {
         let body = json!({"enabled": enabled});
         let response = daemon.send(with_json(authed("PUT", "/api/autopilot"), &body)).await;
         assert_eq!(json_body(response).await, body);

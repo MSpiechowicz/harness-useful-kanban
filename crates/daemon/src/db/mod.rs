@@ -21,7 +21,7 @@ pub use endpoint::Endpoint;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The migrations in order; the schema version is the number of them applied.
-const MIGRATIONS: [&str; 26] = [
+const MIGRATIONS: [&str; 27] = [
     include_str!("migrations/001_init.sql"),
     include_str!("migrations/002_sessions.sql"),
     include_str!("migrations/003_jobs.sql"),
@@ -48,11 +48,12 @@ const MIGRATIONS: [&str; 26] = [
     include_str!("migrations/024_runners.sql"),
     include_str!("migrations/025_autopilot.sql"),
     include_str!("migrations/026_pm.sql"),
+    include_str!("migrations/027_autopilot_on.sql"),
 ];
 
 /// The PostgreSQL dialect of the migrations, applied by the same version counter (the `_schema` table instead
 /// of `PRAGMA user_version`). PostgreSQL swaps a CHECK constraint instead of rebuilding a table (007, 009).
-const PG_MIGRATIONS: [&str; 26] = [
+const PG_MIGRATIONS: [&str; 27] = [
     include_str!("migrations/pg/001_init.sql"),
     include_str!("migrations/pg/002_sessions.sql"),
     include_str!("migrations/pg/003_jobs.sql"),
@@ -79,6 +80,7 @@ const PG_MIGRATIONS: [&str; 26] = [
     include_str!("migrations/pg/024_runners.sql"),
     include_str!("migrations/pg/025_autopilot.sql"),
     include_str!("migrations/pg/026_pm.sql"),
+    include_str!("migrations/pg/027_autopilot_on.sql"),
 ];
 
 /// Which database the board uses.

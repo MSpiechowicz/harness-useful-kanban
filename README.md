@@ -153,8 +153,8 @@ base_branch = "main"   # optional: the branch on the remote an approved ticket i
 
 ### Autopilot
 
-Turn on **Settings → Squad → Autopilot** to let a PM agent orchestrate tickets. The board-wide switch starts
-off. The daemon watches for events and queues short PM turns. The PM uses its own squad configuration and seats
+A PM agent orchestrates tickets while the board-wide **Settings → Squad → Autopilot** switch is on, which it is by
+default (a board upgraded from an earlier build keeps a choice someone already made there). The daemon watches for events and queues short PM turns. The PM uses its own squad configuration and seats
 (one by default), can run alongside a worker and never edits files.
 
 - **Intake** starts on the oldest available backlog ticket when no ticket is being worked on or merged.
