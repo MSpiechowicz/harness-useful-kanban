@@ -227,10 +227,17 @@ with a plain docker engine; a host firewall that drops traffic from `docker0` to
 
 ### The Codex image
 
-Build each CLI separately on the runner host. The runner probes the host programs with
+On the runner host, run `scripts/update-cli-images.sh` with npm and Docker installed.
+It checks both npm latest tags, skips current images and verifies new builds before tagging them.
+It updates the Dockerfile pins in your checkout and keeps older image tags available for rollback.
+Use `:latest` in Squad to follow local updates or a version tag to stay pinned.
+
+The runner probes the host programs with
 `codex --version` and `claude --version` to advertise each installed CLI, even for Docker jobs.
 Use `--codex <path>` or `--claude <path>` for nonstandard locations. Keep the executable names
 the same as inside the images. Restart the runner after installing or upgrading it.
+
+To rebuild from the checked-in pins without checking npm for upgrades:
 
 ```sh
 scripts/build-cli-image.sh codex
@@ -247,12 +254,12 @@ In **Settings → Squad**, set each role's harness, runtime and image together. 
 [squad.backend]
 harness = "codex"
 runtime = "docker"
-image = "harness-useful-cli-codex:0.177.4"
+image = "harness-useful-cli-codex:latest"
 
 [squad.reviewer]
 harness = "claude"
 runtime = "docker"
-image = "harness-useful-cli-claude:2.1.346"
+image = "harness-useful-cli-claude:latest"
 ```
 
 Codex uses `codex exec --json` with the ticket on stdin and the scoped board MCP server.
