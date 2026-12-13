@@ -492,14 +492,27 @@ Anyone with the token has full rights on the board, so keep the client's config 
 
 ## Develop the board
 
-One command builds and starts the daemon on `127.0.0.1:4327` and the dev server against it, with the daemon token
-already set so the proxied `/api` calls are signed (a daemon already running there is reused):
+One command gets the whole harness ready to work, showing each step with a spinner and then ✓, ⚠ (done with a
+warning, startup goes on) or ✗:
+
+1. dependencies, the web bundle and the daemon and runner builds;
+2. the claude and codex job images, brought up to the CLIs' latest npm versions with `scripts/update-cli-images.sh`
+   (it rebuilds an image only when a new version is out, and records the new pin in its Dockerfile); with docker or
+   npm unreachable this is a warning and the images stay as they are;
+3. the daemon on `127.0.0.1:4327` (one already listening there is reused — restart it to run a new build), and, after
+   an image update, the squad roles that named the old tag moved to the new one;
+4. a runner that takes the board's jobs, and the dev server, both signed with the daemon token.
 
 ```sh
-bun dev
+bun dev                # everything
+bun dev --no-runner    # without the runner, e.g. when it runs on another machine
+bun dev --no-images    # leave the job images as they are
+bun dev --slots 2      # any other argument goes to the runner (see `harness-useful-runner run --help`)
 ```
 
-The runner stays a separate command in its own terminal, taking jobs from the running daemon:
+Then the services' logs follow, each line marked `[daemon]`, `[runner]` or `[web]`; Ctrl+C stops them all. A runner
+that stops — another one already holds its work folder, say — leaves the board running. The runner on its own, in a
+terminal of its own:
 
 ```sh
 cargo run -p harness_useful_runner -- run
