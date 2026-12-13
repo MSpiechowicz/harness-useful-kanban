@@ -35,6 +35,8 @@ allow = [
   "MIT-0",
   # webpki-root-certs (reqwest's rustls webpki roots): the CA bundle's own permissive license.
   "CDLA-Permissive-2.0",
+  # tiny-keccak (via the MongoDB driver's const-random): a public-domain dedication, GPL-compatible.
+  "CC0-1.0",
   # This crate.
   "GPL-3.0-or-later",
 ]

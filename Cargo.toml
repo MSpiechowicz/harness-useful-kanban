@@ -35,6 +35,14 @@ libsql = { version = "0.10.0", default-features = false, features = ["remote", "
 # platform's roots (or the sslrootcert PEM the URL names).
 tokio-postgres = "0.7.18"
 tokio-postgres-rustls = { version = "0.14.0", features = ["ring"] }
+# The MongoDB / DocumentDB team-database driver (mongodb:// URLs, the "team databases" item of
+# docs/backlog.md), unified behind crate::db::Connection like libSQL and PostgreSQL. The sync API drives
+# it from the store's blocking thread; TLS through rustls (the platform roots or a tlsCAFile PEM);
+# DNS for mongodb+srv:// seed lists.
+mongodb = { version = "3.9.1", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver", "sync"] }
+# Parses the store's SQLite-shaped SQL, so the MongoDB driver can execute it against documents
+# (the store code itself stays backend-neutral).
+sqlparser = { version = "0.58.0", default-features = false, features = ["std"] }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
 rustls-pemfile = "2.2.0"

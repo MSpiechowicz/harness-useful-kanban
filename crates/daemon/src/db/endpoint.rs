@@ -1,8 +1,10 @@
-//! The team database's URL. Two backends take one: `libsql://` / `https://` (plain `http://` only on this
-//! machine: `localhost`, `127.0.0.1`, `[::1]`) and `postgres://` / `postgresql://`. Credentials never travel in
-//! the URL: libSQL refuses a user, a password, a query or a fragment; PostgreSQL allows a query (`sslmode`, …)
-//! and a bare `user@`, but never a password — the token / password goes in the `Authorization` header or the
-//! connection's password field only. The same rules as harness-useful-memory's endpoint and libSQL parsers.
+//! The team database's URL. Three backends take one: `libsql://` / `https://` (plain `http://` only on this
+//! machine: `localhost`, `127.0.0.1`, `[::1]`), `postgres://` / `postgresql://` and `mongodb://` /
+//! `mongodb+srv://`. Credentials never travel in the URL: libSQL refuses a user, a password, a query or a
+//! fragment; PostgreSQL and MongoDB allow a query (`sslmode`, … resp. `tls`, `tlsCAFile`, `replicaSet`, …) and
+//! a bare `user@`, but never a password — the token / password goes in the `Authorization` header, the
+//! connection's password field or the driver's credential only. The same rules as harness-useful-memory's
+//! endpoint and libSQL parsers.
 
 use super::conn::Error;
 
@@ -16,6 +18,8 @@ pub enum Scheme {
     Https,
     Http,
     Postgres,
+    Mongo,
+    MongoSrv,
 }
 
 impl Scheme {
@@ -25,6 +29,8 @@ impl Scheme {
             "https" => Some(Self::Https),
             "http" => Some(Self::Http),
             "postgres" | "postgresql" => Some(Self::Postgres),
+            "mongodb" => Some(Self::Mongo),
+            "mongodb+srv" => Some(Self::MongoSrv),
             _ => None,
         }
     }
@@ -36,6 +42,8 @@ impl Scheme {
             Self::Https => "https",
             Self::Http => "http",
             Self::Postgres => "postgres",
+            Self::Mongo => "mongodb",
+            Self::MongoSrv => "mongodb+srv",
         }
     }
 }
@@ -47,25 +55,27 @@ pub struct Endpoint {
     scheme: Scheme,
     host: String,
     user: Option<String>,
-    /// TLS is expected for this URL (`http://` and loopback PostgreSQL excepted).
+    /// The database the URL's path names (MongoDB only; `kanban` when the path is empty).
+    database: String,
+    /// TLS is expected for this URL (`http://` and loopback PostgreSQL / MongoDB excepted).
     secure: bool,
 }
+
+/// The database a MongoDB URL with an empty path uses.
+pub const DEFAULT_MONGO_DATABASE: &str = "kanban";
 
 impl Endpoint {
     /// Parses and validates `raw`. The error never repeats the URL.
     pub fn parse(raw: &str) -> Result<Self, Error> {
         let invalid = |message: &str| Error::Config(message.to_owned());
+        let schemes = "libsql://, https://, http://, postgres://, mongodb:// or mongodb+srv://";
 
         let raw = raw.trim();
         let Some((scheme_text, rest)) = raw.split_once("://") else {
-            return Err(invalid(
-                "the team database URL must start with libsql://, https://, postgres:// or http://",
-            ));
+            return Err(invalid(&format!("the team database URL must start with {schemes}")));
         };
         let Some(scheme) = Scheme::parse(scheme_text) else {
-            return Err(invalid(
-                "the team database URL must start with libsql://, https://, postgres:// or http://",
-            ));
+            return Err(invalid(&format!("the team database URL must start with {schemes}")));
         };
 
         if rest.contains('#') {
@@ -74,10 +84,10 @@ impl Endpoint {
             ));
         }
 
-        let (authority, _path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+        let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
         let query = rest.split_once('?').map(|(_, query)| query.to_owned());
 
-        // libSQL URLs carry no query and no user at all; PostgreSQL URLs may carry a query and a bare user.
+        // libSQL URLs carry no query and no user at all; the others may carry a query and a bare user.
         if matches!(scheme, Scheme::Libsql | Scheme::Https | Scheme::Http)
             && (query.is_some() || authority.contains('@'))
         {
@@ -90,7 +100,9 @@ impl Endpoint {
             None => (None, authority),
         };
 
-        if scheme == Scheme::Postgres && userinfo.is_some_and(|userinfo| userinfo.contains(':')) {
+        if matches!(scheme, Scheme::Postgres | Scheme::Mongo | Scheme::MongoSrv)
+            && userinfo.is_some_and(|userinfo| userinfo.contains(':'))
+        {
             return Err(invalid(
                 "the team database URL must not carry a password; give it via the token",
             ));
@@ -106,22 +118,82 @@ impl Endpoint {
             return Err(invalid("the team database URL has no host"));
         }
 
+        // A percent-encoded path (`%2Ftmp%2F…sock`) is a Unix socket: it can only be on this machine.
+        let socket = host.starts_with("%2f") || host.starts_with('/');
+        let loopback = socket || LOOPBACK.contains(&host.as_str());
+
+        let pairs = |query: &Option<String>| {
+            query
+                .as_deref()
+                .unwrap_or("")
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(key, value)| (key.to_ascii_lowercase(), value.to_ascii_lowercase()))
+                .collect::<Vec<_>>()
+        };
+        let query_pairs = pairs(&query);
+
         let secure = match scheme {
-            Scheme::Libsql | Scheme::Https | Scheme::Postgres => true,
+            Scheme::Libsql | Scheme::Https | Scheme::Postgres | Scheme::MongoSrv => true,
             Scheme::Http => false,
+            Scheme::Mongo => query_pairs
+                .iter()
+                .any(|(key, value)| matches!(key.as_str(), "tls" | "ssl") && value == "true"),
         };
 
-        if !secure && !LOOPBACK.contains(&host.as_str()) {
-            return Err(invalid(
-                "plain http:// is allowed only for localhost, 127.0.0.1 and [::1]; use libsql:// or https://",
-            ));
+        if !secure && !loopback {
+            return Err(match scheme {
+                Scheme::Http => invalid(
+                    "plain http:// is allowed only for localhost, 127.0.0.1 and [::1]; use libsql:// or https://",
+                ),
+                Scheme::Mongo => invalid(
+                    "mongodb:// without tls=true is allowed only for localhost, 127.0.0.1, [::1] and Unix sockets; off this machine use mongodb+srv:// or tls=true",
+                ),
+                _ => unreachable!("the other schemes are always secure"),
+            });
         }
+
+        // Off this machine the certificate checks stay on; the insecure options are refused anywhere.
+        if matches!(scheme, Scheme::Mongo | Scheme::MongoSrv) {
+            for (key, value) in &query_pairs {
+                let insecure = matches!(
+                    key.as_str(),
+                    "tlsinsecure" | "tlsallowinvalidcertificates" | "tlsallowinvalidhostnames"
+                );
+                if insecure && value == "true" && !loopback {
+                    return Err(invalid(
+                        "the team database URL must not switch TLS certificate checks off",
+                    ));
+                }
+                if matches!(key.as_str(), "tls" | "ssl") && value == "false" && !loopback && scheme == Scheme::MongoSrv
+                {
+                    return Err(invalid("mongodb+srv:// always uses TLS"));
+                }
+            }
+        }
+
+        let database = match scheme {
+            Scheme::Mongo | Scheme::MongoSrv => {
+                // The query goes first: its values may hold a `/` (`tlsCAFile=/etc/ca.pem`).
+                let without_query = path.split('?').next().unwrap_or("");
+                let name = without_query.trim_start_matches('/').split('/').next().unwrap_or("");
+                let name = percent_decode(name);
+
+                if name.is_empty() {
+                    DEFAULT_MONGO_DATABASE.to_owned()
+                } else {
+                    name
+                }
+            }
+            _ => String::new(),
+        };
 
         Ok(Self {
             url: format!("{scheme_text}://{rest}"),
             scheme,
             host,
             user,
+            database,
             secure,
         })
     }
@@ -153,9 +225,14 @@ impl Endpoint {
         &self.host
     }
 
-    /// Every host of this URL is this machine.
+    /// The database the URL's path names (MongoDB URLs; empty for the others).
+    pub fn database(&self) -> &str {
+        &self.database
+    }
+
+    /// Every host of this URL is this machine (a percent-encoded socket path counts).
     pub fn is_loopback(&self) -> bool {
-        LOOPBACK.contains(&self.host.as_str())
+        self.host.starts_with("%2f") || self.host.starts_with('/') || LOOPBACK.contains(&self.host.as_str())
     }
 
     pub fn secure(&self) -> bool {
@@ -172,6 +249,38 @@ fn host_of(authority: &str) -> Result<&str, ()> {
     }
 
     Ok(authority.split_once(':').map_or(authority, |(host, _)| host))
+}
+
+/// Percent-decodes a URL path segment (a database name or a socket path); invalid escapes stay as they are.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let (Some(hi), Some(lo)) = (hex(bytes.get(index + 1)), hex(bytes.get(index + 2)))
+        {
+            out.push(hi * 16 + lo);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(digit: Option<&u8>) -> Option<u8> {
+    let value = *digit?;
+
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -226,5 +335,41 @@ mod tests {
         let endpoint = Endpoint::parse("libsql://db.example.com:8080/team").unwrap();
         assert_eq!(endpoint.display(), "libsql://db.example.com:8080/team");
         assert_eq!(endpoint.host(), "db.example.com");
+    }
+
+    #[test]
+    fn mongo_urls_take_a_query_a_bare_user_and_a_database_but_never_a_password() {
+        let endpoint =
+            Endpoint::parse("mongodb://kanban@db.example.com:27017/team?replicaSet=rs0&tls=true&tlsCAFile=/etc/ca.pem")
+                .unwrap();
+        assert_eq!(endpoint.scheme(), Scheme::Mongo);
+        assert_eq!(endpoint.user(), Some("kanban"));
+        assert_eq!(endpoint.host(), "db.example.com");
+        assert_eq!(endpoint.database(), "team");
+        assert!(endpoint.secure(), "tls=true makes the URL secure");
+        assert_eq!(endpoint.display(), "mongodb://kanban@db.example.com:27017/team");
+
+        // mongodb+srv:// is always TLS and needs no tls option; an empty path names the default database.
+        let endpoint = Endpoint::parse("mongodb+srv://cluster.example.com").unwrap();
+        assert_eq!(endpoint.scheme(), Scheme::MongoSrv);
+        assert!(endpoint.secure());
+        assert_eq!(endpoint.database(), "kanban");
+
+        // Loopback needs no TLS; a Unix socket is this machine too.
+        let endpoint = Endpoint::parse("mongodb://127.0.0.1:27017/kanban?directConnection=true").unwrap();
+        assert!(!endpoint.secure());
+        assert!(endpoint.is_loopback());
+        let endpoint = Endpoint::parse("mongodb://%2Ftmp%2Fmongodb-27017.sock/kanban?tls=false").unwrap();
+        assert!(endpoint.is_loopback());
+        assert_eq!(endpoint.database(), "kanban");
+
+        // Off loopback a plain mongodb:// is refused; so are passwords, fragments and insecure options.
+        assert!(Endpoint::parse("mongodb://db.example.com:27017/team").is_err());
+        assert!(Endpoint::parse("mongodb://db.example.com/team?tls=false").is_err());
+        assert!(Endpoint::parse("mongodb://db.example.com/team?tlsAllowInvalidCertificates=true&tls=true").is_err());
+        assert!(Endpoint::parse("mongodb://kanban:secret@db.example.com/team?tls=true").is_err());
+        assert!(Endpoint::parse("mongodb://db.example.com/team?tls=true#frag").is_err());
+        assert!(Endpoint::parse("mongodb+srv://db.example.com?tls=false").is_err());
+        assert!(Endpoint::parse("mongodb://").is_err());
     }
 }
