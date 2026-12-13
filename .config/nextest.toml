@@ -1,0 +1,8 @@
+# The team-database tests share one external server and database (libSQL, PostgreSQL): they migrate and seed it, so
+# two at once race. They run one at a time; every other test stays parallel.
+[test-groups]
+team-database = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "binary(team)"
+test-group = "team-database"

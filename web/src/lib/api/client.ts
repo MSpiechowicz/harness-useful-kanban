@@ -1,5 +1,6 @@
 import type {
   ActivityPage,
+  Attachment,
   ApiErrorBody,
   BoardSnapshot,
   Comment,
@@ -43,6 +44,8 @@ export class UnauthorizedError extends ApiError {
 
 interface RequestOptions {
   body?: unknown;
+  /** A raw body sent as it is, with its own content type (an upload); `body` is JSON. */
+  blob?: Blob;
   /** Whether the outcome says anything about being signed in (false for the sign-out call). */
   trackAuth?: boolean;
 }
@@ -66,6 +69,11 @@ export class ApiClient {
     return this.request('POST', '/api/tickets', {
       body: { title, ...(description ? { description } : {}), ...(project === undefined ? {} : { project }) },
     });
+  }
+
+  /** Stores an image the daemon then serves at `url` (`GET /api/attachments/<id>`); a 413 when it is too big, a 415 when it is not an image. */
+  uploadAttachment(file: Blob): Promise<Attachment> {
+    return this.request('POST', '/api/attachments', { blob: file });
   }
 
   moveTicket(id: number, station: StationId): Promise<Ticket> {
@@ -218,13 +226,15 @@ export class ApiClient {
   }
 
   private async request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
-    const { body, trackAuth = true } = options;
+    const { body, blob, trackAuth = true } = options;
     const headers: Record<string, string> = {};
 
     if (method !== 'GET') {
       headers['X-Harness-Kanban'] = '1';
     }
-    if (body !== undefined) {
+    if (blob !== undefined) {
+      headers['Content-Type'] = blob.type;
+    } else if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
 
@@ -232,7 +242,7 @@ export class ApiClient {
       method,
       headers,
       credentials: 'same-origin',
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: blob ?? (body === undefined ? undefined : JSON.stringify(body)),
     });
 
     if (response.status === 401) {

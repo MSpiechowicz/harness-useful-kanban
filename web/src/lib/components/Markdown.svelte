@@ -29,6 +29,13 @@
       <em>{@render inlines(node.children)}</em>
     {:else if node.type === 'del'}
       <del>{@render inlines(node.children)}</del>
+    {:else if node.type === 'image'}
+      <img
+        src={node.src}
+        alt={node.alt}
+        loading="lazy"
+        class="my-1 inline-block max-w-full rounded-md border border-line align-middle"
+      />
     {:else if node.type === 'link'}
       <a
         href={node.href}

@@ -141,7 +141,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 22);
+    assert_eq!(db::supported_version(), 23);
 }
 
 #[test]
@@ -1355,4 +1355,43 @@ fn migration_twenty_two_without_a_project_row_leaves_the_tickets_unfiled() {
         })
         .unwrap();
     assert_eq!(unfiled, 2);
+}
+
+#[test]
+fn migration_twenty_three_adds_the_attachments_table_to_a_version_twenty_two_database() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("kanban.sqlite3");
+
+    // A database as the previous build left it: no attachments table, version 22, a ticket to keep.
+    drop(db::open(&path).unwrap());
+    let old = RawConnection::open(&path).unwrap();
+    old.execute_batch("DROP TABLE attachments").unwrap();
+    old.execute(
+        "INSERT INTO tickets (title, station, created_at, updated_at) VALUES ('Kept', 'backlog', 1, 1)",
+        (),
+    )
+    .unwrap();
+    old.pragma_update(None, "user_version", 22).unwrap();
+    drop(old);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(user_version(&conn), db::supported_version());
+
+    conn.execute(
+        "INSERT INTO attachments (content_type, size, data, created_at) VALUES ('image/png', 3, X'89504E', 1)",
+        (),
+    )
+    .unwrap();
+    let (id, data): (i64, Vec<u8>) = conn
+        .query_row("SELECT id, data FROM attachments", (), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(id, 1);
+    assert_eq!(data, [0x89, 0x50, 0x4E]);
+
+    let kept: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tickets", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
 }

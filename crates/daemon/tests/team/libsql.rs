@@ -52,3 +52,27 @@ async fn a_remote_team_database_is_migrated_seeded_and_serves_tickets() {
         .expect("reopening the team database is idempotent");
     assert!(again.ping().await);
 }
+
+#[tokio::test]
+async fn an_image_is_stored_and_read_back_byte_for_byte_in_the_libsql_team_database() {
+    let Some(backend) = team_backend() else {
+        eprintln!("skipping: HARNESS_KANBAN_TEAM_LIBSQL_URL is not set");
+        return;
+    };
+
+    let store = Store::open_backend(&backend, EventHub::new(), Squad::default(), Project::default())
+        .await
+        .expect("the team database opens and migrates");
+
+    // Every byte value, so a lossy text conversion would show.
+    let bytes: Vec<u8> = (0..=255u8).collect();
+    let stored = store
+        .add_attachment("image/png".to_owned(), bytes.clone())
+        .await
+        .expect("an image is stored");
+    let read = store.attachment(stored.id).await.expect("the image reads back");
+
+    assert_eq!(stored.size, 256);
+    assert_eq!(read.content_type, "image/png");
+    assert_eq!(read.data, bytes);
+}

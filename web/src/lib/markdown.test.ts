@@ -153,6 +153,37 @@ describe('parseInline', () => {
   });
 });
 
+describe('images', () => {
+  it('draws an uploaded attachment as an image', () => {
+    expect(inline('![screenshot](/api/attachments/7)')).toEqual([{ type: 'image', src: '/api/attachments/7', alt: 'screenshot' }]);
+    expect(inline('see ![](/api/attachments/12) here')).toEqual([
+      { type: 'text', text: 'see ' },
+      { type: 'image', src: '/api/attachments/12', alt: '' },
+      { type: 'text', text: ' here' },
+    ]);
+  });
+
+  it.each([
+    '![x](https://evil.example/a.png)',
+    '![x](http://127.0.0.1:4327/api/attachments/7)',
+    '![x](//evil.example/a.png)',
+    '![x](/api/attachments/7/../../session)',
+    '![x](/api/attachments/abc)',
+    '![x](/api/attachments/7?x=1)',
+    '![x](data:image/png;base64,AAAA)',
+    '![x](javascript:alert(1))',
+  ])('does not draw %s', (text) => {
+    expect(inline(text).some((node) => node.type === 'image')).toBe(false);
+  });
+
+  it('draws an attachment image inside a paragraph of the document', () => {
+    expect(only('![a](/api/attachments/3)')).toEqual({
+      type: 'paragraph',
+      inline: [{ type: 'image', src: '/api/attachments/3', alt: 'a' }],
+    });
+  });
+});
+
 describe('safeHref', () => {
   it('accepts only absolute http, https and mailto addresses', () => {
     expect(safeHref('https://example.com')).toBe('https://example.com/');

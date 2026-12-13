@@ -1,6 +1,7 @@
 //! The daemon's HTTP surface, driven in process through [`harness_useful_kanban::app`].
 
 mod activity;
+mod attachments;
 mod auth;
 mod data;
 mod events;

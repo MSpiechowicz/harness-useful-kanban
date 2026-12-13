@@ -1,6 +1,7 @@
 //! The JSON API under `/api`. Every route needs the token (see [`crate::auth`]) except `POST /api/session`.
 
 mod activity;
+mod attachments;
 mod comments;
 mod data;
 mod error;
@@ -16,6 +17,7 @@ mod users;
 mod version;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 
 use crate::state::AppState;
@@ -36,6 +38,12 @@ pub fn routes() -> Router<AppState> {
         .route("/tickets/{id}/move", post(tickets::move_to))
         .route("/tickets/{id}/activity", get(activity::for_ticket))
         .route("/tickets/{id}/comments", get(comments::list).post(comments::create))
+        // An image is far bigger than the JSON the global body limit is sized for: this route has its own.
+        .route(
+            "/attachments",
+            post(attachments::upload).layer(DefaultBodyLimit::max(attachments::MAX_BYTES)),
+        )
+        .route("/attachments/{id}", get(attachments::show))
         .route("/activity", get(activity::list))
         .route("/activity/export", get(activity::export))
         .route("/jobs", get(jobs::list).post(jobs::dispatch))

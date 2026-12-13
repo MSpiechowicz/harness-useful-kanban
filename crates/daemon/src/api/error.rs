@@ -28,6 +28,8 @@ pub enum ApiError {
     PayloadTooLarge,
     /// 415: a body that is not declared as `application/json`.
     UnsupportedMediaType,
+    /// 415: an upload whose `Content-Type` is not one of the image types the board takes.
+    UnsupportedImageType,
     /// 500. The cause is logged, never sent.
     Internal,
 }
@@ -67,6 +69,11 @@ impl ApiError {
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "unsupported_media_type",
                 "the request body must be sent as application/json".to_owned(),
+            ),
+            Self::UnsupportedImageType => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+                "the image must be sent as image/png, image/jpeg, image/gif or image/webp".to_owned(),
             ),
             Self::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,

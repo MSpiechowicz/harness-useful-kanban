@@ -455,8 +455,11 @@ async fn run_agent(
         Err(message) => return (Agent::Failed(message), None, None),
     };
 
-    if start.harness == Harness::Codex {
-        crate::codex::add_board(&mut plan.args, start, &plan.board_url);
+    // Each CLI gets the board as a real MCP server its own way (images reach the model as images).
+    match start.harness {
+        Harness::Codex => crate::codex::add_board(&mut plan.args, start, &plan.board_url),
+        Harness::Claude => claude::add_board(&mut plan.args, start, &plan.board_url),
+        _ => {}
     }
 
     let (process, pipes) =

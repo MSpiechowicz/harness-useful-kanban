@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::support::{Daemon, TOKEN, authed, json_body, request, with_json, without_body};
 
 /// Every route of the API with a method that exists on it.
-const ROUTES: [(&str, &str); 13] = [
+const ROUTES: [(&str, &str); 15] = [
     ("DELETE", "/api/session"),
     ("GET", "/api/version"),
     ("GET", "/api/board"),
@@ -21,6 +21,8 @@ const ROUTES: [(&str, &str); 13] = [
     ("GET", "/api/activity"),
     ("GET", "/api/preferences"),
     ("GET", "/api/events"),
+    ("POST", "/api/attachments"),
+    ("GET", "/api/attachments/1"),
 ];
 
 fn cookie_of(headers: &HeaderMap) -> String {

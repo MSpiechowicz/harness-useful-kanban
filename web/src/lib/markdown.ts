@@ -4,7 +4,8 @@
  *
  * Supported: paragraphs (a single line break is a break, as on GitHub), headings, bullet, numbered and task
  * lists (nested), block quotes, fenced code, horizontal rules, `code`, **bold**, *italic*, ~~strike~~ and
- * links. A link is only made for an http, https or mailto address; any other target stays plain text.
+ * links. A link is only made for an http, https or mailto address; any other target stays plain text. An image
+ * (`![alt](/api/attachments/7)`) is only made for an uploaded attachment of this daemon; any other image stays text.
  */
 
 export type Inline =
@@ -14,6 +15,7 @@ export type Inline =
   | { type: 'em'; children: Inline[] }
   | { type: 'del'; children: Inline[] }
   | { type: 'link'; href: string; children: Inline[] }
+  | { type: 'image'; src: string; alt: string }
   | { type: 'break' };
 
 export interface ListItem {
@@ -34,6 +36,8 @@ export type Block =
 const MAX_BLOCK_DEPTH = 8;
 const MAX_INLINE_DEPTH = 6;
 const LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+/** The one address an image may load from: an attachment the daemon stored (`POST /api/attachments`). */
+const ATTACHMENT_SRC = /^\/api\/attachments\/\d{1,15}$/;
 
 /**
  * Every pattern below is written so that it cannot backtrack: a line of 20,000 characters is read in one
@@ -614,6 +618,16 @@ export function parseInline(text: string, depth: number, budget: Budget = create
       continue;
     }
 
+    if (char === '!' && text[index + 1] === '[') {
+      const image = readImage(text, index, scanner);
+
+      if (image) {
+        push(image.node);
+        index = image.next;
+        continue;
+      }
+    }
+
     if (depth < MAX_INLINE_DEPTH) {
       const span = readSpan(text, index, depth, scanner, budget);
 
@@ -720,6 +734,31 @@ function readLink(text: string, index: number, depth: number, scanner: Scanner, 
   const label = text.slice(index + 1, labelEnd);
 
   return { node: { type: 'link', href, children: parseInline(label, depth + 1, budget) }, next: close + 1 };
+}
+
+/** `![alt](/api/attachments/7)`: an image only when its address is an uploaded attachment; otherwise null. */
+function readImage(text: string, index: number, scanner: Scanner): Read | null {
+  const labelEnd = scanner.bracketEnd(index + 1);
+
+  if (labelEnd === -1 || text[labelEnd + 1] !== '(') {
+    return null;
+  }
+
+  const close = scanner.indexOf(')', labelEnd + 2);
+
+  if (close === -1) {
+    return null;
+  }
+
+  const src = text.slice(labelEnd + 2, close).trim();
+
+  if (!ATTACHMENT_SRC.test(src)) {
+    return null;
+  }
+
+  const alt = text.slice(index + 2, labelEnd).replace(/\\(.)/g, '$1');
+
+  return { node: { type: 'image', src, alt }, next: close + 1 };
 }
 
 /**

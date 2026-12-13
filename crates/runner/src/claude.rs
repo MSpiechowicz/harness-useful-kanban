@@ -218,6 +218,47 @@ fn mcp_config(start: &JobStart) -> String {
         .expect("a map of servers serializes")
 }
 
+/// The name the board's own MCP server has in a job's `--mcp-config`; its tools are `mcp__harness-kanban-board__*`.
+pub const BOARD_SERVER: &str = "harness-kanban-board";
+
+/// Gives a job with a scoped token the board as a real MCP server: an HTTP entry in its `--mcp-config` at
+/// `board_url` (the daemon, or the relay for a docker job), sending the token by reference — Claude Code expands
+/// `${HARNESS_KANBAN_JOB_TOKEN}` from the agent's environment, so the value is never on the command line — and an
+/// `--allowedTools` entry for its tools, since nobody answers a permission question in a job. Through MCP, not
+/// `curl`, a tool's image content (a ticket's screenshots) reaches the model as an image. A server of the role's
+/// own with the same name is replaced. Nothing changes without a token or without an `--mcp-config`.
+pub fn add_board(args: &mut Vec<String>, start: &JobStart, board_url: &str) {
+    if start.mcp_token.is_empty() {
+        return;
+    }
+
+    let Some(at) = args.iter().position(|arg| arg == "--mcp-config") else {
+        return;
+    };
+    let Some(config) = args.get_mut(at + 1) else {
+        return;
+    };
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(config).unwrap_or_else(|_| serde_json::json!({ "mcpServers": {} }));
+
+    if !value["mcpServers"].is_object() {
+        value["mcpServers"] = serde_json::json!({});
+    }
+
+    value["mcpServers"][BOARD_SERVER] = serde_json::json!({
+        "type": "http",
+        "url": format!("{}/mcp", board_url.trim_end_matches('/')),
+        "headers": { "Authorization": format!("Bearer ${{{JOB_TOKEN_ENV}}}") },
+    });
+    *config = value.to_string();
+
+    args.splice(
+        at + 2..at + 2,
+        ["--allowedTools".to_owned(), format!("mcp__{BOARD_SERVER}")],
+    );
+}
+
 /// The note about the board's MCP server appended to the prompt when the job has a scoped token (design 6):
 /// where the server is, and that the token in `HARNESS_KANBAN_JOB_TOKEN` unlocks only this job's task tools.
 /// Empty when the daemon sent no token.
@@ -227,10 +268,12 @@ pub fn board_note(start: &JobStart, board_url: &str) -> String {
     }
 
     format!(
-        "\nThe board's MCP server is at {board_url}/mcp. This job's scoped token is in the ${JOB_TOKEN_ENV} \
-         environment variable — send it as `Authorization: Bearer ${JOB_TOKEN_ENV}` with every call. \
-         The token may only call this job's task_get, task_update, task_ask, task_comment and task_done (pass job = {}).\n",
-        start.job_id
+        "\nThe board is connected as the MCP server `{BOARD_SERVER}` (at {board_url}/mcp; this job's scoped token is \
+         in the ${JOB_TOKEN_ENV} environment variable). Its token may only call this job's task_get, task_update, \
+         task_ask, task_comment and task_done (pass job = {}), and ticket_attachment for this ticket (pass ticket = {}): \
+         images in the ticket description are `![…](/api/attachments/<id>)` links — read each with ticket_attachment \
+         (attachment = <id>) to see the screenshot.\n",
+        start.job_id, start.ticket.id
     )
 }
 
@@ -370,8 +413,41 @@ mod tests {
 
         assert!(note.contains("http://127.0.0.1:4327/mcp"), "{note}");
         assert!(note.contains(&format!("${JOB_TOKEN_ENV}")), "{note}");
-        assert!(note.contains("Authorization: Bearer"), "{note}");
+        assert!(note.contains(BOARD_SERVER), "{note}");
         assert!(note.contains("pass job = 1"), "{note}");
+        assert!(note.contains("ticket_attachment"), "{note}");
+    }
+
+    #[test]
+    fn a_job_with_a_token_gets_the_board_as_an_http_mcp_server_with_the_token_by_reference() {
+        let mut job = start(Role::Backend);
+        let floor = Floor::default();
+        let dir = std::env::temp_dir();
+
+        // Without a token nothing changes.
+        let mut args = args(&job, &floor, &dir).unwrap();
+        let before = args.clone();
+        add_board(&mut args, &job, "http://127.0.0.1:4327");
+        assert_eq!(args, before);
+
+        job.mcp_token = "the-secret-token".to_owned();
+        let mut args = super::args(&job, &floor, &dir).unwrap();
+        add_board(&mut args, &job, "http://harness-kanban-board:5555/");
+
+        let config: serde_json::Value = serde_json::from_str(after(&args, "--mcp-config")).unwrap();
+        assert_eq!(
+            config["mcpServers"][BOARD_SERVER],
+            serde_json::json!({
+                "type": "http",
+                "url": "http://harness-kanban-board:5555/mcp",
+                "headers": { "Authorization": format!("Bearer ${{{JOB_TOKEN_ENV}}}") },
+            })
+        );
+        // The board's tools are allowed; the token's value is nowhere on the command line.
+        let at = args.iter().position(|arg| arg == "--mcp-config").unwrap();
+        assert_eq!(args[at + 2], "--allowedTools");
+        assert_eq!(args[at + 3], format!("mcp__{BOARD_SERVER}"));
+        assert!(!args.iter().any(|arg| arg.contains("the-secret-token")));
     }
 
     #[test]

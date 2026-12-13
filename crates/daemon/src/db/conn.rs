@@ -301,6 +301,15 @@ impl FromDbValue for String {
     }
 }
 
+impl FromDbValue for Vec<u8> {
+    fn from_db_value(value: Value) -> Result<Self> {
+        match value {
+            Value::Blob(blob) => Ok(blob),
+            other => Err(wrong_type(&other, "blob")),
+        }
+    }
+}
+
 impl FromDbValue for u32 {
     fn from_db_value(value: Value) -> Result<Self> {
         match value {

@@ -193,6 +193,14 @@ export interface PreferencesUpdate {
   columns?: Record<string, ColumnStyle>;
 }
 
+/** An uploaded image: `url` is where the daemon serves it (`/api/attachments/<id>`). */
+export interface Attachment {
+  id: number;
+  url: string;
+  content_type: string;
+  size: number;
+}
+
 /** One comment on a ticket. `actor` is `user`, `mcp` or `job#<id>`; `job_id` is set for the latter. */
 export interface Comment {
   id: number;

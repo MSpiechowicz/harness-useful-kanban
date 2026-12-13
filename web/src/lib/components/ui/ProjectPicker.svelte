@@ -7,22 +7,28 @@
   import { tick } from 'svelte';
 
   import type { ProjectInfo } from '$lib/api/types';
-  import { placePopover, watchDismiss } from '../ui/popover';
+  import { placePopover, watchDismiss } from './popover';
 
   /**
-   * Which project the editor shows: a button with the current one, opening a search field over the list. Typing
+   * Which project is chosen: a button with the current one, opening a search field over the list. Typing
    * filters by name, slug and folder (every word must match); arrows move, Enter picks, Escape closes.
    */
   interface Props {
     projects: ProjectInfo[];
-    /** The project being edited; `null` while a new one is. */
+    /** The chosen project; `null` when none is. */
     value: number | null;
     onchange: (id: number) => void;
     /** Why another project cannot be picked right now (unsaved changes), or nothing when it can. */
     lockedReason?: string;
+    /** What the button shows while no project is chosen. */
+    placeholder?: string;
+    /** The name of the picker: the button reads "<label>: <project>" to assistive technology. */
+    label?: string;
+    /** The id of the button, so a `<label for>` can point at it. */
+    id?: string;
   }
 
-  let { projects, value, onchange, lockedReason }: Props = $props();
+  let { projects, value, onchange, lockedReason, placeholder = 'Choose a project', label = 'Project', id }: Props = $props();
 
   const FORGE_NAMES: Record<string, string> = { plain: 'Plain git', github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea' };
 
@@ -153,7 +159,8 @@
     bind:this={trigger}
     type="button"
     class="field field-trigger h-auto py-2"
-    aria-label="Project: {current?.name ?? 'none'}"
+    {id}
+    aria-label="{label}: {current?.name ?? 'none'}"
     aria-haspopup="dialog"
     aria-expanded={open}
     disabled={Boolean(lockedReason)}
@@ -172,7 +179,7 @@
         {FORGE_NAMES[current.forge] ?? current.forge}
       </span>
     {:else}
-      <span class="flex-1 text-sm text-fg-3">New project — pick one to edit instead</span>
+      <span class="flex-1 text-sm text-fg-3">{placeholder}</span>
     {/if}
     <ChevronDown class="trigger-chevron" size={16} aria-hidden="true" />
   </button>

@@ -436,7 +436,7 @@ async fn an_unknown_future_protocol_version_is_answered_with_one_the_server_has(
 }
 
 #[tokio::test]
-async fn the_server_offers_exactly_the_twenty_one_board_tools() {
+async fn the_server_offers_exactly_the_twenty_two_board_tools() {
     let daemon = Daemon::new();
 
     let reply = send(&daemon, "tools/list", json!({})).await;
@@ -461,6 +461,7 @@ async fn the_server_offers_exactly_the_twenty_one_board_tools() {
             "task_done",
             "task_get",
             "task_update",
+            "ticket_attachment",
             "ticket_comment",
             "ticket_create",
             "ticket_get",
@@ -484,6 +485,7 @@ async fn the_server_offers_exactly_the_twenty_one_board_tools() {
     assert_eq!(by_name("ticket_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("job_list")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("project_list")["annotations"]["readOnlyHint"], true);
+    assert_eq!(by_name("ticket_attachment")["annotations"]["readOnlyHint"], true);
     assert_eq!(by_name("ticket_move")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_route")["annotations"]["idempotentHint"], true);
     assert_eq!(by_name("ticket_spec")["annotations"]["idempotentHint"], true);
@@ -2231,4 +2233,188 @@ async fn a_job_token_dies_with_its_job_and_never_opens_the_rest_api_or_the_runne
         ))
         .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// A PNG signature and two more bytes: base64 is `iVBORw0KGgoAAA==`.
+const TINY_PNG: [u8; 10] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0];
+
+/// Stores `bytes` as an attachment and returns its id.
+async fn attach(daemon: &Daemon, content_type: &str, bytes: &[u8]) -> i64 {
+    daemon
+        .state
+        .store
+        .add_attachment(content_type.to_owned(), bytes.to_vec())
+        .await
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn ticket_get_tells_agents_how_to_read_the_images_in_a_description() {
+    let daemon = Daemon::new();
+
+    let reply = send(&daemon, "tools/list", json!({})).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let ticket_get = tools.iter().find(|tool| tool["name"] == "ticket_get").unwrap();
+
+    let description = ticket_get["description"].as_str().unwrap();
+    assert!(description.contains("![…](/api/attachments/<id>)"), "{description}");
+    assert!(description.contains("ticket_attachment"), "{description}");
+}
+
+#[tokio::test]
+async fn ticket_attachment_returns_an_image_the_ticket_links() {
+    let daemon = Daemon::new();
+    let id = attach(&daemon, "image/png", &TINY_PNG).await;
+    let other = attach(&daemon, "image/png", &TINY_PNG).await;
+
+    parsed(
+        &call(
+            &daemon,
+            "ticket_create",
+            json!({ "title": "Layout", "description": format!("Looks off: ![shot](/api/attachments/{id})") }),
+        )
+        .await,
+    );
+
+    let result = call(&daemon, "ticket_attachment", json!({ "ticket": 1, "attachment": id })).await;
+
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["content"].as_array().unwrap().len(), 2);
+    assert_eq!(result["content"][0]["type"], "image");
+    assert_eq!(result["content"][0]["mimeType"], "image/png");
+    assert_eq!(result["content"][0]["data"], "iVBORw0KGgoAAA==");
+    assert_eq!(result["content"][1]["type"], "text");
+    assert_eq!(
+        result["content"][1]["text"],
+        format!("attachment {id} (image/png, 10 bytes)")
+    );
+
+    // An image the ticket does not link stays unread, though it exists.
+    assert_refused(
+        &call(
+            &daemon,
+            "ticket_attachment",
+            json!({ "ticket": 1, "attachment": other }),
+        )
+        .await,
+        &format!("ticket 1 does not link attachment {other}"),
+    );
+}
+
+#[tokio::test]
+async fn ticket_attachment_refuses_what_the_ticket_does_not_link() {
+    let daemon = Daemon::new();
+
+    // Ids 1 to 12, so that 1 is a prefix of 12.
+    for _ in 0..12 {
+        attach(&daemon, "image/gif", b"GIF89a").await;
+    }
+
+    daemon.create("No images").await;
+    parsed(
+        &call(
+            &daemon,
+            "ticket_create",
+            json!({ "title": "Twelve", "description": "![x](/api/attachments/12) and /api/attachments/123" }),
+        )
+        .await,
+    );
+
+    // The ticket without a link, a missing ticket, and an id that only starts like a linked one.
+    assert_refused(
+        &call(&daemon, "ticket_attachment", json!({ "ticket": 1, "attachment": 12 })).await,
+        "ticket 1 does not link attachment 12",
+    );
+    assert_refused(
+        &call(&daemon, "ticket_attachment", json!({ "ticket": 9, "attachment": 12 })).await,
+        "ticket 9 was not found",
+    );
+    assert_refused(
+        &call(&daemon, "ticket_attachment", json!({ "ticket": 2, "attachment": 1 })).await,
+        "ticket 2 does not link attachment 1",
+    );
+
+    // The linked one is read, and a linked id that no longer exists is said so.
+    let found = call(&daemon, "ticket_attachment", json!({ "ticket": 2, "attachment": 12 })).await;
+    assert_eq!(found["content"][0]["mimeType"], "image/gif", "{found}");
+
+    assert_refused(
+        &call(&daemon, "ticket_attachment", json!({ "ticket": 2, "attachment": 123 })).await,
+        "attachment 123 was not found",
+    );
+}
+
+#[tokio::test]
+async fn ticket_attachment_also_reads_a_link_in_the_spec_or_the_acceptance_criteria() {
+    let daemon = Daemon::new();
+    let spec_image = attach(&daemon, "image/png", &TINY_PNG).await;
+    let acceptance_image = attach(&daemon, "image/jpeg", &[0xFF, 0xD8, 0xFF]).await;
+
+    daemon.create("Ticket").await;
+    parsed(
+        &call(
+            &daemon,
+            "ticket_spec",
+            json!({
+                "id": 1,
+                "spec": format!("Match ![mock](/api/attachments/{spec_image})"),
+                "acceptance": format!("Looks like ![done](/api/attachments/{acceptance_image})"),
+            }),
+        )
+        .await,
+    );
+
+    let spec = call(
+        &daemon,
+        "ticket_attachment",
+        json!({ "ticket": 1, "attachment": spec_image }),
+    )
+    .await;
+    assert_eq!(spec["content"][0]["mimeType"], "image/png", "{spec}");
+
+    let acceptance = call(
+        &daemon,
+        "ticket_attachment",
+        json!({ "ticket": 1, "attachment": acceptance_image }),
+    )
+    .await;
+    assert_eq!(acceptance["content"][0]["mimeType"], "image/jpeg", "{acceptance}");
+    assert_eq!(acceptance["content"][0]["data"], "/9j/");
+}
+
+#[tokio::test]
+async fn a_job_token_reads_the_images_of_its_own_ticket_only() {
+    let (daemon, _, token) = daemon_with_scoped_token().await;
+    let id = attach(&daemon, "image/png", &TINY_PNG).await;
+    let link = format!("![shot](/api/attachments/{id})");
+
+    parsed(&call(&daemon, "ticket_spec", json!({ "id": 1, "spec": link })).await);
+    parsed(
+        &call(
+            &daemon,
+            "ticket_create",
+            json!({ "title": "Another", "description": link }),
+        )
+        .await,
+    );
+
+    let own = call_as(
+        &daemon,
+        &token,
+        "ticket_attachment",
+        json!({ "ticket": 1, "attachment": id }),
+    )
+    .await;
+    assert_eq!(own["content"][0]["mimeType"], "image/png", "{own}");
+
+    let foreign = call_as(
+        &daemon,
+        &token,
+        "ticket_attachment",
+        json!({ "ticket": 2, "attachment": id }),
+    )
+    .await;
+    assert_eq!(foreign["isError"], true, "{foreign}");
+    assert!(text(&foreign).contains("scoped to job #"), "{}", text(&foreign));
 }

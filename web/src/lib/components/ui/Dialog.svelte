@@ -6,7 +6,8 @@
     title: string;
     /** Asks to close: Escape, a click on the scrim. The owner stops rendering the dialog. */
     onClose: () => void;
-    size?: 'md' | 'lg';
+    /** `xl` is a working dialog (an editor): wide, and its body scrolls when the window is short. */
+    size?: 'md' | 'lg' | 'xl';
     children: Snippet;
   }
 
@@ -84,12 +85,17 @@
     aria-modal="true"
     aria-labelledby={titleId}
     tabindex="-1"
-    class={['w-full rounded-lg border border-line bg-surface-1 p-5 shadow-pop', size === 'lg' ? 'max-w-3xl' : 'max-w-(--dialog-w)']}
+    class={[
+      'w-full rounded-lg border border-line bg-surface-1 p-5 shadow-pop',
+      size === 'md' && 'max-w-(--dialog-w)',
+      size === 'lg' && 'max-w-3xl',
+      size === 'xl' && 'flex max-h-[calc(88dvh-var(--gutter))] max-w-4xl flex-col',
+    ]}
     onkeydown={onKeydown}
   >
     <h2 id={titleId} class="text-lg">{title}</h2>
 
-    <div class="mt-4">
+    <div class={['mt-4', size === 'xl' && '-mx-1 min-h-0 flex-1 overflow-y-auto px-1']}>
       {@render children()}
     </div>
   </div>

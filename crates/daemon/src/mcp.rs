@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::VERSION;
 use crate::api::ApiError;
 use crate::auth::McpScope;
-use crate::model::{ActivityPage, Comment, Job, JobEventRow, JobPage, JobState};
+use crate::model::{ActivityPage, Attachment, Comment, Job, JobEventRow, JobPage, JobState};
 use crate::state::AppState;
 use crate::store::{ActivityQuery, Actor, JobOutcome, JobQuery, Store, StoreError};
 use crate::validate;
@@ -181,6 +181,14 @@ struct TicketRef {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct TicketAttachment {
+    /// The ticket's id.
+    ticket: i64,
+    /// The attachment's id: the number in the ticket's `![…](/api/attachments/<id>)` link.
+    attachment: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct NewTicket {
     /// A short title, 1 to 200 characters.
     title: String,
@@ -331,6 +339,37 @@ struct ActivityFilter {
     limit: Option<i64>,
 }
 
+/// True when `text` has the link `/api/attachments/<id>` (not a longer id that only starts with these digits).
+fn links_attachment(text: &str, id: i64) -> bool {
+    let link = crate::model::attachment_url(id);
+
+    text.match_indices(&link)
+        .any(|(at, _)| !text[at + link.len()..].starts_with(|next: char| next.is_ascii_digit()))
+}
+
+/// `data` as standard base64 with padding, the form MCP image content carries.
+fn base64(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let mut text = String::with_capacity(data.len().div_ceil(3) * 4);
+
+    for chunk in data.chunks(3) {
+        let group = chunk.iter().enumerate().fold(0u32, |group, (index, byte)| {
+            group | (u32::from(*byte) << (16 - 8 * index))
+        });
+
+        for index in 0..4 {
+            if index <= chunk.len() {
+                text.push(char::from(ALPHABET[((group >> (18 - 6 * index)) & 0x3F) as usize]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+
+    text
+}
+
 /// True for a commit id a `task_done` accepts: 1 to 128 characters, no whitespace or control characters.
 fn is_commit_id(head: &str) -> bool {
     let length = head.chars().count();
@@ -448,11 +487,33 @@ impl Kanban {
     }
 
     #[tool(
-        description = "Read one ticket: its title, description, station, round and `project` (the id of the project it belongs to, or null).",
+        description = "Read one ticket: its title, description, station, round and `project` (the id of the project it belongs to, or null). Images in the text are Markdown links `![…](/api/attachments/<id>)`: read one with `ticket_attachment`.",
         annotations(read_only_hint = true)
     )]
     async fn ticket_get(&self, Parameters(args): Parameters<TicketRef>) -> Result<CallToolResult, ErrorData> {
         reply(self.ticket(args).await)
+    }
+
+    #[tool(
+        description = "Read an image attached to a ticket, as an image. `attachment` is the id in a `![…](/api/attachments/<id>)` link of the ticket's description, spec or acceptance criteria; an image the ticket does not link is refused.",
+        annotations(read_only_hint = true)
+    )]
+    async fn ticket_attachment(
+        &self,
+        Parameters(args): Parameters<TicketAttachment>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match self.attachment(args).await {
+            Ok(attachment) => Ok(CallToolResult::success(vec![
+                ContentBlock::image(base64(&attachment.data), attachment.content_type.clone()),
+                ContentBlock::text(format!(
+                    "attachment {} ({}, {} bytes)",
+                    attachment.id,
+                    attachment.content_type,
+                    attachment.data.len()
+                )),
+            ])),
+            Err(failure) => reply::<Value>(Err(failure)),
+        }
     }
 
     #[tool(
@@ -606,7 +667,7 @@ impl Kanban {
         match self.scope {
             Scope::Master => Ok(()),
             Scope::Job(id) => Err(Failure::Rejected(format!(
-                "this token is scoped to job #{id}: only its task_get, task_update, task_ask, task_comment and task_done (with job = {id}) may be called, not `{tool}`"
+                "this token is scoped to job #{id}: only its task_get, task_update, task_ask, task_comment and task_done (with job = {id}), and `ticket_attachment` on its own ticket, may be called, not `{tool}`"
             ))),
         }
     }
@@ -636,6 +697,51 @@ impl Kanban {
             .ticket(args.id)
             .await
             .map_err(|error| ticket_failure(error, args.id))
+    }
+
+    /// An image the ticket links, with its bytes. A job's token reads only its own ticket's images; the ticket's
+    /// description, spec or acceptance criteria must contain the link `/api/attachments/<id>`, so an agent reads
+    /// only images somebody put on the ticket.
+    async fn attachment(&self, args: TicketAttachment) -> Result<Attachment, Failure> {
+        if let Scope::Job(job_id) = self.scope {
+            let job = self
+                .store
+                .job(job_id)
+                .await
+                .map_err(|error| job_failure(error, job_id))?;
+
+            if job.ticket_id != args.ticket {
+                return Err(Failure::Rejected(format!(
+                    "this token is scoped to job #{job_id} and cannot call `ticket_attachment` on ticket {}",
+                    args.ticket
+                )));
+            }
+        }
+
+        let ticket = self
+            .store
+            .ticket(args.ticket)
+            .await
+            .map_err(|error| ticket_failure(error, args.ticket))?;
+
+        let linked = [&ticket.description, &ticket.spec, &ticket.acceptance]
+            .into_iter()
+            .any(|text| links_attachment(text, args.attachment));
+
+        if !linked {
+            return Err(Failure::Rejected(format!(
+                "ticket {} does not link attachment {}",
+                args.ticket, args.attachment
+            )));
+        }
+
+        self.store
+            .attachment(args.attachment)
+            .await
+            .map_err(|error| match error {
+                StoreError::NotFound => Failure::Rejected(format!("attachment {} was not found", args.attachment)),
+                other => Failure::from(other),
+            })
     }
 
     /// The declared references, and which role's jobs get which environment variable from which reference

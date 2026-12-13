@@ -409,6 +409,40 @@ pub struct CommentPage {
     pub next_after: Option<i64>,
 }
 
+/// What the API says about an uploaded image: where to link it and what it is. Never the bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AttachmentInfo {
+    pub id: i64,
+    /// `/api/attachments/<id>`: the URL the ticket's Markdown links to.
+    pub url: String,
+    pub content_type: String,
+    /// The image's size in bytes.
+    pub size: i64,
+}
+
+/// An uploaded image with its bytes. `Debug` leaves the bytes out so a log line can never carry them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: i64,
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for Attachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attachment")
+            .field("id", &self.id)
+            .field("content_type", &self.content_type)
+            .field("size", &self.data.len())
+            .finish()
+    }
+}
+
+/// The URL an attachment is served at, and the text a ticket links it with.
+pub fn attachment_url(id: i64) -> String {
+    format!("/api/attachments/{id}")
+}
+
 /// Formats unix milliseconds as an RFC 3339 UTC string with millisecond precision.
 pub fn rfc3339(millis: i64) -> String {
     let timestamp = jiff::Timestamp::from_millisecond(millis).unwrap_or(jiff::Timestamp::UNIX_EPOCH);

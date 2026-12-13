@@ -11,12 +11,12 @@
 
   import Select, { type SelectOption } from '../ui/Select.svelte';
   import CopyValue from '../ui/CopyValue.svelte';
+  import ProjectPicker from '../ui/ProjectPicker.svelte';
   import FolderPicker from './FolderPicker.svelte';
   import SettingRow from './SettingRow.svelte';
   import SettingsGroup from './SettingsGroup.svelte';
   import SettingsHeader from './SettingsHeader.svelte';
   import Notice from '../ui/Notice.svelte';
-  import ProjectPicker from './ProjectPicker.svelte';
 
   /** The form's working copy: text fields as text, lists as one text field each. */
   interface ProjectDraft {
@@ -399,6 +399,7 @@
         projects={list}
         value={typeof selected === 'number' ? selected : null}
         lockedReason={dirty ? 'Save or discard the unsaved changes first.' : undefined}
+        placeholder="New project — pick one to edit instead"
         onchange={(id) => select(id)}
       />
     {/if}

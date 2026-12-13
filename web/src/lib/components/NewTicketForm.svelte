@@ -4,7 +4,7 @@
   import { projects } from '$lib/stores/projects.svelte';
 
   import Dialog from './ui/Dialog.svelte';
-  import Select, { type SelectOption } from './ui/Select.svelte';
+  import ProjectPicker from './ui/ProjectPicker.svelte';
 
   const TITLE_MAX = 200;
   const DESCRIPTION_MAX = 20000;
@@ -15,13 +15,12 @@
   let description = $state('');
   let error: string | null = $state(null);
   let busy = $state(false);
+  /** True while an image of the description is on its way to the daemon. */
+  let uploading = $state(false);
   let titleField: HTMLInputElement | undefined = $state();
   /** The project the user picked; until then the first one. */
   let pickedProject: number | null = $state(null);
 
-  const projectOptions: SelectOption[] = $derived(
-    projects.list.map((project) => ({ value: String(project.id), label: project.name })),
-  );
   const chosenProject = $derived(
     projects.list.some((project) => project.id === pickedProject) ? pickedProject : (projects.list[0]?.id ?? null),
   );
@@ -44,13 +43,21 @@
       return;
     }
 
+    const body = description.trim();
+
+    if (body.length > DESCRIPTION_MAX) {
+      error = `Keep the description within ${DESCRIPTION_MAX} characters.`;
+
+      return;
+    }
+
     busy = true;
     error = null;
 
     try {
       const ticket = await api.createTicket(
         trimmed,
-        description.trim() || undefined,
+        body || undefined,
         projects.several && chosenProject !== null ? chosenProject : undefined,
       );
 
@@ -64,7 +71,7 @@
   }
 </script>
 
-<Dialog title="New ticket" {onClose}>
+<Dialog title="New ticket" size="xl" {onClose}>
   <form onsubmit={submit} novalidate>
     <label class="label" for="ticket-title">Title</label>
     <input
@@ -78,19 +85,33 @@
       bind:value={title}
     />
 
-    <label class="label mt-4" for="ticket-description">Description</label>
-    <textarea id="ticket-description" class="field" rows="5" maxlength={DESCRIPTION_MAX} bind:value={description}></textarea>
-
     {#if projects.several}
-      <label class="label mt-4" id="ticket-project-label" for="ticket-project">Project</label>
-      <Select
+      <label class="label mt-4" for="ticket-project">Project</label>
+      <ProjectPicker
         id="ticket-project"
-        labelledby="ticket-project-label"
-        options={projectOptions}
-        value={String(chosenProject)}
-        onchange={(value) => (pickedProject = Number(value))}
+        label="Project"
+        projects={projects.list}
+        value={chosenProject}
+        onchange={(id) => (pickedProject = id)}
       />
     {/if}
+
+    <label class="label mt-4" id="ticket-description-label" for="ticket-description">Description</label>
+    <!-- The editor is a chunk of its own: the board does not carry it until a ticket is written. -->
+    {#await import('./ui/RichTextEditor.svelte')}
+      <div class="rounded-sm border border-line-strong bg-surface-1" style:min-height="50vh" aria-busy="true"></div>
+    {:then { default: RichTextEditor }}
+      <RichTextEditor
+        id="ticket-description"
+        labelledby="ticket-description-label"
+        placeholder="What should be done? Paste or drop screenshots to attach them."
+        minHeight="50vh"
+        bind:value={description}
+        bind:uploading
+      />
+    {:catch}
+      <textarea id="ticket-description" class="field" rows="10" maxlength={DESCRIPTION_MAX} bind:value={description}></textarea>
+    {/await}
 
     {#if error}
       <p role="alert" class="notice-error mt-4">{error}</p>
@@ -98,7 +119,7 @@
 
     <div class="mt-5 flex justify-end gap-2">
       <button type="button" class="btn btn-ghost" onclick={onClose}>Cancel</button>
-      <button type="submit" class="btn btn-primary" disabled={busy}>Create ticket</button>
+      <button type="submit" class="btn btn-primary" disabled={busy || uploading}>Create ticket</button>
     </div>
   </form>
 </Dialog>

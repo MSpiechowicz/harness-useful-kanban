@@ -5,6 +5,7 @@
 //! stream sees rows in id order and never sees one that is not committed.
 
 mod activity;
+mod attachments;
 mod comments;
 mod job_events;
 mod job_tokens;
@@ -33,8 +34,9 @@ pub use users::{MAX_USERNAME_CHARS, is_valid_username};
 use crate::db::{self, DbError};
 use crate::events::EventHub;
 use crate::model::{
-    Activity, ActivityEvent, ActivityPage, Board, Comment, CommentPage, Job, JobEventNotice, JobEventPage, JobEventRow,
-    JobPage, JobState, Preferences, PreferencesUpdate, SquadStatus, Ticket, TicketSummary, User, now_millis,
+    Activity, ActivityEvent, ActivityPage, Attachment, AttachmentInfo, Board, Comment, CommentPage, Job,
+    JobEventNotice, JobEventPage, JobEventRow, JobPage, JobState, Preferences, PreferencesUpdate, SquadStatus, Ticket,
+    TicketSummary, User, now_millis,
 };
 use crate::project::{Project, ProjectPayload};
 use crate::squad::Squad;
@@ -939,6 +941,18 @@ impl Store {
             Ok(pruned.deleted)
         })
         .await
+    }
+
+    /// Stores an uploaded image (already checked: an allowed type, its bytes matching it, within the size limit) and
+    /// returns where it is served. It belongs to no ticket: the Markdown that links it is the only tie.
+    pub async fn add_attachment(&self, content_type: String, data: Vec<u8>) -> Result<AttachmentInfo, StoreError> {
+        self.run(move |conn, _| attachments::create(conn, &content_type, data, now_millis()))
+            .await
+    }
+
+    /// The uploaded image with this id, or [`StoreError::NotFound`].
+    pub async fn attachment(&self, id: i64) -> Result<Attachment, StoreError> {
+        self.run(move |conn, _| attachments::get(conn, id)).await
     }
 
     /// Stores a session (by the hash of its id) that lasts until `expires_at`, and prunes the expired ones.

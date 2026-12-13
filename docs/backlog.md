@@ -445,6 +445,22 @@ Milestones follow [design.md](design.md) section 15.
       `jobs`, set at claim time, so the job row and the `job.started`/`job.done` activity rows' embedded job name
       the machine. Tests: protocol hello round-trip, `tests/api/runner.rs::the_runners_id_is_recorded_on_the_jobs_it_takes`
       and `::a_hello_with_an_invalid_id_is_refused`, `tests/startup/db.rs::migration_nineteen_adds_the_runner_column_to_jobs`
+- [x] Screenshots on tickets. Delivered 2026-12-13 (backend): migration 023 adds `attachments` (type, size, bytes; no
+      ticket column, so an image can be uploaded before its ticket exists, in both dialects). `POST /api/attachments`
+      takes the raw image as the body with its `Content-Type` (png, jpeg, gif or webp; another type is a 415, bytes
+      that do not start like the declared type or an empty body a 400, more than 10 MiB a 413 — the route has its own
+      body limit, the other routes keep 64 KiB) and answers 201 `{id, url, content_type, size}`; `GET
+      /api/attachments/{id}` serves it with `nosniff`, `Content-Disposition: inline` and `Cache-Control: private,
+      max-age=31536000, immutable` (cookie sign-in works, as for any GET). The ticket's Markdown links it as
+      `![alt](/api/attachments/<id>)`. MCP `ticket_attachment {ticket, attachment}` returns an MCP image content item
+      plus a text line, and only when the ticket's description, spec or acceptance criteria contains that link; a job's
+      token may read only its own ticket's images. Tests: `tests/api/attachments.rs`, `tests/api/mcp.rs`,
+      `tests/startup/db.rs::migration_twenty_three_…`, the team-database round trips (skipped without a server).
+      The runner gives a job with a token the board as a real MCP server (HTTP at `<board_url>/mcp`, the token sent as
+      `Bearer ${HARNESS_KANBAN_JOB_TOKEN}`, expanded by the CLI from the agent's environment, never on the command
+      line) and allows its tools — `claude::add_board` — so an image result reaches the model as an image rather than
+      base64 through `curl`; the prompt names `ticket_attachment`. Every CLI adapter must do the same (the Codex
+      adapter: an `mcp_servers` HTTP entry with the bearer token taken from that variable).
 
 ## Open checks
 

@@ -40,6 +40,30 @@ describe('api client', () => {
     expect(write.credentials).toBe('same-origin');
   });
 
+  it('uploads an image as the raw body with its own content type and the CSRF header', async () => {
+    const stored = { id: 7, url: '/api/attachments/7', content_type: 'image/png', size: 3 };
+    const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) => jsonResponse(stored, 201));
+    vi.stubGlobal('fetch', fetchMock);
+    const file = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+
+    await expect(api.uploadAttachment(file)).resolves.toEqual(stored);
+
+    const [path, init] = fetchMock.mock.calls[0];
+
+    expect(path).toBe('/api/attachments');
+    expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin', body: file });
+    expect(init!.headers).toEqual({ 'X-Harness-Kanban': '1', 'Content-Type': 'image/png' });
+  });
+
+  it('turns an upload refusal into an error with the daemon\'s message', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'too_large', message: 'Image is over 10 MiB.' }, 413)));
+
+    await expect(api.uploadAttachment(new Blob(['x'], { type: 'image/png' }))).rejects.toMatchObject({
+      status: 413,
+      message: 'Image is over 10 MiB.',
+    });
+  });
+
   it('signs out through the session store', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
     session.state = 'signed-in';
