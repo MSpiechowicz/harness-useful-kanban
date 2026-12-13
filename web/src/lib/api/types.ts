@@ -315,6 +315,44 @@ export interface ProjectPayload {
   webhook_secret?: string;
 }
 
+/** `POST /api/projects/detect`: what the daemon read from a local git checkout, to fill a new project's form with. */
+export interface DetectedProject {
+  name: string;
+  repo: string;
+  remote: string;
+  base_branch: string;
+  base_ref: string;
+  /** `plain`, `github`, `gitlab` or `gitea`, from the remote's URL. */
+  forge: string;
+  /** The API forge's `owner/repo`, when the remote is on one. */
+  slug?: string;
+  /** The forge API base, when it is not the forge's default. */
+  api?: string;
+  /** A secret reference to suggest (`env://GITHUB_TOKEN`), never a token. */
+  token?: string;
+}
+
+/** One sub-folder in a `FolderListing`. */
+export interface FolderEntry {
+  name: string;
+  /** The absolute path. */
+  path: string;
+  /** Whether it holds a `.git`: a checkout a project can point at. */
+  git: boolean;
+}
+
+/** `POST /api/projects/folders`: the sub-folders of one folder on the daemon's machine (hidden ones left out, sorted). */
+export interface FolderListing {
+  path: string;
+  /** The folder above; absent at the root. */
+  parent?: string;
+  /** Whether `path` itself is a git checkout. */
+  git: boolean;
+  entries: FolderEntry[];
+  /** True when the folder had more sub-folders than the list holds. */
+  truncated: boolean;
+}
+
 /** `GET /api/data`: where the daemon keeps its files, and the activity retention. */
 export interface DataInfo {
   data_dir: string;

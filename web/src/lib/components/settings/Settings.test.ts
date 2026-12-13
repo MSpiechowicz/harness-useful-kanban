@@ -34,6 +34,15 @@ describe('Settings', () => {
       expect(nav.getByRole('link', { name })).toHaveAttribute('href', href);
     }
 
+    // Every item carries a decorative icon of the same size.
+    for (const link of nav.getAllByRole('link')) {
+      const icon = link.querySelector('svg');
+
+      expect(icon).not.toBeNull();
+      expect(icon).toHaveAttribute('aria-hidden', 'true');
+      expect(icon).toHaveAttribute('width', '16');
+    }
+
     expect(nav.getByRole('link', { name: 'Board' })).toHaveAttribute('aria-current', 'page');
     expect(nav.getByRole('link', { name: 'Squad' })).not.toHaveAttribute('aria-current');
     expect(screen.getByRole('heading', { level: 1, name: 'Board' })).toBeInTheDocument();

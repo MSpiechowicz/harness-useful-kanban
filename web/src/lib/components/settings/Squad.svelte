@@ -16,6 +16,7 @@
   import SettingRow from './SettingRow.svelte';
   import SettingsGroup from './SettingsGroup.svelte';
   import SettingsHeader from './SettingsHeader.svelte';
+  import Notice from '../ui/Notice.svelte';
 
   type Tab = 'runtime' | 'agent';
 
@@ -200,7 +201,7 @@
   {/if}
 
   {#if notice}
-    <p role="status" class="rounded-sm bg-accent-wash px-3 py-2 text-sm text-fg">{notice}</p>
+    <Notice message={notice} ondismiss={() => (notice = null)} />
   {/if}
 
   {#if status === null}
@@ -413,7 +414,7 @@
           <div class="flex items-center justify-end gap-2 px-4 py-3">
             <button type="button" class="btn" disabled={busy || !isDirty(role)} onclick={discard}>Discard changes</button>
             <button type="button" class="btn btn-primary" disabled={busy} onclick={() => void save()}>
-              {busy ? 'Saving…' : `Save ${ROLE_LABELS[role.role]}`}
+              {busy ? 'Saving…' : 'Save'}
             </button>
           </div>
         </SettingsGroup>

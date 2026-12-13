@@ -20,6 +20,7 @@
   import SettingRow from './SettingRow.svelte';
   import SettingsGroup from './SettingsGroup.svelte';
   import SettingsHeader from './SettingsHeader.svelte';
+  import Notice from '../ui/Notice.svelte';
 
   let status = $state<SquadStatus | null>(null);
   let drafts = $state({} as Record<Role, RoleDraft>);
@@ -131,7 +132,7 @@
   {/if}
 
   {#if notice}
-    <p role="status" class="rounded-sm bg-accent-wash px-3 py-2 text-sm text-fg">{notice}</p>
+    <Notice message={notice} ondismiss={() => (notice = null)} />
   {/if}
 
   {#if status === null}

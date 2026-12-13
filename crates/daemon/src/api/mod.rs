@@ -45,6 +45,8 @@ pub fn routes() -> Router<AppState> {
         .route("/squad", get(squad::show).put(squad::update))
         .route("/squad/import", post(squad::import))
         .route("/projects", get(project::list).post(project::create))
+        .route("/projects/detect", post(project::detect))
+        .route("/projects/folders", post(project::folders))
         .route(
             "/projects/{id}",
             get(project::show_one).put(project::update_one).delete(project::remove),

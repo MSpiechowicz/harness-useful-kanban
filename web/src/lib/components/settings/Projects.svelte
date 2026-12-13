@@ -1,16 +1,23 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import FolderSearch from '@lucide/svelte/icons/folder-search';
+  import GitBranch from '@lucide/svelte/icons/git-branch';
+  import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
   import Plus from '@lucide/svelte/icons/plus';
 
   import { api } from '$lib/api/client';
-  import type { ProjectInfo, ProjectPayload } from '$lib/api/types';
+  import type { DetectedProject, ProjectInfo, ProjectPayload } from '$lib/api/types';
   import { projects } from '$lib/stores/projects.svelte';
 
   import Select, { type SelectOption } from '../ui/Select.svelte';
   import CopyValue from '../ui/CopyValue.svelte';
+  import FolderPicker from './FolderPicker.svelte';
   import SettingRow from './SettingRow.svelte';
   import SettingsGroup from './SettingsGroup.svelte';
   import SettingsHeader from './SettingsHeader.svelte';
+  import Notice from '../ui/Notice.svelte';
 
   /** The form's working copy: text fields as text, lists as one text field each. */
   interface ProjectDraft {
@@ -35,6 +42,14 @@
     { value: 'gitlab', label: 'GitLab' },
   ];
 
+  /** How a forge is named in the list and in the detection message. */
+  const FORGE_NAMES: Record<string, string> = {
+    plain: 'Plain git',
+    github: 'GitHub',
+    gitea: 'Gitea',
+    gitlab: 'GitLab',
+  };
+
   /** What the editor edits: a saved project's id, or `'new'` for one not saved yet. */
   type Selection = number | 'new' | null;
 
@@ -45,6 +60,12 @@
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
   let busy = $state(false);
+  /** Whether the rarely changed fields (base ref, remote, secrets, API base, approvers) are shown. */
+  let advancedOpen = $state(false);
+  let detecting = $state(false);
+  let detected = $state<string | null>(null);
+  let detectError = $state<string | null>(null);
+  let browsing = $state(false);
 
   /** The saved project being edited; null for a new one. */
   const project = $derived(typeof selected === 'number' ? (list?.find((item) => item.id === selected) ?? null) : null);
@@ -149,6 +170,10 @@
     confirmingDelete = false;
     error = null;
     notice = null;
+    advancedOpen = false;
+    detected = null;
+    detectError = null;
+    browsing = false;
 
     const saved = typeof next === 'number' ? list?.find((item) => item.id === next) : undefined;
 
@@ -252,6 +277,84 @@
   function summaryOf(info: ProjectInfo): string {
     return info.slug || info.repo || '';
   }
+
+  /** Reads the folder in the Path field and fills the form from it; nothing is saved until Create or Save. */
+  async function detect(): Promise<void> {
+    if (!draft || detecting || draft.repo.trim() === '') {
+      return;
+    }
+
+    const form = draft;
+    const isNew = selected === 'new';
+
+    detecting = true;
+    detected = null;
+    detectError = null;
+
+    try {
+      const found: DetectedProject = await api.detectProject(form.repo.trim());
+
+      // The repository's name, unless the user named the project themselves: a name they typed stays, while an
+      // empty one, the seeded `default` or one that only repeated the old repository's name follows the new folder.
+      if (isNew || isAutomaticName(form.name, project)) {
+        form.name = found.name;
+      }
+
+      form.repo = found.repo;
+      form.remote = found.remote;
+      form.base_branch = found.base_branch;
+      form.base_ref = found.base_ref;
+      form.forge = found.forge;
+      form.slug = found.slug ?? '';
+      form.api = found.api ?? '';
+      form.token = found.token ?? '';
+      detected = describeDetected(found);
+    } catch (detectFailure) {
+      detectError = detectFailure instanceof Error ? detectFailure.message : 'Could not read that folder.';
+    } finally {
+      detecting = false;
+    }
+  }
+
+  /** Whether `name` was never really chosen: empty, the seeded `default`, or the last part of the saved slug/folder. */
+  function isAutomaticName(name: string, saved: ProjectInfo | null | undefined): boolean {
+    const trimmed = name.trim();
+
+    if (trimmed === '' || trimmed === 'default') {
+      return true;
+    }
+
+    const lastPart = (text: string | null | undefined): string =>
+      (text ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+
+    return saved != null && (trimmed === lastPart(saved.slug) || trimmed === lastPart(saved.repo));
+  }
+
+  /** The folder picked in the dialog goes into the field, and the form is filled from it at once. */
+  function chooseFolder(path: string): void {
+    if (!draft) {
+      return;
+    }
+
+    draft.repo = path;
+    browsing = false;
+    void detect();
+  }
+
+  function describeDetected(found: DetectedProject): string {
+    const where = found.slug
+      ? `${found.slug} on ${FORGE_NAMES[found.forge] ?? found.forge}`
+      : `${found.name}, a plain git checkout`;
+
+    return `Found ${where}, base branch ${found.base_branch}.`;
+  }
+
+  function onFolderKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void detect();
+    }
+  }
 </script>
 
 <section aria-labelledby="projects-heading" class="flex flex-col gap-6">
@@ -284,7 +387,7 @@
   {/if}
 
   {#if notice}
-    <p role="status" class="rounded-sm bg-accent-wash px-3 py-2 text-sm text-fg">{notice}</p>
+    <Notice message={notice} ondismiss={() => (notice = null)} />
   {/if}
 
   {#if list === null}
@@ -293,28 +396,39 @@
     <SettingsGroup label="Project list">
       {#each list as item (item.id)}
         {@const active = selected === item.id}
+        {@const Icon = item.forge === 'plain' ? GitBranch : GitPullRequest}
 
         <button
           type="button"
-          class="flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left disabled:cursor-not-allowed {active
-            ? 'bg-accent-wash'
+          class="relative flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 {active
+            ? 'bg-surface-3'
             : 'hover:bg-hover disabled:hover:bg-transparent'}"
           aria-pressed={active}
           disabled={dirty && !active}
           title={dirty && !active ? 'Save or discard the unsaved changes first.' : undefined}
           onclick={() => select(item.id)}
         >
+          {#if active}
+            <span class="absolute inset-y-0 left-0 w-0.5 bg-accent" aria-hidden="true"></span>
+          {/if}
+
           <span class="min-w-0 flex-1">
             <span class="block truncate text-sm font-medium text-fg">{item.name}</span>
             {#if summaryOf(item)}
               <span class="mt-0.5 block truncate font-mono text-xs text-fg-3">{summaryOf(item)}</span>
+            {:else}
+              <span class="mt-0.5 block truncate text-xs text-fg-3">No local folder</span>
             {/if}
           </span>
 
-          {#if item.clone}
-            <span class="chip shrink-0" title="No local checkout: the runner clones it from the forge.">clone</span>
-          {/if}
-          <span class="chip shrink-0" data-forge={item.forge}>{item.forge}</span>
+          <span class="flex shrink-0 items-center gap-1.5 text-xs text-fg-3">
+            <Icon size={14} class="shrink-0" aria-hidden="true" />
+            <span>{FORGE_NAMES[item.forge] ?? item.forge}</span>
+            {#if item.clone}
+              <span aria-hidden="true">·</span>
+              <span title="No local checkout: the runner clones it from the forge.">cloned by runner</span>
+            {/if}
+          </span>
         </button>
       {:else}
         <p class="px-4 py-3 text-sm text-fg-3">No projects yet. Add one to give the jobs a repository to work in.</p>
@@ -326,32 +440,61 @@
     {@const form = draft}
 
     <SettingsGroup title={project ? `Edit ${project.name}` : 'New project'}>
+      <SettingRow
+        label={selected === 'new' ? 'Local folder' : 'Path'}
+        description={selected === 'new'
+          ? 'A git checkout on this machine: the rest of the form is filled in from it. Leave it empty for a GitHub, Gitea or GitLab project: the runner then clones it from the forge.'
+          : 'The local checkout jobs work in. Leave it empty for a GitHub, Gitea or GitLab project: the runner then clones it from the forge. The plain forge needs a local checkout.'}
+        layout="stacked"
+      >
+        {#snippet children({ id })}
+          <div class="flex flex-col gap-2 sm:flex-row">
+            <input
+              {id}
+              class="field min-w-0 flex-1 font-mono text-xs"
+              type="text"
+              placeholder="/home/me/app"
+              aria-describedby="folder-feedback"
+              bind:value={form.repo}
+              oninput={() => {
+                detected = null;
+                detectError = null;
+              }}
+              onkeydown={onFolderKeydown}
+            />
+            <button type="button" class="btn shrink-0" disabled={detecting} onclick={() => (browsing = true)}>
+              <FolderSearch size={16} aria-hidden="true" />
+              Browse…
+            </button>
+            <button
+              type="button"
+              class="btn shrink-0 {selected === 'new' ? 'btn-primary' : ''}"
+              disabled={detecting || form.repo.trim() === ''}
+              onclick={() => void detect()}
+            >
+              {#if detecting}
+                Reading…
+              {:else}
+                {selected === 'new' ? 'Fill in from folder' : 'Re-detect'}
+              {/if}
+            </button>
+          </div>
+
+          <div id="folder-feedback" class="mt-1.5 text-xs empty:hidden">
+            {#if detectError}
+              <p role="alert" class="text-danger">{detectError}</p>
+            {:else if detected}
+              <p role="status" class="tone-green text-tone">{detected}</p>
+            {:else if form.forge !== 'plain' && form.repo.trim() === ''}
+              <p class="text-fg-3">No local folder: the runner clones this project from the forge.</p>
+            {/if}
+          </div>
+        {/snippet}
+      </SettingRow>
+
       <SettingRow label="Name" description="How the board names it, in the ticket form and on cards.">
         {#snippet children({ id })}
           <input {id} class="field" type="text" placeholder="app" bind:value={form.name} />
-        {/snippet}
-      </SettingRow>
-    </SettingsGroup>
-
-    <SettingsGroup title="Repository">
-      <SettingRow
-        label="Path"
-        description="The local checkout jobs work in. Leave it empty for a GitHub, Gitea or GitLab project: the runner then clones it from the forge. The plain forge needs a local checkout."
-      >
-        {#snippet children({ id })}
-          <input {id} class="field font-mono text-xs" type="text" placeholder="/home/me/app" bind:value={form.repo} />
-        {/snippet}
-      </SettingRow>
-
-      <SettingRow label="Base ref" description="Where each job branch starts.">
-        {#snippet children({ id })}
-          <input {id} class="field" type="text" bind:value={form.base_ref} />
-        {/snippet}
-      </SettingRow>
-
-      <SettingRow label="Remote" description="Where branches are pushed.">
-        {#snippet children({ id })}
-          <input {id} class="field" type="text" bind:value={form.remote} />
         {/snippet}
       </SettingRow>
 
@@ -368,19 +511,9 @@
       {/if}
     </SettingsGroup>
 
-    <SettingsGroup title="Secrets">
-      <SettingRow label="Declared" description="Secret references, names only, one per line." layout="stacked">
-        {#snippet children({ id })}
-          <textarea
-            {id}
-            class="field font-mono text-xs"
-            rows="2"
-            placeholder="op://Dev/app-db/url"
-            bind:value={form.secrets}
-          ></textarea>
-        {/snippet}
-      </SettingRow>
-    </SettingsGroup>
+    {#if browsing}
+      <FolderPicker start={form.repo} onSelect={chooseFolder} onClose={() => (browsing = false)} />
+    {/if}
 
     <SettingsGroup title="Forge">
       <SettingRow label="Provider" description="Where pull requests live.">
@@ -407,26 +540,74 @@
             <input {id} class="field font-mono text-xs" type="text" placeholder="env://GITHUB_TOKEN" bind:value={form.token} />
           {/snippet}
         </SettingRow>
-
-        <SettingRow label="API base" description="Empty for the default (gitea needs one, e.g. https://codeberg.org/api/v1).">
-          {#snippet children({ id })}
-            <input {id} class="field font-mono text-xs" type="text" placeholder="https://api.github.com" bind:value={form.api} />
-          {/snippet}
-        </SettingRow>
-
-        <SettingRow label="Approvers" description="Comma-separated logins; empty means any reviewer but the bot.">
-          {#snippet children({ id })}
-            <input {id} class="field" type="text" placeholder="alice, bob" bind:value={form.reviewers} />
-          {/snippet}
-        </SettingRow>
-
-        <SettingRow label="Webhook secret" description="A reference; empty disables the /webhooks endpoint.">
-          {#snippet children({ id })}
-            <input {id} class="field font-mono text-xs" type="text" placeholder="env://WEBHOOK_SECRET" bind:value={form.webhook_secret} />
-          {/snippet}
-        </SettingRow>
       {/if}
     </SettingsGroup>
+
+    <section class="rounded-md border border-line bg-surface-2" aria-label="Advanced settings">
+      <button
+        type="button"
+        class="flex w-full items-center gap-2 px-4 py-3 text-left text-sm font-medium text-fg-2 hover:text-fg"
+        aria-expanded={advancedOpen}
+        aria-controls="project-advanced"
+        onclick={() => (advancedOpen = !advancedOpen)}
+      >
+        {#if advancedOpen}
+          <ChevronDown size={16} class="shrink-0 text-fg-3" aria-hidden="true" />
+        {:else}
+          <ChevronRight size={16} class="shrink-0 text-fg-3" aria-hidden="true" />
+        {/if}
+        Advanced
+        <span class="text-xs font-normal text-fg-3">base ref, remote, secrets{form.forge !== 'plain' ? ', API base, approvers' : ''}</span>
+      </button>
+
+      {#if advancedOpen}
+        <div id="project-advanced" class="divide-y divide-line border-t border-line">
+          <SettingRow label="Base ref" description="Where each job branch starts.">
+            {#snippet children({ id })}
+              <input {id} class="field" type="text" bind:value={form.base_ref} />
+            {/snippet}
+          </SettingRow>
+
+          <SettingRow label="Remote" description="Where branches are pushed.">
+            {#snippet children({ id })}
+              <input {id} class="field" type="text" bind:value={form.remote} />
+            {/snippet}
+          </SettingRow>
+
+          <SettingRow label="Declared" description="Secret references, names only, one per line." layout="stacked">
+            {#snippet children({ id })}
+              <textarea
+                {id}
+                class="field font-mono text-xs"
+                rows="2"
+                placeholder="op://Dev/app-db/url"
+                bind:value={form.secrets}
+              ></textarea>
+            {/snippet}
+          </SettingRow>
+
+          {#if form.forge !== 'plain'}
+            <SettingRow label="API base" description="Empty for the default (gitea needs one, e.g. https://codeberg.org/api/v1).">
+              {#snippet children({ id })}
+                <input {id} class="field font-mono text-xs" type="text" placeholder="https://api.github.com" bind:value={form.api} />
+              {/snippet}
+            </SettingRow>
+
+            <SettingRow label="Approvers" description="Comma-separated logins; empty means any reviewer but the bot.">
+              {#snippet children({ id })}
+                <input {id} class="field" type="text" placeholder="alice, bob" bind:value={form.reviewers} />
+              {/snippet}
+            </SettingRow>
+
+            <SettingRow label="Webhook secret" description="A reference; empty disables the /webhooks endpoint.">
+              {#snippet children({ id })}
+                <input {id} class="field font-mono text-xs" type="text" placeholder="env://WEBHOOK_SECRET" bind:value={form.webhook_secret} />
+              {/snippet}
+            </SettingRow>
+          {/if}
+        </div>
+      {/if}
+    </section>
 
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
@@ -458,7 +639,7 @@
           disabled={busy || (!dirty && selected !== 'new')}
           onclick={() => void save()}
         >
-          {busy ? 'Saving…' : selected === 'new' ? 'Create project' : 'Save project'}
+          {busy ? 'Saving…' : selected === 'new' ? 'Create project' : 'Save'}
         </button>
       </div>
     </div>

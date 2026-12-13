@@ -158,6 +158,55 @@ describe('api client', () => {
     }
   });
 
+  it('detects a project from a local folder through POST /api/projects/detect', async () => {
+    const found = {
+      name: 'app',
+      repo: '/home/me/app',
+      remote: 'origin',
+      base_branch: 'main',
+      base_ref: 'HEAD',
+      forge: 'github',
+      slug: 'me/app',
+      token: 'env://GITHUB_TOKEN',
+    };
+    const fetchMock = vi.fn(async () => jsonResponse(found, 200));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await api.detectProject('/home/me/app')).toEqual(found);
+
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+
+    expect(path).toBe('/api/projects/detect');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({ repo: '/home/me/app' });
+    expect(init.headers).toHaveProperty('X-Harness-Kanban', '1');
+  });
+
+  it('surfaces the 400 message of a folder that is not a git checkout', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'invalid', message: '/tmp/x is not a git checkout' }, 400)));
+
+    await expect(api.detectProject('/tmp/x')).rejects.toMatchObject({ status: 400, message: '/tmp/x is not a git checkout' });
+  });
+
+  it('lists folders through POST /api/projects/folders, the home folder when no path is given', async () => {
+    const listing = { path: '/home/me', git: false, entries: [{ name: 'app', path: '/home/me/app', git: true }], truncated: false };
+    const fetchMock = vi.fn(async () => jsonResponse(listing, 200));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await api.listFolders()).toEqual(listing);
+    await api.listFolders('/home/me/app');
+
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+
+    expect(calls.map(([path, init]) => `${init.method} ${path}`)).toEqual([
+      'POST /api/projects/folders',
+      'POST /api/projects/folders',
+    ]);
+    expect(JSON.parse(calls[0][1].body as string)).toEqual({});
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({ path: '/home/me/app' });
+    expect(calls[0][1].headers).toHaveProperty('X-Harness-Kanban', '1');
+  });
+
   it('surfaces the 409 message of deleting a project that tickets use', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'conflict', message: 'used by 2 tickets' }, 409)));
 

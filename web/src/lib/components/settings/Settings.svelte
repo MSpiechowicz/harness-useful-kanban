@@ -2,7 +2,7 @@
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import Database from '@lucide/svelte/icons/database';
   import FolderGit from '@lucide/svelte/icons/folder-git';
-  import Kanban from '@lucide/svelte/icons/kanban';
+  import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import Palette from '@lucide/svelte/icons/palette';
   import Plug from '@lucide/svelte/icons/plug';
   import Users from '@lucide/svelte/icons/users';
@@ -23,7 +23,7 @@
     { page: 'squad', label: 'Squad', icon: Users },
     { page: 'mcp', label: 'MCP servers', icon: Plug },
     { page: 'projects', label: 'Projects', icon: FolderGit },
-    { page: 'board', label: 'Board', icon: Kanban },
+    { page: 'board', label: 'Board', icon: LayoutDashboard },
     { page: 'data', label: 'Data', icon: Database },
     { page: 'appearance', label: 'Appearance', icon: Palette },
   ];

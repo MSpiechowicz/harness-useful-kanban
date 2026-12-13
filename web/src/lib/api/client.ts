@@ -6,6 +6,8 @@ import type {
   CommentPage,
   DataInfo,
   DataUpdate,
+  DetectedProject,
+  FolderListing,
   Job,
   JobEventPage,
   JobPage,
@@ -149,6 +151,16 @@ export class ApiClient {
   /** Adds a project; a 400 (a plain forge without a repo, a name already taken) changes nothing. */
   createProject(project: ProjectPayload): Promise<ProjectInfo> {
     return this.request('POST', '/api/projects', { body: project });
+  }
+
+  /** Reads a local git checkout for the project form; a 400 when the path is not one. Nothing is saved. */
+  detectProject(repo: string): Promise<DetectedProject> {
+    return this.request('POST', '/api/projects/detect', { body: { repo } });
+  }
+
+  /** The sub-folders of `path` (the daemon user's home when left out); a 400 when it cannot be read. */
+  listFolders(path?: string): Promise<FolderListing> {
+    return this.request('POST', '/api/projects/folders', { body: path ? { path } : {} });
   }
 
   /** Replaces the whole project, name included; applies without a restart. A 400 changes nothing. */

@@ -132,6 +132,40 @@ pub async fn create(
     Ok((StatusCode::CREATED, [(LOCATION, location)], Json(info)).into_response())
 }
 
+/// The body of `POST /api/projects/detect`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetectBody {
+    pub repo: String,
+}
+
+/// `POST /api/projects/detect`: reads the local checkout at `repo` (a folder on the daemon's machine) and answers
+/// what a project for it would hold — name, repo, remote, base branch and ref, forge, slug, API and token reference —
+/// without storing anything. A path that is no checkout is a 400 saying why.
+pub async fn detect(ApiJson(body): ApiJson<DetectBody>) -> Result<Json<crate::detect::Detected>, ApiError> {
+    crate::detect::detect(&body.repo)
+        .await
+        .map(Json)
+        .map_err(ApiError::InvalidRequest)
+}
+
+/// The body of `POST /api/projects/folders`.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoldersBody {
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// `POST /api/projects/folders`: one level of folders on the daemon's machine for the folder picker — the home
+/// folder when `path` is left out. Sub-folder names only (hidden ones left out), checkouts marked; never files.
+pub async fn folders(ApiJson(body): ApiJson<FoldersBody>) -> Result<Json<crate::detect::Folders>, ApiError> {
+    crate::detect::folders(body.path.as_deref())
+        .await
+        .map(Json)
+        .map_err(ApiError::InvalidRequest)
+}
+
 /// `GET /api/projects/{id}`.
 pub async fn show_one(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<ProjectInfo>, ApiError> {
     let project = state.project_by_id(parse_id(&id)?).ok_or(ApiError::NotFound)?;

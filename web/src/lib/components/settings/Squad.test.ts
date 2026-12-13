@@ -88,7 +88,7 @@ describe('Squad settings', () => {
     const roles = within(screen.getByRole('list', { name: 'Roles' }));
     expect(roles.getByRole('button', { name: /^Tester/ })).toHaveTextContent('unsaved changes');
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Save Backend' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved the Backend'));
 
     const body = putBody(fetchMock);
@@ -121,7 +121,7 @@ describe('Squad settings', () => {
     const backend = await openRole('Backend');
     await chooseRuntime(backend, 'docker');
     await fireEvent.input(await backend.findByLabelText('Container image'), { target: { value: 'rust:1' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save Backend' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(putBody(fetchMock)?.backend.runtime).toEqual({ kind: 'docker', image: 'rust:1' }));
   });
@@ -132,7 +132,7 @@ describe('Squad settings', () => {
     render(Squad);
 
     await openRole('Backend');
-    await fireEvent.click(screen.getByRole('button', { name: 'Save Backend' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('squad.backend.seats'));
   });
@@ -144,7 +144,7 @@ describe('Squad settings', () => {
 
     const manager = await openRole('Project Manager');
     await chooseRuntime(manager, 'docker');
-    await fireEvent.click(screen.getByRole('button', { name: 'Save Project Manager' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The Project Manager runtime is docker'));
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
@@ -200,7 +200,7 @@ describe('Squad settings', () => {
 
     const backend = await openRole('Backend');
     await fireEvent.input(backend.getByLabelText('Seats'), { target: { value: '2' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save Backend' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(putBody(fetchMock as never)?.tester.model).toBe('opus'));
     expect(putBody(fetchMock as never).backend.seats).toBe(2);
@@ -213,7 +213,7 @@ describe('Squad settings', () => {
 
     const reviewer = await openRole('Security reviewer');
     await fireEvent.input(reviewer.getByLabelText('Seats'), { target: { value: '99' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save Security reviewer' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The Security reviewer seats must be'));
   });
