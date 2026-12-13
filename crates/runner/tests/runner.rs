@@ -826,3 +826,83 @@ echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}'
     stop.send(()).unwrap();
     runner.await.unwrap().unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn docker_codex_uses_a_private_chatgpt_snapshot_and_removes_it_after_the_job() {
+    let mock = Mock::start().await;
+    let work = TempDir::new().unwrap();
+    let repo = TempDir::new().unwrap();
+    git(repo.path(), &["init", "--quiet", "--initial-branch=main"]);
+    git(
+        repo.path(),
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "first",
+        ],
+    );
+    let docker = fake_docker(&work);
+    std::fs::write(
+        &docker,
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+  version) echo 27.0.0-fake; exit 0 ;;
+  run) ;;
+  *) exit 0 ;;
+esac
+test -z "${CODEX_API_KEY:-}${HARNESS_KANBAN_CODEX_AUTH_FILE:-}"
+for arg in "$@"; do
+  case "$arg" in
+    *sample-access*|*never-share*) exit 1 ;;
+    --mount=type=bind,source=*,target=/home/agent)
+      home=${arg#*source=}
+      home=${home%,target=*} ;;
+  esac
+done
+grep -q sample-access "$home/.codex/auth.json"
+! grep -q never-share "$home/.codex/auth.json" || exit 1
+grep -q 'Ticket #1'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"done sample-access"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}'
+"#,
+    )
+    .unwrap();
+    let source = work.path().join("login.json");
+    std::fs::write(
+        &source,
+        json!({
+            "auth_mode":"chatgpt","last_refresh":"2026-12-13T00:00:00Z",
+            "tokens":{"access_token":"sample-access","id_token":"e30.e30.x",
+                      "account_id":"sample-account","refresh_token":"never-share"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut config = settings_with_docker(&mock, some_program(), &docker, &work);
+    config.codex = some_program().into();
+    config.env = vec![
+        ("PATH".into(), std::env::var_os("PATH").unwrap()),
+        ("HARNESS_KANBAN_CODEX_AUTH_FILE".into(), source.into_os_string()),
+    ];
+    let (runner, stop) = spawn_runner(config);
+    let (socket, _) = mock.accept(None).await;
+    let mut socket = socket.unwrap();
+    read_json(&mut socket).await;
+    write_json(&mut socket, &welcome()).await;
+    let mut job = start(32, "codex", json!({"kind":"docker","image":"test-codex"}));
+    job["repo"] = json!(repo.path());
+    write_json(&mut socket, &job).await;
+    let result = read_end(&mut socket).await;
+    assert_eq!(result["type"], "done", "{result}");
+    assert_eq!(result["summary"], "done ***");
+    assert_eq!(std::fs::read_dir(work.path().join(".homes")).unwrap().count(), 0);
+    stop.send(()).unwrap();
+    runner.await.unwrap().unwrap();
+}

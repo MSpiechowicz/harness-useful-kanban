@@ -175,14 +175,14 @@ pub async fn run(
 
         permit = slots.acquire_owned() => match permit {
             Ok(_permit) => {
-                let reporter = Reporter {
+                let mut reporter = Reporter {
                     harness: start.harness,
                     job_id,
                     tx: tx.clone(),
-                    secrets: secrets.clone(),
+                    secrets,
                 };
 
-                execute(&shared, &start, remote.as_ref(), &secrets, &mut cancel, &reporter).await
+                execute(&shared, &start, remote.as_ref(), &mut cancel, &mut reporter).await
             }
             Err(_) => Outcome::Failed("the runner is shutting down".to_owned()),
         },
@@ -218,11 +218,10 @@ pub async fn run(
 fn prepare(shared: &Shared, start: &JobStart) -> Result<(crate::secrets::Resolved, Option<Remote>), String> {
     let mut refs = start.env.clone();
     if start.harness == Harness::Codex
-        && (matches!(start.runtime, Runtime::Docker { .. })
-            || shared
-                .runner_env
-                .iter()
-                .any(|(k, v)| k == "CODEX_API_KEY" && !v.is_empty()))
+        && shared
+            .runner_env
+            .iter()
+            .any(|(k, v)| k == "CODEX_API_KEY" && !v.is_empty())
     {
         refs.entry("CODEX_API_KEY".into())
             .or_insert_with(|| "env://CODEX_API_KEY".into());
@@ -254,9 +253,8 @@ async fn execute(
     shared: &Shared,
     start: &JobStart,
     remote: Option<&Remote>,
-    secrets: &crate::secrets::Resolved,
     cancel: &mut watch::Receiver<bool>,
-    reporter: &Reporter,
+    reporter: &mut Reporter,
 ) -> Outcome {
     // A job on a forge repository works in the runner's own clone of it, fetched now; any other in the local
     // repository the daemon named.
@@ -287,10 +285,10 @@ async fn execute(
 
     let worktree = match added {
         Ok(worktree) => worktree,
-        Err(message) => return Outcome::Failed(secrets.mask(&message)),
+        Err(message) => return Outcome::Failed(reporter.secrets.mask(&message)),
     };
 
-    let (agent, usage, config_worktree_existed) = run_agent(shared, start, secrets, &worktree, cancel, reporter).await;
+    let (agent, usage, config_worktree_existed) = run_agent(shared, start, &worktree, cancel, reporter).await;
 
     // A container may have left a `config.worktree` the runner's own git would read: it goes before any git runs.
     if let Some(existed) = config_worktree_existed {
@@ -305,7 +303,7 @@ async fn execute(
 
     let cleanup = worktree.finish().await;
 
-    conclude(start, agent, head, pushed, &cleanup, secrets, usage)
+    conclude(start, agent, head, pushed, &cleanup, &reporter.secrets, usage)
 }
 
 /// How the agent's run ended.
@@ -433,10 +431,9 @@ async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree, env: &Va
 async fn run_agent(
     shared: &Shared,
     start: &JobStart,
-    secrets: &crate::secrets::Resolved,
     worktree: &Worktree,
     cancel: &mut watch::Receiver<bool>,
-    reporter: &Reporter,
+    reporter: &mut Reporter,
 ) -> (Agent, Option<Usage>, Option<bool>) {
     if *cancel.borrow() {
         return (Agent::Cancelled, None, None);
@@ -448,12 +445,20 @@ async fn run_agent(
     if start.harness == Harness::Codex {
         env.retain(|(name, _)| !crate::env::claude_credential(name));
     }
-    env.extend(secrets.vars.iter().cloned());
+    env.extend(reporter.secrets.vars.iter().cloned());
 
     let mut plan = match launch(shared, start, worktree, &env).await {
         Ok(plan) => plan,
         Err(message) => return (Agent::Failed(message), None, None),
     };
+
+    if start.harness == Harness::Codex
+        && let Some(home) = &plan.home
+        && let Err(message) = crate::codex_auth::install(home, &shared.runner_env, &mut reporter.secrets).await
+    {
+        remove_container(shared, &plan).await;
+        return (Agent::Failed(message), None, plan.config_worktree_existed);
+    }
 
     // Each CLI gets the board as a real MCP server its own way (images reach the model as images).
     match start.harness {

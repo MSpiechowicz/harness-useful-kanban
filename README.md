@@ -244,9 +244,24 @@ scripts/build-cli-image.sh codex
 scripts/build-cli-image.sh claude
 ```
 
-Export `CODEX_API_KEY` in the runner's environment before starting it. Codex Docker jobs use an
-empty home and need this key. A role can instead map `CODEX_API_KEY` to an `env://` reference.
-The runner masks the resolved value in job output. Process jobs can also use a local Codex login.
+For ChatGPT subscription access, sign in with Codex on the runner host and point the runner
+at the file-backed login. For example, in Fish before starting the runner:
+
+```fish
+set -gx HARNESS_KANBAN_CODEX_AUTH_FILE "$HOME/.codex/auth.json"
+```
+
+In Bash use `export HARNESS_KANBAN_CODEX_AUTH_FILE="$HOME/.codex/auth.json"`. Adjust the path
+for a custom Codex home. Keyring-only logins have no file to import. Leave `CODEX_API_KEY`
+unset in both the runner and the role for subscription jobs. A role's explicit `CODEX_API_KEY`
+secret reference takes precedence, followed by the runner's `CODEX_API_KEY`. Both use API billing.
+
+Only enable this on a runner serving trusted projects and images. Each Codex Docker job can read
+the session access and ID tokens in its private home. The runner reads the file anew per job,
+omits the refresh token and host configuration, masks token values in reported output and
+removes the job home on completion. If a session expires, refresh the host login and retry.
+After an abrupt host shutdown, check the work folder's `.homes` for abandoned job data.
+Process jobs continue to use their normal local Codex login when no API key is configured.
 
 In **Settings → Squad**, set each role's harness, runtime and image together. For example:
 

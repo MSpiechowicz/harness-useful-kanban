@@ -7,6 +7,7 @@ pub mod capabilities;
 pub mod claude;
 pub mod cli;
 mod codex;
+mod codex_auth;
 mod connection;
 pub mod daemon_url;
 pub mod docker;
