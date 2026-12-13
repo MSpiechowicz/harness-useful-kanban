@@ -90,6 +90,7 @@ pub(crate) async fn run(settings: Settings, shutdown: impl Future<Output = ()>) 
         runner_env: settings.env.clone(),
         env: child_env(&settings.env),
         board_url: settings.daemon.http_url(),
+        relay: tokio::sync::OnceCell::new(),
     });
 
     // Agents an earlier runner left running when it died without cleaning up.

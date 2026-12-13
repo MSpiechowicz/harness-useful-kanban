@@ -164,13 +164,52 @@ are masked out of everything the runner streams back, and a reference the runner
 before the agent starts. Values never cross the daemon or MCP: `secret_list` shows the project's declared
 references and which role gets which name from which reference, names only.
 
-A `docker` job runs in one container of the role's image, named `harness-kanban-job-<job>-<pid>-<millis>`: the job's
-git worktree is made on the host as usual and mounted at `/work` (the agent works and commits there), and an empty
-per-job home folder is mounted at `/home/agent` and set as `HOME`, so nothing one job leaves in its home reaches
-the next. The container gets only the allowlisted environment (never the runner's token), runs as the runner's own
-user on Unix, and the image's own CLI runs by the file name of `--claude`. The container is removed with
-`docker rm -f` when the job ends — including after a cancel or a timeout, when the killed `docker run` client cannot
-remove it itself — and containers a crashed runner left behind are removed when the next runner starts.
+A `docker` job runs in one container of the role's image, named `harness-kanban-job-<job>-<pid>-<millis>`. On Unix
+the job's git worktree, made on the host as usual, is mounted at its own host path and is the working folder; the
+repository's git folder is mounted at its own path too, **read-only**, with only `objects/`, `refs/`, `logs/`
+(`reftable/` when present) and the worktree's own `worktrees/<name>/` writable, and that folder's `commondir`,
+`gitdir` and `config.worktree` read-only again. So the agent commits normally (as the repository's `user.name` /
+`user.email`), but cannot change the config, hooks or anything else the runner's own git later trusts; a
+`config.worktree` a container leaves behind is removed before the runner's git runs. Deleting branches, `gc` and
+`pack-refs` fail in the container, and `git commit` may print `Unable to create '…/packed-refs.lock'` while still
+succeeding. On Windows the worktree is mounted at `/work` with no git folder. An empty per-job home folder is mounted
+at `/home/agent` and set as `HOME`, so nothing one job leaves in its home reaches the next. The container runs as the
+runner's own user on Unix, with `--init`, `--cap-drop=ALL` and `no-new-privileges`; it gets only the allowlisted
+environment, passed by name (`--env=NAME`, so no value shows up in the host's process list), without the host's
+`PATH`, `SHELL`, `TMPDIR`, `USER`, `LOGNAME` or `CLAUDE_CONFIG_DIR`; and the image's own CLI runs by the file name of
+`--claude`. The container is removed with `docker rm -f` when the job ends — including after a cancel or a timeout,
+when the killed `docker run` client cannot remove it itself — and containers a crashed runner left behind are removed
+when the next runner starts.
+
+A container cannot reach the daemon on `127.0.0.1`, so the runner starts a **board relay** with its first docker job
+and names it in the job's prompt as `http://harness-kanban-board:<port>/mcp` (`--add-host`). The relay passes on only
+`POST /mcp` — any other method or path, a foreign `Host`, an `Origin` or a body over 4 MiB is refused without reaching
+the daemon — and the daemon still checks the job's token. It listens on `127.0.0.1` with docker's `host-gateway` on
+Docker Desktop (whose containers run in a VM), and on the docker bridge's gateway address (`172.17.0.1`, typically)
+with a plain docker engine; a host firewall that drops traffic from `docker0` to the host must allow it.
+
+### The Claude Code image
+
+`images/cli-claude/` is the image a docker role runs: Claude Code at a pinned version (`ARG CLAUDE_CODE_VERSION`),
+git, curl, jq, ripgrep and the usual shell tools, usable by any uid (an entrypoint gives an unknown uid a passwd
+line). Build it and name the tag in the role:
+
+```sh
+scripts/build-cli-image.sh claude        # builds harness-useful-cli-claude:<version> and :latest
+```
+
+```toml
+[squad.backend]
+runtime = "docker"
+image = "harness-useful-cli-claude:2.1.346"
+```
+
+The container has no Claude login of its own (its home is empty). Make a long-lived token once with
+`claude setup-token` and export it in the shell that starts the runner — `export CLAUDE_CODE_OAUTH_TOKEN=…` (or
+`ANTHROPIC_API_KEY` for API billing); the runner passes either to the container by name. Paths under a private
+`/tmp` (some sandboxes) are invisible to the docker daemon, so keep the runner's work folder and the repository under
+your home. A real-container test runs with
+`HARNESS_KANBAN_DOCKER_TESTS=1 HARNESS_KANBAN_DOCKER_IMAGE=harness-useful-cli-claude:2.1.346 cargo nextest run -p harness_useful_runner --test docker`.
 
 A ticket has one open job at a time, and moving the ticket cancels its open job.
 

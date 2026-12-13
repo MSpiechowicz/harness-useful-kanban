@@ -1,6 +1,6 @@
 //! The environment an agent CLI gets: an allowlist of the runner's own, never the runner's secrets.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 /// The environment as a list of name and value, like [`std::env::vars_os`].
 pub type Vars = Vec<(OsString, OsString)>;
@@ -26,6 +26,18 @@ const WINDOWS: [&str; 8] = [
 /// How the CLI finds the user's login; passed on when set and not empty.
 const CREDENTIALS: [&str; 3] = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"];
 
+/// Variables that name the runner's own machine: its programs, folders and login. They mean nothing in a container, and
+/// a container given them breaks. `HOME` is among them because the container has its own.
+const HOST_ONLY: [&str; 7] = [
+    "PATH",
+    "SHELL",
+    "TMPDIR",
+    "USER",
+    "LOGNAME",
+    "HOME",
+    "CLAUDE_CONFIG_DIR",
+];
+
 /// The environment variable that holds the job's scoped MCP token (design 6). The runner adds it per job, on top
 /// of [`child_env`], from the `start` frame — never from its own environment, so it cannot leak into another job.
 pub const JOB_TOKEN_ENV: &str = "HARNESS_KANBAN_JOB_TOKEN";
@@ -49,6 +61,23 @@ pub fn child_env(parent: &[(OsString, OsString)]) -> Vars {
         .filter(|(name, value)| allowed(name.to_str(), value.is_empty()))
         .cloned()
         .collect()
+}
+
+/// True for a variable that must not reach a container: one of the runner's own folders, programs and login (`PATH`,
+/// `HOME`, `CLAUDE_CONFIG_DIR` ...), or one only Windows programs look for.
+pub fn host_only(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return true;
+    };
+
+    // Names are not case sensitive on Windows, where the runner may run docker.
+    let name = if cfg!(windows) {
+        name.to_ascii_uppercase()
+    } else {
+        name.to_owned()
+    };
+
+    HOST_ONLY.contains(&name.as_str()) || WINDOWS.contains(&name.as_str())
 }
 
 fn allowed(name: Option<&str>, empty: bool) -> bool {
@@ -120,6 +149,34 @@ mod tests {
         let parent = vars(&[("ANTHROPIC_API_KEY", ""), ("LANG", "")]);
 
         assert_eq!(names(&child_env(&parent)), ["LANG"]);
+    }
+
+    #[test]
+    fn the_runners_own_folders_programs_and_login_are_host_only() {
+        for name in [
+            "PATH",
+            "SHELL",
+            "TMPDIR",
+            "USER",
+            "LOGNAME",
+            "HOME",
+            "CLAUDE_CONFIG_DIR",
+            "SYSTEMROOT",
+            "TEMP",
+        ] {
+            assert!(host_only(OsStr::new(name)), "{name}");
+        }
+
+        for name in [
+            "LANG",
+            "LC_ALL",
+            "TERM",
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            JOB_TOKEN_ENV,
+        ] {
+            assert!(!host_only(OsStr::new(name)), "{name}");
+        }
     }
 
     #[test]

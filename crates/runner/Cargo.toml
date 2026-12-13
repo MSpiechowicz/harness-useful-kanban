@@ -23,6 +23,10 @@ futures-util.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 dirs.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true

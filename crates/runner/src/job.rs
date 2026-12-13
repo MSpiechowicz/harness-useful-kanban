@@ -1,6 +1,6 @@
 //! One job: a worktree, the agent CLI running in it, what it did reported as events, and how it ended.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -42,6 +42,41 @@ pub struct Shared {
     pub runner_env: Vars,
     /// The daemon's HTTP address, where the board's MCP server lives (named in the prompt with the job token).
     pub board_url: String,
+    /// The relay docker jobs reach the board through, started with the first docker job (a failed start is tried
+    /// again by the next one) and stopped when the runner drops this.
+    pub relay: tokio::sync::OnceCell<Relayed>,
+}
+
+/// The board relay of docker jobs and how a container names its host.
+#[derive(Debug)]
+pub struct Relayed {
+    relay: crate::relay::Relay,
+    /// The `--add-host` target: the bridge gateway's address, or `host-gateway` where the runner listens on loopback.
+    target: String,
+}
+
+impl Shared {
+    /// The relay docker jobs use, listening where [`docker::relay_address`] says containers reach this machine.
+    async fn relay(&self) -> Result<&Relayed, String> {
+        self.relay
+            .get_or_try_init(|| async {
+                let upstream = self
+                    .board_url
+                    .strip_prefix("http://")
+                    .unwrap_or(&self.board_url)
+                    .trim_end_matches('/')
+                    .to_owned();
+
+                let (bind, target) = docker::relay_address(&self.docker, &self.env).await;
+
+                let relay = crate::relay::Relay::start(bind, crate::relay::BOARD_HOST, &upstream)
+                    .await
+                    .map_err(|error| format!("cannot start the board relay for docker jobs on {bind}: {error}"))?;
+
+                Ok(Relayed { relay, target })
+            })
+            .await
+    }
 }
 
 /// What a job task hands to the connection that owns it.
@@ -200,7 +235,13 @@ async fn execute(
         Err(message) => return Outcome::Failed(message),
     };
 
-    let (agent, usage) = run_agent(shared, start, secrets, &worktree, cancel, reporter).await;
+    let (agent, usage, config_worktree_existed) = run_agent(shared, start, secrets, &worktree, cancel, reporter).await;
+
+    // A container may have left a `config.worktree` the runner's own git would read: it goes before any git runs.
+    if let Some(existed) = config_worktree_existed {
+        worktree.after_container(existed);
+    }
+
     let head = worktree.head().await;
     let cleanup = worktree.finish().await;
 
@@ -234,6 +275,10 @@ struct Launch {
     args: Vec<String>,
     container: Option<String>,
     home: Option<PathBuf>,
+    /// Where the agent reaches the board: the daemon itself, or the relay for a docker job.
+    board_url: String,
+    /// Whether the worktree's `config.worktree` was there before the container started (None for a process job).
+    config_worktree_existed: Option<bool>,
 }
 
 /// How the agent of `start` runs in `worktree`: the CLI as a plain process, or `docker run` around it in a container
@@ -248,13 +293,20 @@ async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree, env: &Va
                 args,
                 container: None,
                 home: None,
+                board_url: shared.board_url.clone(),
+                config_worktree_existed: None,
             })
         }
         Runtime::Docker { image } => {
             // The command line names the paths the agent sees inside the container; the files are checked on the
             // host, where the worktree really is.
-            let agent_args = claude::args_in(start, &shared.floor, worktree.path(), Path::new(docker::WORK))
-                .map_err(|error| error.to_string())?;
+            let agent_args = claude::args_in(
+                start,
+                &shared.floor,
+                worktree.path(),
+                &docker::work_path(worktree.path()),
+            )
+            .map_err(|error| error.to_string())?;
 
             let name = docker::container_name(start.job_id);
             let home = docker::home_dir(&shared.work_dir, start.job_id);
@@ -270,13 +322,47 @@ async fn launch(shared: &Shared, start: &JobStart, worktree: &Worktree, env: &Va
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| shared.claude.to_string_lossy().into_owned());
 
-            let args = docker::run_args(image, &name, worktree.path(), &home, &agent, &agent_args, env);
+            // On unix the container sees the repository's git folder at its own path: read-only, but for the objects,
+            // refs and this worktree's own folder, so the agent commits and cannot change the config or the hooks.
+            #[cfg(unix)]
+            let git = Some(docker::GitMounts::for_worktree(
+                worktree.common_dir(),
+                worktree.admin_dir(),
+            )?);
+            #[cfg(not(unix))]
+            let git: Option<docker::GitMounts> = None;
+
+            let (author, email) = worktree.identity().await;
+            let literal_env = docker::git_env(author.as_deref(), email.as_deref());
+
+            let relayed = if start.mcp_token.is_empty() {
+                None
+            } else {
+                Some(shared.relay().await?)
+            };
+
+            let env_names = docker::container_env(env);
+            let spec = docker::RunSpec {
+                image,
+                name: &name,
+                worktree: worktree.path(),
+                home: &home,
+                git: git.as_ref(),
+                add_host: relayed.map(|relayed| (crate::relay::BOARD_HOST, relayed.target.clone())),
+                env_names: &env_names,
+                literal_env: &literal_env,
+                agent: &agent,
+                agent_args: &agent_args,
+            };
+            let args = docker::run_args(&spec)?;
 
             Ok(Launch {
                 program: shared.docker.clone(),
                 args,
                 container: Some(name),
                 home: Some(home),
+                board_url: relayed.map_or_else(|| shared.board_url.clone(), |relayed| relayed.relay.url()),
+                config_worktree_existed: Some(git.as_ref().is_some_and(docker::GitMounts::config_worktree_existed)),
             })
         }
     }
@@ -289,9 +375,9 @@ async fn run_agent(
     worktree: &Worktree,
     cancel: &mut watch::Receiver<bool>,
     reporter: &Reporter,
-) -> (Agent, Option<Usage>) {
+) -> (Agent, Option<Usage>, Option<bool>) {
     if *cancel.borrow() {
-        return (Agent::Cancelled, None);
+        return (Agent::Cancelled, None, None);
     }
 
     // The job's scoped MCP token (design 6) and its resolved secret values (design 9) join the allowlisted
@@ -301,7 +387,7 @@ async fn run_agent(
 
     let plan = match launch(shared, start, worktree, &env).await {
         Ok(plan) => plan,
-        Err(message) => return (Agent::Failed(message), None),
+        Err(message) => return (Agent::Failed(message), None, None),
     };
 
     let (process, pipes) =
@@ -313,12 +399,13 @@ async fn run_agent(
                 return (
                     Agent::Failed(format!("cannot start {}: {error}", plan.program.display())),
                     None,
+                    plan.config_worktree_existed,
                 );
             }
         };
 
     let mut prompt = claude::prompt(start);
-    prompt.push_str(&claude::board_note(start, &shared.board_url));
+    prompt.push_str(&claude::board_note(start, &plan.board_url));
 
     let mut stdin = pipes.stdin;
 
@@ -397,7 +484,7 @@ async fn run_agent(
     // a timeout the `docker run` client was killed and cannot remove its own container.
     remove_container(shared, &plan).await;
 
-    (agent, usage)
+    (agent, usage, plan.config_worktree_existed)
 }
 
 /// Removes a docker job's container and per-job home folder, if it had them.

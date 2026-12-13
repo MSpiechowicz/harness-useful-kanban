@@ -279,7 +279,30 @@ Milestones follow [design.md](design.md) section 15.
       Tests: `tests/team/main.rs` against a real libSQL server when `HARNESS_KANBAN_TEAM_LIBSQL_URL` is set (the
       `team-backends` CI job starts one), endpoint rules and config resolution in `tests/startup`, the
       `db::endpoint` unit tests.
-- [ ] CLI container images (WS, design 14)
+- [x] CLI container images, the local Claude Code image (WS, design 14). Delivered 2026-12-13: `images/cli-claude/`
+      (node 24 trixie-slim pinned by digest, Claude Code pinned by `ARG CLAUDE_CODE_VERSION`, git/curl/jq/ripgrep,
+      any-uid entrypoint), built by `scripts/build-cli-image.sh claude` as `harness-useful-cli-claude:<version>`.
+      With it, docker jobs work against a real docker daemon: the repository's git folder is mounted at its own path
+      read-only with `objects/`, `refs/`, `logs/` and the job's `worktrees/<name>/` writable (`commondir`, `gitdir`,
+      `config.worktree` read-only), so agents commit but cannot plant config the runner's host git runs; the host
+      git sets `GIT_COMMON_DIR` and removes a new `config.worktree`; env goes by name (`--env=NAME`, no secrets in
+      argv) without the host's PATH/SHELL/TMPDIR/USER/LOGNAME/CLAUDE_CONFIG_DIR; `--init`, `--cap-drop=ALL`,
+      `no-new-privileges`; git identity from the repository. A runner relay (`runner::relay`, hyper) gives
+      containers `http://harness-kanban-board:<port>/mcp`, POST `/mcp` only, on loopback + `host-gateway` under
+      Docker Desktop or on the bridge gateway with a plain engine. Tests: `docker.rs`/`git.rs`/`relay.rs` unit tests
+      (marker tests for the commondir and config.worktree escapes), e2e with the fake docker, and the opt-in real
+      container test `crates/runner/tests/docker.rs` (`HARNESS_KANBAN_DOCKER_TESTS=1`)
+- [ ] CLI images: publish to ghcr, images for the other CLIs, the scheduled CLI-bump workflow, a CI job that builds
+      the image and runs the real-container test (design 14)
+- [ ] Docker jobs: the agent reaches the board's MCP only by `curl` (the board is named in the prompt, not in
+      `--mcp-config`); add the board as an http MCP server of the job (header `Authorization: Bearer
+      ${HARNESS_KANBAN_JOB_TOKEN}`) so `task_*` tools work without a Bash allowance
+- [ ] Docker jobs: rw `objects/` and `refs/` let a job move any local branch; audit refs before/after the job and
+      fail on changes outside `refs/heads/<branch>`
+- [ ] Docker jobs: rootless docker (subuid ownership, `DOCKER_HOST` not passed to the docker client) is untested;
+      Windows hosts get no git mounts, so container git does not work there
+- [ ] Runner: `sweep_worktrees` trusts the agent-writable `.git` file and the `commondir` it names for a leftover
+      worktree (process jobs today); record each job's repository in a runner-owned file instead
 - [ ] `release.yml`, `.releaserc.json`, `set-version.ts`, install scripts (WS, design 14)
 - [x] Settings pages other than Appearance: Squad, MCP servers, Projects, Data (WS, design 11). Delivered
       2026-12-08: the settings area has a nav and five pages — Squad (every role's harness, model, effort, runtime

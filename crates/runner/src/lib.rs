@@ -16,6 +16,7 @@ pub mod lines;
 pub mod lock;
 pub mod pids;
 pub mod process;
+pub mod relay;
 mod secrets;
 pub mod stream;
 pub mod text;

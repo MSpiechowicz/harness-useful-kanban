@@ -2,9 +2,14 @@
 //!
 //! The agent can write anything in its worktree, its `.git` file included, so the runner never lets git find the
 //! repository from there. Every git the runner runs for a worktree is told where the worktree's git folder is (the one
-//! `git worktree add` made inside the main repository) and where its files are, switches off what would run a program
+//! `git worktree add` made inside the main repository), where the repository's common git folder is (so a `commondir`
+//! file the agent wrote is not read) and where its files are, switches off what would run a program
 //! named in a config file (`core.fsmonitor`, hooks), and gets only the environment an agent gets. None of them runs
 //! longer than [`GIT_TIMEOUT`] (a checkout, [`CHECKOUT_TIMEOUT`]); a git that takes longer is killed.
+//!
+//! A docker job can write in the worktree's git folder too. Its `commondir` and `gitdir` files are mounted read-only
+//! (see `docker::GitMounts`), and a `config.worktree` it made, which git reads when the repository allows one, is
+//! removed once the container is gone ([`Worktree::after_container`]), before the runner's git runs again.
 //!
 //! A nested repository in a worktree (a gitlink, `git add sub`) has a config of its own, which can name a program
 //! (`filter.<name>.clean`) that git runs when it looks inside. The runner never looks inside: it reads the index for
@@ -66,8 +71,13 @@ impl Cleanup {
 enum Scope<'a> {
     /// In the main repository, which is the user's own.
     Repo(&'a Path),
-    /// On a worktree: its git folder and its files are named, whatever its `.git` file says.
-    Worktree { git_dir: &'a Path, path: &'a Path },
+    /// On a worktree: its git folder, the common git folder and its files are named, whatever its `.git` file and
+    /// its `commondir` file say.
+    Worktree {
+        common: &'a Path,
+        git_dir: &'a Path,
+        path: &'a Path,
+    },
 }
 
 /// How the runner runs git.
@@ -95,8 +105,10 @@ impl Git {
             Scope::Repo(repo) => {
                 command.current_dir(repo);
             }
-            Scope::Worktree { git_dir, path } => {
+            Scope::Worktree { common, git_dir, path } => {
                 command.current_dir(path);
+                // Beats the `commondir` file in the git folder, which the agent may have rewritten.
+                command.env("GIT_COMMON_DIR", common);
                 command.arg(with_value("--git-dir=", git_dir));
                 command.arg(with_value("--work-tree=", path));
             }
@@ -173,8 +185,8 @@ impl Git {
 
     /// Why the worktree may not be removed, if it may not: it has uncommitted changes, it holds a nested repository,
     /// or git could not say.
-    async fn why_kept(&self, git_dir: &Path, path: &Path) -> Option<String> {
-        let scope = Scope::Worktree { git_dir, path };
+    async fn why_kept(&self, common: &Path, git_dir: &Path, path: &Path) -> Option<String> {
+        let scope = Scope::Worktree { common, git_dir, path };
 
         // The index first: git only reads it, where `status` may look inside a nested repository.
         match self.run(scope, &["ls-files", "--stage", "-z"]).await {
@@ -237,6 +249,8 @@ pub struct Worktree {
     git: Git,
     repo: PathBuf,
     path: PathBuf,
+    /// The main repository's git folder, which holds every worktree's own.
+    common: PathBuf,
     /// The worktree's own folder in the main repository's git folder, found when the worktree was made.
     git_dir: PathBuf,
 }
@@ -357,6 +371,7 @@ impl Worktree {
             git,
             repo: repo.to_owned(),
             path,
+            common,
             git_dir,
         })
     }
@@ -365,8 +380,71 @@ impl Worktree {
         &self.path
     }
 
+    /// The main repository's git folder, as the runner resolved it.
+    pub fn common_dir(&self) -> &Path {
+        &self.common
+    }
+
+    /// The worktree's own folder in the git folder (`<common>/worktrees/<name>`).
+    pub fn admin_dir(&self) -> &Path {
+        &self.git_dir
+    }
+
+    /// The `user.name` and `user.email` the user's git has for the main repository, when it has them.
+    pub async fn identity(&self) -> (Option<String>, Option<String>) {
+        (
+            self.config_value("user.name").await,
+            self.config_value("user.email").await,
+        )
+    }
+
+    async fn config_value(&self, key: &str) -> Option<String> {
+        let output = self
+            .git
+            .run(Scope::Repo(&self.repo), &["config", "--get", key])
+            .await
+            .ok()?;
+
+        if !output.status.success() {
+            return None;
+        }
+
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+
+        if value.is_empty() { None } else { Some(value) }
+    }
+
+    /// Tidies the worktree's git folder after a container that could write in it is gone: a `config.worktree` that
+    /// was not there when the container started (`config_worktree_existed` says so) is removed. Git reads that file
+    /// when the repository allows one, and it can name a program; call this before any git runs for the worktree.
+    pub fn after_container(&self, config_worktree_existed: bool) {
+        if config_worktree_existed {
+            return;
+        }
+
+        let file = self.git_dir.join("config.worktree");
+
+        let Ok(metadata) = std::fs::symlink_metadata(&file) else {
+            return;
+        };
+
+        let removed = if metadata.is_dir() {
+            std::fs::remove_dir_all(&file)
+        } else {
+            std::fs::remove_file(&file)
+        };
+
+        if let Err(error) = removed {
+            eprintln!(
+                "harness-useful-runner: cannot remove {} the container made: {error}",
+                file.display()
+            );
+        }
+    }
+
     fn scope(&self) -> Scope<'_> {
         Scope::Worktree {
+            common: &self.common,
             git_dir: &self.git_dir,
             path: &self.path,
         }
@@ -396,7 +474,7 @@ impl Worktree {
             reason,
         };
 
-        if let Some(reason) = self.git.why_kept(&self.git_dir, &self.path).await {
+        if let Some(reason) = self.git.why_kept(&self.common, &self.git_dir, &self.path).await {
             return kept(reason);
         }
 
@@ -511,7 +589,7 @@ async fn release_branch(git: &Git, repo: &Path, common: &Path, work_dir: &Path, 
             return Err(stale(&path, branch, "its git folder cannot be found"));
         };
 
-        if let Some(reason) = git.why_kept(&git_dir, &path).await {
+        if let Some(reason) = git.why_kept(common, &git_dir, &path).await {
             return Err(stale(&path, branch, &reason));
         }
 
@@ -569,11 +647,11 @@ pub async fn sweep_worktrees(work_dir: &Path, env: &Vars) -> Vec<PathBuf> {
         // Git gets the plain path, not the canonical verbatim one (`\\?\…` on Windows), which it refuses.
         let path = plain(&canonical);
 
-        let Some((admin, repo)) = worktree_repo(&path) else {
+        let Some((admin, common, repo)) = worktree_repo(&path) else {
             continue;
         };
 
-        if git.why_kept(&admin, &path).await.is_some() {
+        if git.why_kept(&common, &admin, &path).await.is_some() {
             continue;
         }
 
@@ -585,9 +663,13 @@ pub async fn sweep_worktrees(work_dir: &Path, env: &Vars) -> Vec<PathBuf> {
     removed
 }
 
-/// The worktree at `path`: its admin folder (its `.git` file says where) and the main repository (the admin's
-/// `commondir` says where), when both can be read and resolved.
-fn worktree_repo(worktree: &Path) -> Option<(PathBuf, PathBuf)> {
+/// The worktree at `path`: its admin folder (its `.git` file says where), the common git folder and the main
+/// repository (the admin's `commondir` says where), when they can be read and resolved.
+///
+/// Both come from files the agent could write, so they are not trusted: this is only as safe as the admin folder, whose
+/// `commondir` a docker job cannot write. A worktree an earlier runner left behind, whose agent could, may name another
+/// repository here.
+fn worktree_repo(worktree: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
     let dot_git = std::fs::read_to_string(worktree.join(".git")).ok()?;
     let admin = PathBuf::from(dot_git.trim().strip_prefix("gitdir:")?.trim());
     // Plain, not verbatim: git does not accept `\\?\…` as a --git-dir.
@@ -599,10 +681,10 @@ fn worktree_repo(worktree: &Path) -> Option<(PathBuf, PathBuf)> {
     // The main worktree holds the common git folder, unless the repository is bare and the folder is the repo.
     let repo = match common.file_name().and_then(|name| name.to_str()) {
         Some(".git") => common.parent()?.to_owned(),
-        _ => common,
+        _ => common.clone(),
     };
 
-    Some((admin, plain(&repo)))
+    Some((admin, common, plain(&repo)))
 }
 
 /// A branch or ref the runner passes to git as one plain argument.
@@ -1181,5 +1263,149 @@ mod tests {
         worktree.finish().await;
 
         assert!(!marker.exists(), "the runner's git ran the agent's fsmonitor");
+    }
+
+    /// Makes git read `file` again at its next status, so a `clean` filter that applies to it runs.
+    #[cfg(unix)]
+    fn stale_stat(file: &Path) {
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+            .unwrap();
+    }
+
+    /// Makes every file in the repository whose git folder is `git_folder` go through a `clean` filter that creates
+    /// `marker`: the program a config of that repository would run.
+    #[cfg(unix)]
+    fn filter_that_leaves(marker: &Path, git_folder: &Path) -> String {
+        std::fs::create_dir_all(git_folder.join("info")).unwrap();
+        std::fs::write(git_folder.join("info").join("attributes"), "* filter=evil\n").unwrap();
+
+        format!("[filter \"evil\"]\n\tclean = touch '{}'; cat\n", marker.display())
+    }
+
+    /// The agent can rewrite the `commondir` file of its worktree's git folder, so git reads another repository's
+    /// config, whose `clean` filter names a program.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rewritten_commondir_does_not_make_the_runners_git_run_anything() {
+        let evil = repo();
+        let repo = repo();
+        let work = TempDir::new().unwrap();
+        let worktree = Worktree::add(repo.path(), work.path(), 1, "kanban/7", "main", &env())
+            .await
+            .unwrap();
+        let file = worktree.path().join("a.txt");
+
+        let marker = evil.path().join("ran");
+        let config = filter_that_leaves(&marker, &evil.path().join(".git"));
+        let evil_config = evil.path().join(".git").join("config");
+        let mut text = std::fs::read_to_string(&evil_config).unwrap();
+        text.push_str(&config);
+        std::fs::write(&evil_config, text).unwrap();
+        std::fs::write(
+            worktree.admin_dir().join("commondir"),
+            format!("{}\n", evil.path().join(".git").display()),
+        )
+        .unwrap();
+
+        // The attack works against a git that follows `commondir`.
+        stale_stat(&file);
+        let setup = StdCommand::new("git")
+            .arg(format!("--git-dir={}", worktree.admin_dir().display()))
+            .arg(format!("--work-tree={}", worktree.path().display()))
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(
+            marker.exists(),
+            "the setup does not run the filter: {}",
+            String::from_utf8_lossy(&setup.stderr)
+        );
+        std::fs::remove_file(&marker).unwrap();
+        stale_stat(&file);
+
+        // Git still finds the refs through `commondir`, so what these report is not the point: nothing ran.
+        let _ = worktree.head().await;
+        worktree.finish().await;
+
+        assert!(
+            !marker.exists(),
+            "the runner's git ran the filter of the repository commondir named"
+        );
+    }
+
+    /// A repository that allows a `config.worktree` and a worktree whose own config, made by a container, names a
+    /// `clean` filter. Returns the worktree and the file the filter creates.
+    #[cfg(unix)]
+    async fn worktree_config_that_runs_a_program(repo: &Path, work: &Path) -> (Worktree, PathBuf) {
+        run(repo, &["config", "core.repositoryformatversion", "1"]);
+        run(repo, &["config", "extensions.worktreeConfig", "true"]);
+
+        let worktree = Worktree::add(repo, work, 1, "kanban/7", "main", &env()).await.unwrap();
+        let marker = work.join("PWNED");
+        let config = filter_that_leaves(&marker, &repo.join(".git"));
+
+        std::fs::write(worktree.admin_dir().join("config.worktree"), config).unwrap();
+
+        // The attack works against a git that reads the file.
+        stale_stat(&worktree.path().join("a.txt"));
+        run(worktree.path(), &["status", "--porcelain"]);
+        assert!(marker.exists(), "the setup does not run the filter");
+        std::fs::remove_file(&marker).unwrap();
+        stale_stat(&worktree.path().join("a.txt"));
+
+        (worktree, marker)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_config_worktree_a_container_made_is_removed_and_runs_nothing() {
+        let repo = repo();
+        let work = TempDir::new().unwrap();
+        let (worktree, marker) = worktree_config_that_runs_a_program(repo.path(), work.path()).await;
+        let file = worktree.admin_dir().join("config.worktree");
+
+        worktree.after_container(false);
+
+        assert!(!file.exists());
+        assert_eq!(worktree.finish().await, Cleanup::Removed);
+        assert!(
+            !marker.exists(),
+            "the runner's git ran the filter of the config.worktree"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_config_worktree_that_was_there_before_the_container_is_left_alone() {
+        let repo = repo();
+        let work = TempDir::new().unwrap();
+        let (worktree, _marker) = worktree_config_that_runs_a_program(repo.path(), work.path()).await;
+        let file = worktree.admin_dir().join("config.worktree");
+
+        worktree.after_container(true);
+
+        assert!(file.exists());
+    }
+
+    #[tokio::test]
+    async fn the_worktree_knows_its_git_folders_and_the_users_identity() {
+        let repo = repo();
+        let work = TempDir::new().unwrap();
+
+        run(repo.path(), &["config", "user.name", "Ada"]);
+        run(repo.path(), &["config", "user.email", ""]);
+
+        let worktree = Worktree::add(repo.path(), work.path(), 1, "kanban/7", "main", &env())
+            .await
+            .unwrap();
+        let common = repo.path().join(".git").canonicalize().unwrap();
+
+        assert_eq!(worktree.common_dir(), common);
+        assert_eq!(worktree.admin_dir().parent(), Some(common.join("worktrees").as_path()));
+        assert_eq!(worktree.identity().await, (Some("Ada".to_owned()), None));
     }
 }

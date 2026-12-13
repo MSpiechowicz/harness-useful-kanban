@@ -802,9 +802,13 @@ dependencies = [
 name = "harness_useful_runner"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "dirs",
  "futures-util",
  "harness_useful_kanban_protocol",
+ "http-body-util",
+ "hyper 1.13.0",
+ "hyper-util",
  "nix",
  "serde_json",
  "tempfile",

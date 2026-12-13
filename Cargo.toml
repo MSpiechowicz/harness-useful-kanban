@@ -51,6 +51,9 @@ dirs = "7.0.0"
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "transport-streamable-http-server", "transport-io"] }
 # The forge adapters' HTTPS client; rustls with the bundled webpki roots, no native-tls.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+# The runner's Docker relay: a small HTTP/1 server and client, no framework.
+hyper = { version = "1.13.0", default-features = false, features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 schemars = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

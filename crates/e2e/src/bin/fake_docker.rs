@@ -1,5 +1,5 @@
 //! A stand-in for `docker` in tests: it answers `version`, lists no containers, removes any, and on `run` it runs
-//! the container's command directly on the host — in the folder mounted at `/work`, with the `-e` environment —
+//! the container's command directly on the host — in the folder mounted at `/work` (or at the `--workdir` path), with the `--env` environment —
 //! so a job's worktree is the real one and the test can see what the container saw.
 //!
 //! `run` records its container name and work folder in a small file in the temp folder; `rm` appends to
@@ -55,6 +55,12 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("run") => run(&args[1..]),
+        // The bridge's gateway: loopback here, so the runner's board relay is reachable from the "container".
+        Some("network") => {
+            println!("127.0.0.1 ");
+
+            ExitCode::SUCCESS
+        }
         _ => {
             eprintln!("fake-docker: unsupported command {args:?}");
 
@@ -65,7 +71,9 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> ExitCode {
     let mut name = String::new();
-    let mut work_mount: Option<PathBuf> = None;
+    let mut workdir: Option<String> = None;
+    // Bind mounts as (source, target).
+    let mut mounts: Vec<(String, String)> = Vec::new();
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     let mut rest: Vec<String> = Vec::new();
 
@@ -73,30 +81,48 @@ fn run(args: &[String]) -> ExitCode {
     let mut args = args.iter();
 
     while let Some(arg) = args.next() {
-        match arg.as_str() {
+        // `--flag=value` and `--flag value` are the same flag.
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if arg.starts_with("--") => (flag, Some(value.to_owned())),
+            _ => (arg.as_str(), None),
+        };
+        let value = |args: &mut std::slice::Iter<'_, String>| inline.clone().or_else(|| args.next().cloned());
+
+        match flag {
             "--rm" | "-i" | "--init" => {}
-            "--name" => name = args.next().cloned().unwrap_or_default(),
-            "--workdir" | "--user" => {
-                let _ = args.next();
+            "--name" => name = value(&mut args).unwrap_or_default(),
+            "--workdir" => workdir = value(&mut args),
+            "--user" | "--security-opt" | "--cap-drop" | "--add-host" => {
+                let _ = value(&mut args);
             }
             "-v" | "--volume" => {
-                let Some(spec) = args.next() else { break };
+                let Some(spec) = value(&mut args) else { break };
 
                 // Split at the last ':' so Windows paths keep their drive letter.
-                if let Some((source, target)) = spec.rsplit_once(':')
-                    && target == "/work"
-                {
-                    work_mount = Some(PathBuf::from(source));
+                if let Some((source, target)) = spec.rsplit_once(':') {
+                    mounts.push((source.to_owned(), target.to_owned()));
+                }
+            }
+            "--mount" => {
+                let Some(spec) = value(&mut args) else { break };
+                let field = |key: &str| {
+                    spec.split(',')
+                        .find_map(|part| part.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
+                        .map(str::to_owned)
+                };
+
+                if let (Some(source), Some(target)) = (field("source"), field("target")) {
+                    mounts.push((source, target));
                 }
             }
             "-e" | "--env" => {
-                let Some(pair) = args.next() else { break };
+                let Some(pair) = value(&mut args) else { break };
 
                 if let Some((key, value)) = pair.split_once('=') {
                     env.push((OsString::from(key), OsString::from(value)));
-                } else if let Some(value) = std::env::var_os(pair) {
+                } else if let Some(value) = std::env::var_os(&pair) {
                     // `-e NAME` passes the variable through; the runner's allowlist already decided it may.
-                    env.push((OsString::from(pair), value));
+                    env.push((OsString::from(&pair), value));
                 }
             }
             _ if arg.starts_with('-') => eprintln!("fake-docker: ignoring unknown flag {arg}"),
@@ -109,8 +135,14 @@ fn run(args: &[String]) -> ExitCode {
         }
     }
 
+    // The worktree is mounted at `/work`, or at its own path with the work dir pointing there.
+    let work_mount = mounts
+        .iter()
+        .find(|(_, target)| target == "/work" || workdir.as_deref() == Some(target.as_str()))
+        .map(|(source, _)| PathBuf::from(source));
+
     let Some(work) = work_mount else {
-        eprintln!("fake-docker: run without a /work mount: {original:?}");
+        eprintln!("fake-docker: run without a work-folder mount: {original:?}");
 
         return ExitCode::FAILURE;
     };
