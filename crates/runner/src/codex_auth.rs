@@ -58,6 +58,9 @@ pub async fn install(home: &Path, runner: &Vars, secrets: &mut Resolved) -> Resu
 async fn write_private(home: &Path, data: &[u8]) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
     let dir = home.join(".codex");
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
     let mut builder = fs::DirBuilder::new();
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
