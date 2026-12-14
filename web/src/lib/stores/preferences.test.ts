@@ -138,6 +138,32 @@ describe('preferences store', () => {
       expect(localStorage.getItem('board-view')).toBe('reactor');
     });
 
+    it.each([
+      { firstStatus: 200, lastStatus: 503, expected: 'reactor' },
+      { firstStatus: 503, lastStatus: 200, expected: 'classic' },
+    ])('serializes overlapping switches with responses $firstStatus then $lastStatus', async ({ firstStatus, lastStatus, expected }) => {
+      let finish!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => (finish = resolve));
+      const save = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(
+        lastStatus === 200 ? jsonResponse(preferencesFixture({ board_view: 'classic' })) : jsonResponse({ error: 'offline', message: 'Save unavailable' }, 503),
+      );
+      vi.stubGlobal('fetch', save);
+
+      const first = preferences.setBoardView('reactor');
+      const last = preferences.setBoardView('classic');
+      await Promise.resolve();
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(readCachedBoardView()).toBe('classic');
+      finish(firstStatus === 200 ? jsonResponse(preferencesFixture({ board_view: 'reactor' })) : jsonResponse({ error: 'offline', message: 'Save unavailable' }, 503));
+      await Promise.all([first, last]);
+
+      expect(save.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([{ board_view: 'reactor' }, { board_view: 'classic' }]);
+      expect(preferences.boardView).toBe(expected);
+      expect(readCachedBoardView()).toBe(expected);
+      if (lastStatus === 200) expect(preferences.error).toBeNull();
+      else expect(preferences.error).toBe('Save unavailable');
+    });
+
     it('rolls consecutive rejected switches back to the last server-confirmed view', async () => {
       vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'unavailable' }, 503)));
 

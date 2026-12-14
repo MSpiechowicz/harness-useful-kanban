@@ -50,6 +50,66 @@ afterEach(() => {
 });
 
 describe('Reactor', () => {
+  it('lands concurrent arrivals at the final slots when a second move reflows the destination', async () => {
+    stubApi();
+    await board.load();
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+    const { container } = render(Reactor);
+    vi.stubGlobal('performance', { now: () => 1000 });
+
+    for (const id of [1, 2]) {
+      board.apply({
+        activity: activity(4 + id, { kind: 'ticket.moved', ticket_id: id, station: 'spec' }),
+        ticket: ticket(id, 'spec'),
+      });
+      await tick();
+    }
+
+    frames.shift()!(3200);
+    await tick();
+    const landings = Array.from(container.querySelectorAll('.flight'), (flight) => {
+      const shock = flight.querySelector('.shock')!;
+      return [Number(shock.getAttribute('cx')), Number(shock.getAttribute('cy'))];
+    });
+    expect(landings).toHaveLength(2);
+
+    frames.shift()!(4500);
+    await tick();
+    const slots = [1, 2].map((id) => {
+      const slot = container.querySelector(`a.node[data-ticket-id="${id}"]`)!.parentElement!;
+      return slot.getAttribute('style')!.match(/[\d.]+/g)!.map(Number);
+    });
+    expect(landings).toEqual(expect.arrayContaining(slots));
+  });
+
+  it('shares one frame loop across concurrent moves and cancels it on unmount', async () => {
+    stubApi();
+    await board.load();
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    const request = vi.fn(() => 42);
+    const cancel = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', request);
+    vi.stubGlobal('cancelAnimationFrame', cancel);
+    const { container, unmount } = render(Reactor);
+
+    for (const id of [1, 2]) {
+      board.apply({
+        activity: activity(4 + id, { kind: 'ticket.moved', ticket_id: id, station: 'spec' }),
+        ticket: ticket(id, 'spec'),
+      });
+      await tick();
+    }
+
+    expect(container.querySelectorAll('.flight')).toHaveLength(2);
+    expect(container.querySelectorAll('a.node')).toHaveLength(tickets.length - 2);
+    expect(screen.getByRole('button', { name: /^Spec: 2 tickets/ })).toBeInTheDocument();
+    expect(request).toHaveBeenCalledTimes(1);
+    await unmount();
+    expect(cancel).toHaveBeenCalledWith(42);
+  });
+
   it('keeps overflow reachable through the keyboard-selected grouped column and recomputes it on filtering', async () => {
     const crowded = Array.from({ length: MAX_NODES }, (_, i) => ticket(i + 1, 'review'));
     const extra = ticket(100, 'security_review', { title: 'Audit' });
