@@ -40,7 +40,7 @@ COPY --from=rust /opt/rust /opt/rust
 ENV PATH="/opt/rust/bin:${PATH}"
 RUN cargo --version && rustc --version && cargo clippy --version && cargo fmt --version
 
-ARG CLAUDE_CODE_VERSION=2.1.346
+ARG CLAUDE_CODE_VERSION=2.1.347
 
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force \
