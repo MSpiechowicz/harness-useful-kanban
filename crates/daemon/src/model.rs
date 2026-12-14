@@ -411,6 +411,29 @@ impl Theme {
     }
 }
 
+/// The board layout selected by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoardView {
+    Classic,
+    Reactor,
+}
+
+impl BoardView {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Reactor => "reactor",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Classic, Self::Reactor]
+            .into_iter()
+            .find(|view| view.as_str() == name)
+    }
+}
+
 /// The icons a column may show, by name; the frontend's icon set mirrors this list.
 pub const COLUMN_ICONS: [&str; 22] = [
     "circle",
@@ -461,14 +484,15 @@ impl ColumnStyle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Preferences {
     pub theme: Theme,
+    pub board_view: BoardView,
     pub columns: BTreeMap<String, ColumnStyle>,
 }
 
-/// The body of `PUT /api/preferences`: the theme, and optionally the column styles. Without `columns` the stored
-/// ones stay; with them they replace the whole map.
+/// Omitted preferences stay unchanged. Supplying columns replaces the whole map.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PreferencesUpdate {
-    pub theme: Theme,
+    pub theme: Option<Theme>,
+    pub board_view: Option<BoardView>,
     #[serde(default)]
     pub columns: Option<BTreeMap<String, ColumnStyle>>,
 }

@@ -10,6 +10,7 @@
   import { boardFilter } from '$lib/stores/boardFilter.svelte';
 
   import { nextTicketId } from './boardNavigation';
+  import ViewSwitch from './ViewSwitch.svelte';
   import StationColumn from './StationColumn.svelte';
 
   let root: HTMLElement | undefined = $state();
@@ -91,7 +92,8 @@
 
 {#if board.loaded}
   <div class="flex h-full flex-col">
-    <div role="search" class="px-gutter pt-3">
+    <div class="flex items-center gap-3 px-gutter pt-3">
+    <div role="search" class="min-w-0 flex-1">
       <div class="relative">
         <Search size={16} class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-3" aria-hidden="true" />
         <input
@@ -120,6 +122,8 @@
       <p role="status" class="sr-only">
         {#if filtering}{matching} {matching === 1 ? 'ticket matches' : 'tickets match'} the filter{/if}
       </p>
+    </div>
+    <ViewSwitch />
     </div>
 
     {#if moveError}

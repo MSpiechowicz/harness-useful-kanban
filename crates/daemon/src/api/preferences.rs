@@ -13,8 +13,7 @@ pub async fn show(State(state): State<AppState>) -> Result<Json<Preferences>, Ap
     Ok(Json(state.store.preferences().await?))
 }
 
-/// An unknown theme fails to parse, which is a 400, as is a column style with a bad station, icon or colour. Without
-/// `columns` the stored styles stay.
+/// Unknown themes and board views fail JSON decoding with a 400. Validate column styles before writing.
 pub async fn update(
     State(state): State<AppState>,
     ApiJson(body): ApiJson<PreferencesUpdate>,

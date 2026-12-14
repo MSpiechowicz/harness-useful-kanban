@@ -34,6 +34,11 @@ class QueueStore {
     this.timer = setTimeout(() => void this.load(), REFRESH_DELAY_MS);
   }
 
+  /** How many queued jobs the daemon last reported. */
+  get count(): number {
+    return this.reasons.size;
+  }
+
   /** Why the queued job waits; undefined when it is not queued or the reason is not known yet. */
   reasonFor(jobId: number): WaitingReason | undefined {
     return this.reasons.get(jobId);

@@ -9,6 +9,7 @@ import { projects } from '$lib/stores/projects.svelte';
   import { session } from '$lib/stores/session.svelte';
 
   import Board from './Board.svelte';
+  import Reactor from './hud/Reactor.svelte';
   import NewTicketForm from './NewTicketForm.svelte';
   import SignIn from './SignIn.svelte';
   import TicketDetail from './TicketDetail.svelte';
@@ -56,6 +57,21 @@ import { projects } from '$lib/stores/projects.svelte';
 
   // The ticket whose card gets the focus once the board is showing again.
   let focusAfterBack: number | null = null;
+  // The element that had the focus when the detail opened: the card or node the user chose, not just its ticket.
+  let opener: HTMLElement | null = null;
+
+  $effect.pre(() => {
+    if (router.route.name === 'ticket') {
+      const active = document.activeElement;
+
+      if (active instanceof HTMLElement && active.closest('[data-ticket-id]') && !opener) {
+        opener = active.closest<HTMLElement>('[data-ticket-id]');
+      }
+    } else if (router.route.name === 'board' && focusAfterBack === null) {
+      opener = null;
+    }
+  });
+
 
   $effect(() => {
     if (router.route.name !== 'board' || focusAfterBack === null) {
@@ -65,7 +81,10 @@ import { projects } from '$lib/stores/projects.svelte';
     const id = focusAfterBack;
 
     focusAfterBack = null;
-    void tick().then(() => document.querySelector<HTMLElement>(`[data-ticket-id="${id}"]`)?.focus());
+    const target = opener?.isConnected ? opener : null;
+
+    opener = null;
+    void tick().then(() => (target ?? document.querySelector<HTMLElement>(`[data-ticket-id="${id}"]`))?.focus());
   });
 
   function closeDetail(): void {
@@ -124,6 +143,15 @@ import { projects } from '$lib/stores/projects.svelte';
             <Settings page={router.route.page} />
           </div>
         </div>
+      {:else if preferences.boardView === 'reactor' && (router.route.name === 'board' || router.route.name === 'ticket')}
+        <Reactor inert={router.route.name === 'ticket'} />
+        {#if router.route.name === 'ticket'}
+          <div class="hud-detail absolute inset-0 z-10" data-hud-detail>
+            {#key router.route.id}
+              <TicketDetail id={router.route.id} onBack={closeDetail} />
+            {/key}
+          </div>
+        {/if}
       {:else if router.route.name === 'ticket'}
         {#key router.route.id}
           <TicketDetail id={router.route.id} onBack={closeDetail} />
@@ -138,3 +166,12 @@ import { projects } from '$lib/stores/projects.svelte';
     <NewTicketForm onClose={() => (newTicketOpen = false)} />
   {/if}
 {/if}
+
+<style>
+  /* The HUD only restyles the shell around the unchanged ticket detail. */
+  .hud-detail {
+    background: color-mix(in srgb, var(--canvas) 94%, transparent);
+    backdrop-filter: blur(6px);
+    box-shadow: inset 0 0 0 1px rgb(56 225 255 / 0.45);
+  }
+</style>

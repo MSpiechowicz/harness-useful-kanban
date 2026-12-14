@@ -1,9 +1,36 @@
 import { api } from '$lib/api/client';
-import type { ColumnStyle, ThemePref } from '$lib/api/types';
+import { BOARD_VIEWS, type BoardView, type ColumnStyle, type ThemePref } from '$lib/api/types';
 import { columnStyle } from '$lib/columnStyle';
 import { readCachedTheme, writeCachedTheme } from '$lib/design/theme.svelte';
 
+const BOARD_VIEW_CACHE_KEY = 'board-view';
+
+function isBoardView(value: unknown): value is BoardView {
+  return BOARD_VIEWS.includes(value as BoardView);
+}
+
+/** The last board view seen, kept in localStorage for the first paint; anything unknown is classic. */
+export function readCachedBoardView(): BoardView {
+  try {
+    const cached = localStorage.getItem(BOARD_VIEW_CACHE_KEY);
+
+    return isBoardView(cached) ? cached : 'classic';
+  } catch {
+    return 'classic';
+  }
+}
+
+function writeCachedBoardView(view: BoardView): void {
+  try {
+    localStorage.setItem(BOARD_VIEW_CACHE_KEY, view);
+  } catch {
+    // Storage can be blocked; the server copy still wins on the next sign-in.
+  }
+}
+
 class PreferencesStore {
+  /** The board layout; classic is the default and what an unknown value falls back to. */
+  boardView = $state<BoardView>(readCachedBoardView());
   /** Starts from the localStorage cache so the first paint is right before the server answers. */
   theme = $state<ThemePref>(readCachedTheme());
   /** The columns the user restyled, by column id; a column that is not here wears its default. */
@@ -14,6 +41,9 @@ class PreferencesStore {
     const preferences = await api.preferences();
 
     this.theme = preferences.theme;
+    this.boardView = isBoardView(preferences.board_view) ? preferences.board_view : 'classic';
+    this.confirmedBoardView = this.boardView;
+    writeCachedBoardView(this.boardView);
     this.columns = preferences.columns ?? {};
     this.confirmedColumns = this.columns;
     writeCachedTheme(preferences.theme);
@@ -45,6 +75,59 @@ class PreferencesStore {
       this.theme = previous;
       writeCachedTheme(previous);
       this.error = error instanceof Error ? error.message : 'Could not save the setting.';
+    }
+  }
+
+  /** The view the server last confirmed: what a failed save falls back to. */
+  private confirmedBoardView: BoardView = this.boardView;
+  /** The view saves in flight, chained so the server receives them in the order they were made. */
+  private viewSaves: Promise<void> = Promise.resolve();
+  private latestViewSave = 0;
+  private pendingViewSaves = 0;
+
+  /**
+   * Switches the board view at once and saves only it. Saves run in order and only the newest decides what is shown
+   * when it settles: a failure falls back to the last confirmed view, never over a later choice.
+   */
+  setBoardView(view: BoardView): Promise<void> {
+    if (view === this.boardView) {
+      return this.viewSaves;
+    }
+
+    if (this.pendingViewSaves === 0) {
+      this.confirmedBoardView = this.boardView;
+    }
+
+    const save = ++this.latestViewSave;
+
+    this.pendingViewSaves++;
+
+    this.error = null;
+    this.boardView = view;
+    writeCachedBoardView(view);
+    this.viewSaves = this.viewSaves.then(() => this.saveBoardView(view, save));
+
+    return this.viewSaves;
+  }
+
+  private async saveBoardView(view: BoardView, save: number): Promise<void> {
+    try {
+      await this.putBoardView(view, save);
+    } finally {
+      this.pendingViewSaves--;
+    }
+  }
+
+  private async putBoardView(view: BoardView, save: number): Promise<void> {
+    try {
+      await api.setPreferences({ board_view: view });
+      this.confirmedBoardView = view;
+    } catch (error) {
+      if (save === this.latestViewSave) {
+        this.boardView = this.confirmedBoardView;
+        writeCachedBoardView(this.confirmedBoardView);
+        this.error = error instanceof Error ? error.message : 'Could not save the setting.';
+      }
     }
   }
 

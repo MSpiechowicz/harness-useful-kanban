@@ -390,15 +390,63 @@ async fn put_preferences(daemon: &Daemon, body: &Value) -> axum::http::Response<
 async fn the_theme_defaults_to_system_and_is_kept() {
     let daemon = Daemon::new();
 
-    assert_eq!(preferences(&daemon).await, json!({ "theme": "system", "columns": {} }));
+    assert_eq!(
+        preferences(&daemon).await,
+        json!({ "theme": "system", "board_view": "classic", "columns": {} })
+    );
 
     let saved = put_preferences(&daemon, &json!({ "theme": "dark" })).await;
     assert_eq!(saved.status(), StatusCode::OK);
-    assert_eq!(json_body(saved).await, json!({ "theme": "dark", "columns": {} }));
-    assert_eq!(preferences(&daemon).await, json!({ "theme": "dark", "columns": {} }));
+    assert_eq!(
+        json_body(saved).await,
+        json!({ "theme": "dark", "board_view": "classic", "columns": {} })
+    );
+    assert_eq!(
+        preferences(&daemon).await,
+        json!({ "theme": "dark", "board_view": "classic", "columns": {} })
+    );
 
     let invalid = put_preferences(&daemon, &json!({ "theme": "neon" })).await;
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn board_view_updates_are_independent_and_invalid_updates_are_atomic() {
+    let daemon = Daemon::new();
+    let styles = json!({ "dev": { "icon": "code", "color": "blue" } });
+    put_preferences(&daemon, &json!({ "theme": "dark", "columns": styles })).await;
+
+    let saved = put_preferences(&daemon, &json!({ "board_view": "reactor" })).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let expected = json!({ "theme": "dark", "board_view": "reactor", "columns": styles });
+    assert_eq!(json_body(saved).await, expected);
+    assert_eq!(preferences(&daemon).await, expected);
+
+    let invalid = put_preferences(&daemon, &json!({ "theme": "light", "board_view": "unknown" })).await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(preferences(&daemon).await, expected);
+
+    put_preferences(&daemon, &json!({ "theme": "light" })).await;
+    put_preferences(&daemon, &json!({ "columns": {} })).await;
+    assert_eq!(
+        preferences(&daemon).await,
+        json!({ "theme": "light", "board_view": "reactor", "columns": {} })
+    );
+
+    put_preferences(&daemon, &json!({ "board_view": "classic" })).await;
+    assert_eq!(preferences(&daemon).await["board_view"], "classic");
+}
+
+#[tokio::test]
+async fn an_unknown_stored_board_view_falls_back_to_classic() {
+    let daemon = Daemon::new();
+    put_preferences(&daemon, &json!({ "board_view": "reactor" })).await;
+    let conn = rusqlite::Connection::open(daemon.dir.path().join("kanban.sqlite3")).unwrap();
+    let changed = conn
+        .execute("UPDATE preferences SET value = 'future' WHERE key = 'board_view'", [])
+        .unwrap();
+    assert_eq!(changed, 1);
+    assert_eq!(preferences(&daemon).await["board_view"], "classic");
 }
 
 #[tokio::test]
@@ -411,17 +459,20 @@ async fn column_styles_are_kept_replaced_and_survive_a_theme_only_update() {
 
     let saved = put_preferences(&daemon, &json!({ "theme": "light", "columns": styles })).await;
     assert_eq!(saved.status(), StatusCode::OK);
-    assert_eq!(json_body(saved).await, json!({ "theme": "light", "columns": styles }));
+    assert_eq!(
+        json_body(saved).await,
+        json!({ "theme": "light", "board_view": "classic", "columns": styles })
+    );
     assert_eq!(
         preferences(&daemon).await,
-        json!({ "theme": "light", "columns": styles })
+        json!({ "theme": "light", "board_view": "classic", "columns": styles })
     );
 
     // A theme-only update keeps the columns.
     put_preferences(&daemon, &json!({ "theme": "dark" })).await;
     assert_eq!(
         preferences(&daemon).await,
-        json!({ "theme": "dark", "columns": styles })
+        json!({ "theme": "dark", "board_view": "classic", "columns": styles })
     );
 
     // Columns, when present, replace the whole map; an empty map resets every column.
@@ -429,11 +480,14 @@ async fn column_styles_are_kept_replaced_and_survive_a_theme_only_update() {
     put_preferences(&daemon, &json!({ "theme": "dark", "columns": replaced })).await;
     assert_eq!(
         preferences(&daemon).await,
-        json!({ "theme": "dark", "columns": replaced })
+        json!({ "theme": "dark", "board_view": "classic", "columns": replaced })
     );
 
     put_preferences(&daemon, &json!({ "theme": "dark", "columns": {} })).await;
-    assert_eq!(preferences(&daemon).await, json!({ "theme": "dark", "columns": {} }));
+    assert_eq!(
+        preferences(&daemon).await,
+        json!({ "theme": "dark", "board_view": "classic", "columns": {} })
+    );
 }
 
 #[tokio::test]
@@ -456,7 +510,10 @@ async fn a_bad_column_style_is_refused_and_changes_nothing() {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{columns}");
     }
 
-    assert_eq!(preferences(&daemon).await, json!({ "theme": "dark", "columns": good }));
+    assert_eq!(
+        preferences(&daemon).await,
+        json!({ "theme": "dark", "board_view": "classic", "columns": good })
+    );
 }
 
 #[tokio::test]
@@ -473,7 +530,10 @@ async fn a_stored_column_style_that_is_no_longer_valid_is_dropped_on_read() {
     )
     .unwrap();
 
-    assert_eq!(preferences(&daemon).await, json!({ "theme": "dark", "columns": good }));
+    assert_eq!(
+        preferences(&daemon).await,
+        json!({ "theme": "dark", "board_view": "classic", "columns": good })
+    );
 }
 
 async fn post_comment(daemon: &Daemon, ticket: i64, body: &Value) -> axum::http::Response<axum::body::Body> {
