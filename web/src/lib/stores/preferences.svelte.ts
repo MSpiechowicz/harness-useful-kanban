@@ -42,6 +42,7 @@ class PreferencesStore {
 
     this.theme = preferences.theme;
     this.boardView = isBoardView(preferences.board_view) ? preferences.board_view : 'classic';
+    this.confirmedBoardView = this.boardView;
     writeCachedBoardView(this.boardView);
     this.columns = preferences.columns ?? {};
     this.confirmedColumns = this.columns;
@@ -77,24 +78,56 @@ class PreferencesStore {
     }
   }
 
-  /** Switches the board view at once and saves only it; a failed save puts the previous view back. */
-  async setBoardView(view: BoardView): Promise<void> {
-    const previous = this.boardView;
+  /** The view the server last confirmed: what a failed save falls back to. */
+  private confirmedBoardView: BoardView = this.boardView;
+  /** The view saves in flight, chained so the server receives them in the order they were made. */
+  private viewSaves: Promise<void> = Promise.resolve();
+  private latestViewSave = 0;
+  private pendingViewSaves = 0;
 
-    if (view === previous) {
-      return;
+  /**
+   * Switches the board view at once and saves only it. Saves run in order and only the newest decides what is shown
+   * when it settles: a failure falls back to the last confirmed view, never over a later choice.
+   */
+  setBoardView(view: BoardView): Promise<void> {
+    if (view === this.boardView) {
+      return this.viewSaves;
     }
+
+    if (this.pendingViewSaves === 0) {
+      this.confirmedBoardView = this.boardView;
+    }
+
+    const save = ++this.latestViewSave;
+
+    this.pendingViewSaves++;
 
     this.error = null;
     this.boardView = view;
     writeCachedBoardView(view);
+    this.viewSaves = this.viewSaves.then(() => this.saveBoardView(view, save));
 
+    return this.viewSaves;
+  }
+
+  private async saveBoardView(view: BoardView, save: number): Promise<void> {
+    try {
+      await this.putBoardView(view, save);
+    } finally {
+      this.pendingViewSaves--;
+    }
+  }
+
+  private async putBoardView(view: BoardView, save: number): Promise<void> {
     try {
       await api.setPreferences({ board_view: view });
+      this.confirmedBoardView = view;
     } catch (error) {
-      this.boardView = previous;
-      writeCachedBoardView(previous);
-      this.error = error instanceof Error ? error.message : 'Could not save the setting.';
+      if (save === this.latestViewSave) {
+        this.boardView = this.confirmedBoardView;
+        writeCachedBoardView(this.confirmedBoardView);
+        this.error = error instanceof Error ? error.message : 'Could not save the setting.';
+      }
     }
   }
 

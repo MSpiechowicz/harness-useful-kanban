@@ -57,6 +57,21 @@ import { projects } from '$lib/stores/projects.svelte';
 
   // The ticket whose card gets the focus once the board is showing again.
   let focusAfterBack: number | null = null;
+  // The element that had the focus when the detail opened: the card or node the user chose, not just its ticket.
+  let opener: HTMLElement | null = null;
+
+  $effect.pre(() => {
+    if (router.route.name === 'ticket') {
+      const active = document.activeElement;
+
+      if (active instanceof HTMLElement && active.closest('[data-ticket-id]') && !opener) {
+        opener = active.closest<HTMLElement>('[data-ticket-id]');
+      }
+    } else if (router.route.name === 'board' && focusAfterBack === null) {
+      opener = null;
+    }
+  });
+
 
   $effect(() => {
     if (router.route.name !== 'board' || focusAfterBack === null) {
@@ -66,7 +81,10 @@ import { projects } from '$lib/stores/projects.svelte';
     const id = focusAfterBack;
 
     focusAfterBack = null;
-    void tick().then(() => document.querySelector<HTMLElement>(`[data-ticket-id="${id}"]`)?.focus());
+    const target = opener?.isConnected ? opener : null;
+
+    opener = null;
+    void tick().then(() => (target ?? document.querySelector<HTMLElement>(`[data-ticket-id="${id}"]`))?.focus());
   });
 
   function closeDetail(): void {
