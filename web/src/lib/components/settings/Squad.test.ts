@@ -167,6 +167,25 @@ describe('Squad settings', () => {
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
   });
 
+  it('toggles CLAUDE.md from the checkbox or its label, with the checkbox on the title line', async () => {
+    stubDaemon(squadStatus());
+
+    render(Squad);
+
+    const backend = await openRole('Backend');
+    await fireEvent.click(backend.getByRole('tab', { name: 'Agent' }));
+
+    const box = backend.getByRole('checkbox', { name: 'CLAUDE.md' });
+    const before = (box as HTMLInputElement).checked;
+
+    await fireEvent.click(backend.getByText('CLAUDE.md'));
+    expect(box).toHaveProperty('checked', !before);
+
+    await fireEvent.click(box);
+    expect(box).toHaveProperty('checked', before);
+    expect(box.parentElement).toBe(backend.getByText('CLAUDE.md').parentElement);
+  });
+
   it('keeps the agent settings on their own tab', async () => {
     stubDaemon(squadStatus());
 

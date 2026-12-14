@@ -15,6 +15,7 @@
    *
    * - `inline` (default) gives the control a fixed width, for fields and selects.
    * - `value` lets the control take the rest of the row, right-aligned, for paths and other read-only values.
+   * - `check` puts a checkbox at the right end of the title line, with the description below.
    * - `stacked` puts the control under the label at full width, for text areas.
    */
   let {
@@ -27,7 +28,7 @@
   }: {
     label: string;
     description?: string;
-    layout?: 'inline' | 'value' | 'stacked';
+    layout?: 'inline' | 'value' | 'stacked' | 'check';
     /** False when the right side is a plain value: the label then does not point at a control. */
     control?: boolean;
     /** An icon before the label. */
@@ -40,6 +41,17 @@
   const labelId = `${uid}-label`;
 </script>
 
+{#if layout === 'check'}
+  <div class="flex flex-col gap-0.5 px-4 py-3">
+    <div class="flex items-center justify-between gap-6">
+      <label id={labelId} for={controlId} class="min-w-0 flex-1 cursor-pointer text-sm font-medium text-fg">{label}</label>
+      {@render children({ id: controlId, labelId })}
+    </div>
+    {#if description}
+      <p class="text-xs text-fg-3">{description}</p>
+    {/if}
+  </div>
+{:else}
 <div
   class={[
     'flex flex-col gap-2 px-4 py-3',
@@ -77,3 +89,4 @@
     {@render children({ id: controlId, labelId })}
   </div>
 </div>
+{/if}

@@ -393,9 +393,9 @@
                   {/snippet}
                 </SettingRow>
 
-                <SettingRow label="CLAUDE.md" description="Append the repository's CLAUDE.md to the prompt.">
+                <SettingRow label="CLAUDE.md" description="Append the repository's CLAUDE.md to the prompt." layout="check">
                   {#snippet children({ id })}
-                    <input {id} type="checkbox" class="block size-4 accent-accent-fill sm:ml-auto" bind:checked={draft.claude_md} />
+                    <input {id} type="checkbox" class="checkbox" bind:checked={draft.claude_md} />
                   {/snippet}
                 </SettingRow>
 
