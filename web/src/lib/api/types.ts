@@ -18,6 +18,11 @@ export type StationId = (typeof STATION_IDS)[number];
 
 export type ThemePref = 'system' | 'light' | 'dark';
 
+/** How the board is drawn: the classic columns, or a HUD view. */
+export type BoardView = 'classic' | 'reactor';
+
+export const BOARD_VIEWS: readonly BoardView[] = ['classic', 'reactor'];
+
 export type Role =
   | 'pm'
   | 'scout'
@@ -212,12 +217,15 @@ export type SignInBody = { token: string } | { username: string; password: strin
 /** `GET /api/preferences`: the theme and the per-column overrides (only columns the user changed are present). */
 export interface Preferences {
   theme: ThemePref;
+  /** Absent from a daemon older than the view switch: read as classic. */
+  board_view?: BoardView;
   columns: Record<string, ColumnStyle>;
 }
 
 /** The `PUT /api/preferences` body: `columns` left out keeps the stored ones, present replaces the whole map. */
 export interface PreferencesUpdate {
-  theme: ThemePref;
+  theme?: ThemePref;
+  board_view?: BoardView;
   columns?: Record<string, ColumnStyle>;
 }
 

@@ -1,9 +1,36 @@
 import { api } from '$lib/api/client';
-import type { ColumnStyle, ThemePref } from '$lib/api/types';
+import { BOARD_VIEWS, type BoardView, type ColumnStyle, type ThemePref } from '$lib/api/types';
 import { columnStyle } from '$lib/columnStyle';
 import { readCachedTheme, writeCachedTheme } from '$lib/design/theme.svelte';
 
+const BOARD_VIEW_CACHE_KEY = 'board-view';
+
+function isBoardView(value: unknown): value is BoardView {
+  return BOARD_VIEWS.includes(value as BoardView);
+}
+
+/** The last board view seen, kept in localStorage for the first paint; anything unknown is classic. */
+export function readCachedBoardView(): BoardView {
+  try {
+    const cached = localStorage.getItem(BOARD_VIEW_CACHE_KEY);
+
+    return isBoardView(cached) ? cached : 'classic';
+  } catch {
+    return 'classic';
+  }
+}
+
+function writeCachedBoardView(view: BoardView): void {
+  try {
+    localStorage.setItem(BOARD_VIEW_CACHE_KEY, view);
+  } catch {
+    // Storage can be blocked; the server copy still wins on the next sign-in.
+  }
+}
+
 class PreferencesStore {
+  /** The board layout; classic is the default and what an unknown value falls back to. */
+  boardView = $state<BoardView>(readCachedBoardView());
   /** Starts from the localStorage cache so the first paint is right before the server answers. */
   theme = $state<ThemePref>(readCachedTheme());
   /** The columns the user restyled, by column id; a column that is not here wears its default. */
@@ -14,6 +41,8 @@ class PreferencesStore {
     const preferences = await api.preferences();
 
     this.theme = preferences.theme;
+    this.boardView = isBoardView(preferences.board_view) ? preferences.board_view : 'classic';
+    writeCachedBoardView(this.boardView);
     this.columns = preferences.columns ?? {};
     this.confirmedColumns = this.columns;
     writeCachedTheme(preferences.theme);
@@ -44,6 +73,27 @@ class PreferencesStore {
     } catch (error) {
       this.theme = previous;
       writeCachedTheme(previous);
+      this.error = error instanceof Error ? error.message : 'Could not save the setting.';
+    }
+  }
+
+  /** Switches the board view at once and saves only it; a failed save puts the previous view back. */
+  async setBoardView(view: BoardView): Promise<void> {
+    const previous = this.boardView;
+
+    if (view === previous) {
+      return;
+    }
+
+    this.error = null;
+    this.boardView = view;
+    writeCachedBoardView(view);
+
+    try {
+      await api.setPreferences({ board_view: view });
+    } catch (error) {
+      this.boardView = previous;
+      writeCachedBoardView(previous);
       this.error = error instanceof Error ? error.message : 'Could not save the setting.';
     }
   }

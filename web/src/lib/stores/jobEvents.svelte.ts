@@ -11,6 +11,16 @@ class JobEventBus {
   epoch = $state(0);
 
   private listeners = new Map<number, Set<Listener>>();
+  private everyJob = new Set<Listener>();
+
+  /** Hears the live events of every job (a view that totals across jobs); returns a function that stops it. */
+  subscribeAll(listener: Listener): () => void {
+    this.everyJob.add(listener);
+
+    return () => {
+      this.everyJob.delete(listener);
+    };
+  }
 
   /** Returns a function that stops listening. */
   subscribe(jobId: number, listener: Listener): () => void {
@@ -29,6 +39,10 @@ class JobEventBus {
   }
 
   publish(event: JobEventNotice): void {
+    for (const listener of [...this.everyJob]) {
+      listener(event);
+    }
+
     for (const listener of this.listeners.get(event.job_id) ?? []) {
       listener(event);
     }

@@ -91,6 +91,22 @@ export class ApiClient {
     return this.request('POST', `/api/tickets/${id}/move`, { body: { station } });
   }
 
+  /** The activity log, newest first; `before` pages back. */
+  activity(before?: number, limit?: number): Promise<ActivityPage> {
+    const params = new URLSearchParams();
+
+    if (before !== undefined) {
+      params.set('before', String(before));
+    }
+    if (limit !== undefined) {
+      params.set('limit', String(limit));
+    }
+
+    const query = params.size > 0 ? `?${params}` : '';
+
+    return this.request('GET', `/api/activity${query}`);
+  }
+
   ticketActivity(id: number, before?: number): Promise<ActivityPage> {
     const query = before === undefined ? '' : `?before=${before}`;
 
