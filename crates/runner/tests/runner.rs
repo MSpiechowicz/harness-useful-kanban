@@ -127,6 +127,7 @@ fn welcome() -> Value {
 }
 
 /// A welcome from a daemon that speaks protocol 1.`minor`.
+#[cfg(unix)]
 fn welcome_minor(minor: u32) -> Value {
     json!({ "type": "welcome", "protocol": { "major": 1, "minor": minor }, "daemon_version": "0.0.0-test" })
 }
@@ -336,6 +337,7 @@ fn switchable_docker(dir: &TempDir) -> String {
 }
 
 /// The runtimes of a `hello` or `capabilities` message.
+#[cfg(unix)]
 fn runtimes(message: &Value) -> Value {
     message["capabilities"]["runtimes"].clone()
 }
