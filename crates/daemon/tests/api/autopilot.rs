@@ -115,8 +115,8 @@ async fn finish(daemon: &Daemon, id: i64, success: bool) {
 }
 
 #[tokio::test]
-async fn only_the_oldest_ticket_gets_an_intake_turn_while_the_board_is_idle() {
-    for station in ["dev", "merge", "awaiting_approval"] {
+async fn only_the_oldest_ticket_gets_an_intake_turn_when_spec_is_empty() {
+    for station in ["spec", "dev", "merge", "awaiting_approval"] {
         let d = enabled().await;
         d.create("Existing").await;
         d.state
@@ -129,7 +129,7 @@ async fn only_the_oldest_ticket_gets_an_intake_turn_while_the_board_is_idle() {
         let (one, two) = tokio::join!(tick(&d.state), tick(&d.state));
         one.unwrap();
         two.unwrap();
-        if station != "awaiting_approval" {
+        if station == "spec" {
             assert_eq!(count(&d).await, 0);
             continue;
         }
@@ -147,6 +147,16 @@ async fn only_the_oldest_ticket_gets_an_intake_turn_while_the_board_is_idle() {
                 .await
                 .is_err()
         );
+        parsed(
+            &call_as(
+                &d,
+                &pm.mcp_token,
+                "pm_move",
+                json!({"job":pm.id,"station":"spec","note":"Start planning"}),
+            )
+            .await,
+        );
+        assert_eq!(card(&d, 2).await.station, Station::Spec);
     }
 }
 

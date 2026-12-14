@@ -26,11 +26,7 @@ impl Store {
                 (),
                 |row| row.get::<i64>(0),
             )? > 0;
-            let mut intake = !intake_busy && tx.query_row(
-                "SELECT COUNT(*) FROM tickets WHERE station NOT IN ('backlog','awaiting_approval','done','cancelled')",
-                (),
-                |row| row.get::<i64>(0),
-            )? == 0;
+            let mut intake = !intake_busy && tickets::spec_empty(&tx)?;
 
             let mut events = Vec::new();
             let candidates = candidates(&tx, intake)?;

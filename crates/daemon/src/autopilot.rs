@@ -2,10 +2,8 @@
 
 use std::time::Duration;
 
-use harness_useful_kanban_protocol::{Role, Station};
 use tokio::task::JoinHandle;
 
-use crate::model::TicketSummary;
 use crate::state::AppState;
 use crate::store::StoreError;
 
@@ -44,10 +42,6 @@ pub fn spawn_autopilot(state: AppState) -> JoinHandle<()> {
             }
         }
     })
-}
-
-pub(crate) fn in_progress(card: &TicketSummary) -> bool {
-    Role::for_station(card.station).is_some() || card.station == Station::Merge
 }
 
 /// A disabled board needs only a read. Recheck the switch under the dispatch lock.

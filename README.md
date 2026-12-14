@@ -157,7 +157,7 @@ A PM agent orchestrates tickets while the board-wide **Settings → Squad → Au
 default (a board upgraded from an earlier build keeps a choice someone already made there). The daemon watches for events and queues short PM turns. The PM uses its own squad configuration and seats
 (one by default), can run alongside a worker and never edits files.
 
-- **Intake** starts on the oldest available backlog ticket when no ticket is being worked on or merged.
+- **Intake** starts on the oldest available backlog ticket when Spec is empty and no intake is queued, running or parked.
   The PM moves it to Spec, sets the spec, acceptance criteria and route, then dispatches the first role.
 - **Review** follows a completed or failed squad job. The PM reads the report and any `pass` or `changes`
   verdict, decides whether to advance or send work back to Dev, and dispatches the next role.

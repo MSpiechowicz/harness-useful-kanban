@@ -131,8 +131,8 @@ pub(super) fn move_to(
             )));
         }
 
-        if from == Station::Backlog && list(&tx, None)?.iter().any(crate::autopilot::in_progress) {
-            return Err(StoreError::Conflict("another ticket is already in progress".into()));
+        if from == Station::Backlog && !spec_empty(&tx)? {
+            return Err(StoreError::Conflict("another ticket is already in Spec".into()));
         }
     }
 
@@ -539,6 +539,14 @@ fn newest_ask(conn: &Connection, ticket_id: i64, squad_only: bool) -> Result<Opt
             .ok()
             .and_then(|event| event.get("question")?.as_str().map(str::to_owned))
     }))
+}
+
+pub(super) fn spec_empty(conn: &Connection) -> Result<bool, StoreError> {
+    Ok(
+        conn.query_row("SELECT COUNT(*) FROM tickets WHERE station='spec'", (), |row| {
+            row.get::<i64>(0)
+        })? == 0,
+    )
 }
 
 /// The tickets of `station`, or of every station, oldest first.
