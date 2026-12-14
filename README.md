@@ -268,9 +268,10 @@ to compile, lint and test a standalone crate offline in both images.
 
 ### Browser testing in Docker
 
-Both CLI images include Bun, Playwright and its matching Chromium build. Use `bun`, `playwright`
-or `chromium` directly. Node scripts can use `import { chromium } from 'playwright'` and
-`await chromium.launch()` without downloading a browser. Project dependencies take precedence,
+Both CLI images include Bun, Playwright and its matching Chromium and Firefox builds.
+Run `bun`, `playwright`, `chromium` or `firefox` directly. Firefox is on PATH at `/usr/local/bin/firefox`.
+Node scripts can use `import { chromium, firefox } from "playwright"` and launch either browser
+without downloading it. Project dependencies take precedence,
 so a different local Playwright version may require its own browser revision.
 
 Run `scripts/test-cli-browser.sh` to check both local `:latest` images offline as a non-root user.

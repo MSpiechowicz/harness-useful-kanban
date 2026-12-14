@@ -24,10 +24,11 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN npm install -g bun@1.4.5 playwright@1.66.0 \
     && mkdir /node_modules \
     && ln -s "$(npm root -g)/playwright" /node_modules/playwright \
-    && playwright install --with-deps chromium \
+    && playwright install --with-deps chromium firefox \
     && ln -s "$(node -p "require('playwright').chromium.executablePath()")" /usr/local/bin/chromium \
+    && ln -s "$(node -p "require('playwright').firefox.executablePath()")" /usr/local/bin/firefox \
     && chmod -R a+rX /opt/ms-playwright \
-    && bun --version && chromium --version \
+    && bun --version && chromium --version && firefox --version \
     && npm cache clean --force && apt-get clean \
     && find /var/lib/apt/lists -mindepth 1 -delete
 
