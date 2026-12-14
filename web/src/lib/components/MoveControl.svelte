@@ -10,9 +10,10 @@
 
   let { ticketId, current }: { ticketId: number; current: StationId } = $props();
 
-  let target: string = $state('');
   let error: string | null = $state(null);
   let busy = $state(false);
+  // The station shown: follows the ticket, and goes back to it when a move fails.
+  let selected = $derived<string>(current);
 
   const options: SelectOption[] = $derived(
     board.stations.map((station) => {
@@ -29,12 +30,9 @@
     }),
   );
 
-  const canMove = $derived(!busy && target !== '' && target !== current);
-
-  async function move(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
-
-    if (!canMove) {
+  /** Moves as soon as another station is picked: the select shows where the ticket is. */
+  async function move(target: string): Promise<void> {
+    if (busy || target === current) {
       return;
     }
 
@@ -43,20 +41,16 @@
 
     try {
       board.upsert(await api.moveTicket(ticketId, target as StationId));
-      target = '';
     } catch (failure) {
       error = failure instanceof Error ? failure.message : 'Could not move the ticket.';
+      selected = current;
     } finally {
       busy = false;
     }
   }
 </script>
 
-<form class="flex items-center gap-2" onsubmit={move}>
-  <Select class="flex-1" label="Move to" placeholder="Move to…" {options} bind:value={target} />
-
-  <button type="submit" class="btn" disabled={!canMove}>Move</button>
-</form>
+<Select label="Move to" bind:value={selected} {options} disabled={busy} onchange={move} />
 
 {#if error}
   <p role="alert" class="notice-error mt-2">{error}</p>

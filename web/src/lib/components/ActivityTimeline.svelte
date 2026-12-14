@@ -33,7 +33,7 @@
     <h2 id="timeline-heading" class="mb-3 text-sm font-semibold text-fg">Activity</h2>
 
     {#if hasMore}
-      <div class="mb-2 pl-10">
+      <div class="mb-3">
         <button type="button" class="btn btn-sm" disabled={loadingMore} onclick={onLoadMore}>Show older</button>
       </div>
     {/if}

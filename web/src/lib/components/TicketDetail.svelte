@@ -305,74 +305,65 @@
         </div>
 
         <aside aria-label="Ticket details" class="min-w-0 lg:border-l lg:border-line lg:pl-6">
-          <section aria-labelledby="status-heading" class="border-b border-line pb-4">
+          <section aria-labelledby="status-heading">
             <h2 id="status-heading" class="mb-2 text-xs font-semibold text-fg-2">Status</h2>
             <MoveControl ticketId={id} current={shown.station} />
           </section>
 
-          <section aria-labelledby="round-heading" class="border-b border-line py-4">
-            <h2 id="round-heading" class="mb-2 text-xs font-semibold text-fg-2">Round</h2>
-            <p class="text-sm {shown.round > 0 ? 'text-fg' : 'text-fg-3'}">
+          <dl class="mt-5 grid grid-cols-[96px_minmax(0,1fr)] items-center gap-y-3 border-t border-line pt-4 pb-4 text-sm">
+            <dt class="text-fg-3">Round</dt>
+            <dd class={shown.round > 0 ? 'text-fg' : 'text-fg-3'}>
               {shown.round > 0 ? `Round ${shown.round}` : 'Not started'}
-            </p>
-          </section>
+            </dd>
 
-          <section aria-labelledby="job-heading" class="border-b border-line py-4">
-            <h2 id="job-heading" class="mb-2 text-xs font-semibold text-fg-2">Current job</h2>
+            <dt class="text-fg-3">Current job</dt>
             {#if summary?.job}
               {@const style = jobStateIcon(summary.job.state)}
-              <p class="flex items-center gap-2 text-sm text-fg" data-job-state={summary.job.state}>
+              <dd class="flex min-w-0 items-center gap-1.5 text-fg" data-job-state={summary.job.state}>
                 <ColumnIcon icon={style.icon} color={style.color} />
                 <span>{ROLE_LABELS[summary.job.role]}</span>
-                <span class="text-fg-3">{STATE_LABELS[summary.job.state]}</span>
-              </p>
+                <span class="text-fg-3">· {STATE_LABELS[summary.job.state]}</span>
+              </dd>
             {:else}
-              <p class="text-sm text-fg-3">No job.</p>
+              <dd class="text-fg-3">No job.</dd>
             {/if}
-          </section>
 
-          <section aria-labelledby="pr-heading" class="border-b border-line py-4">
-            <h2 id="pr-heading" class="mb-2 text-xs font-semibold text-fg-2">Pull request</h2>
-            {#if shown.pr}
-              {#if prHref}
-                <a
-                  href={prHref}
-                  target="_blank"
-                  rel="noreferrer"
-                  class="inline-flex items-center gap-1.5 text-sm text-accent-text underline-offset-2 hover:underline"
-                >
-                  <GitPullRequest size={14} aria-hidden="true" />
-                  #{shown.pr.number}
+            <dt class="text-fg-3">Pull request</dt>
+            {#if shown.pr && prHref}
+              <dd>
+                <a href={prHref} target="_blank" rel="noreferrer"
+                  class="inline-flex items-center gap-1.5 text-accent-text underline-offset-2 hover:underline">
+                  <GitPullRequest size={14} aria-hidden="true" />#{shown.pr.number}
                 </a>
-              {:else}
-                <span class="inline-flex items-center gap-1.5 text-sm text-fg-2">
-                  <GitPullRequest size={14} aria-hidden="true" />
-                  #{shown.pr.number}
-                </span>
-              {/if}
+              </dd>
+            {:else if shown.pr}
+              <dd class="inline-flex items-center gap-1.5 text-fg-2">
+                <GitPullRequest size={14} aria-hidden="true" />#{shown.pr.number}
+              </dd>
             {:else}
-              <p class="text-sm text-fg-3">None yet.</p>
+              <dd class="text-fg-3">None yet.</dd>
             {/if}
-          </section>
 
-          {#if ticket}
-            <section aria-labelledby="route-heading" class="border-b border-line py-4">
-              <h2 id="route-heading" class="mb-2 text-xs font-semibold text-fg-2">Route</h2>
+            {#if ticket}
+              <dt class="self-start text-fg-3">Route</dt>
               {#if ticket.route.length > 0}
-                <ol class="flex flex-wrap items-center gap-1.5">
-                  {#each ticket.route as station, position (position)}
-                    <li class="chip">
-                      {board.stations.find((candidate) => candidate.id === station)?.label ?? station}
-                    </li>
-                  {/each}
-                </ol>
+                <dd class="text-fg-2">
+                  <ol class="flex flex-wrap items-center gap-x-1.5" aria-label="Route">
+                    {#each ticket.route as station, position (position)}
+                      <li class="flex items-center gap-1.5">
+                        {#if position > 0}<span class="text-fg-3" aria-hidden="true">→</span>{/if}
+                        {board.stations.find((candidate) => candidate.id === station)?.label ?? station}
+                      </li>
+                    {/each}
+                  </ol>
+                </dd>
               {:else}
-                <p class="text-sm text-fg-3">The full train.</p>
+                <dd class="text-fg-3">The full train.</dd>
               {/if}
-            </section>
-          {/if}
+            {/if}
+          </dl>
 
-          <div class="pt-4">
+          <div class="border-t border-line pt-4">
             <TicketJobs
               ticketId={id}
               station={shown.station}

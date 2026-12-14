@@ -249,14 +249,14 @@ describe('TicketDetail page', () => {
     open();
 
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('Ticket 1 #1');
-    expect(screen.getByText('Dev')).toHaveClass('chip');
+    expect(screen.getByText('Dev', { selector: '.chip' })).toBeInTheDocument();
     expect(screen.getAllByRole('link', { name: /PR #7/ })[0]).toHaveAttribute('href', 'https://forge.example/pr/7');
 
     expect((await screen.findByText('login')).tagName).toBe('STRONG');
     expect(screen.getByRole('heading', { name: 'Spec' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Acceptance' })).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: 'Not done' })).toBeDisabled();
-    expect(screen.getByRole('heading', { name: 'Route' })).toBeInTheDocument();
+    expect(screen.getByText('Route', { selector: 'dt' })).toBeInTheDocument();
   });
 
   it('shows a pull request address that is not a web address as text, not as a link', async () => {
