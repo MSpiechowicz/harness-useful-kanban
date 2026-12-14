@@ -32,16 +32,14 @@
       <button
         type="button"
         role="tab"
-        class="btn btn-ghost btn-sm"
-        class:btn-primary={mode === 'token'}
+        class="btn btn-sm {mode === 'token' ? 'btn-primary' : 'btn-ghost'}"
         aria-selected={mode === 'token'}
         onclick={() => (mode = 'token')}>Token</button
       >
       <button
         type="button"
         role="tab"
-        class="btn btn-ghost btn-sm"
-        class:btn-primary={mode === 'password'}
+        class="btn btn-sm {mode === 'password' ? 'btn-primary' : 'btn-ghost'}"
         aria-selected={mode === 'password'}
         onclick={() => (mode = 'password')}>Password</button
       >

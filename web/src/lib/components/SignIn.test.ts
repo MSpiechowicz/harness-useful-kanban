@@ -24,6 +24,18 @@ function stubFetch() {
 }
 
 describe('SignIn', () => {
+  it('highlights only the selected sign-in method', async () => {
+    render(SignIn);
+
+    for (const name of ['Token', 'Password', 'Token']) {
+      const selected = screen.getByRole('tab', { selected: true, name });
+      expect(selected).toHaveClass('btn-primary');
+      expect(selected).not.toHaveClass('btn-ghost');
+      expect(screen.getByRole('tab', { selected: false })).not.toHaveClass('btn-primary');
+      await fireEvent.click(screen.getByRole('tab', { selected: false }));
+    }
+  });
+
   it('signs in with the daemon token', async () => {
     const calls = stubFetch();
     render(SignIn);
