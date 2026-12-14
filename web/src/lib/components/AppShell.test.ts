@@ -16,7 +16,7 @@ class QuietEventSource {
   close(): void {}
 }
 
-function stubDaemon(boardStatus: number): void {
+function stubDaemon(boardStatus: number, board_view = 'classic'): void {
   vi.stubGlobal('EventSource', QuietEventSource);
   vi.stubGlobal(
     'fetch',
@@ -51,7 +51,9 @@ function stubDaemon(boardStatus: number): void {
         return jsonResponse({ items: [], next_before: null });
       }
 
-      return jsonResponse({ theme: 'system', columns: {} });
+      if (path === '/api/squad') return jsonResponse({ roles: [] });
+      if (path === '/api/queue') return jsonResponse({ waiting: [] });
+      return jsonResponse({ theme: 'system', columns: {}, board_view });
     }),
   );
 }
@@ -114,6 +116,27 @@ describe('AppShell', () => {
   });
 
   describe('ticket page', () => {
+    it('returns focus to the Reactor card that opened the detail when its diamond is also visible', async () => {
+      stubDaemon(200, 'reactor');
+      render(AppShell);
+      const card = await waitFor(() => {
+        const link = document.querySelector<HTMLAnchorElement>('#hud-focus a.card[data-ticket-id="1"]');
+        expect(link).toBeInTheDocument();
+        return link!;
+      });
+      card.focus();
+      expect(card).toHaveFocus();
+      await fireEvent.click(card);
+      await screen.findByRole('heading', { level: 1, name: /Ticket 1/ });
+      expect(document.querySelector('.reactor')).toHaveAttribute('inert');
+      expect(await screen.findByRole('textbox', { name: 'Add a comment' })).toBeInTheDocument();
+
+      await fireEvent.keyDown(window, { key: 'Escape' });
+      await waitFor(() => expect(router.route.name).toBe('board'));
+      expect(document.querySelector('.reactor')).not.toHaveAttribute('inert');
+      expect(card).toHaveFocus();
+    });
+
     async function openTicket(): Promise<void> {
       stubDaemon(200);
       window.location.hash = '#/tickets/1';

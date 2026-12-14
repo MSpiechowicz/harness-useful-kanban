@@ -138,6 +138,17 @@ describe('preferences store', () => {
       expect(localStorage.getItem('board-view')).toBe('reactor');
     });
 
+    it('rolls consecutive rejected switches back to the last server-confirmed view', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'unavailable' }, 503)));
+
+      const first = preferences.setBoardView('reactor');
+      const second = preferences.setBoardView('classic');
+      await Promise.all([first, second]);
+
+      expect(preferences.boardView).toBe('classic');
+      expect(readCachedBoardView()).toBe('classic');
+    });
+
     it('puts the previous view back when the save fails', async () => {
       vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'no' }, 500)));
 

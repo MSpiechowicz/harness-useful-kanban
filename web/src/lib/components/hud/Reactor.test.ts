@@ -1,10 +1,12 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MAX_NODES } from '$lib/hud/reactorLayout';
 import { board } from '$lib/stores/board.svelte';
 import { boardFilter } from '$lib/stores/boardFilter.svelte';
 import { preferences } from '$lib/stores/preferences.svelte';
-import { badge, job, jsonResponse, preferences as preferencesFixture, snapshot, squadStatus, ticket } from '$lib/testing/fixtures';
+import { activity, badge, job, jsonResponse, preferences as preferencesFixture, snapshot, squadStatus, ticket } from '$lib/testing/fixtures';
 
 import Reactor from './Reactor.svelte';
 import ViewSwitch from '../ViewSwitch.svelte';
@@ -48,6 +50,88 @@ afterEach(() => {
 });
 
 describe('Reactor', () => {
+  it('keeps overflow reachable through the keyboard-selected grouped column and recomputes it on filtering', async () => {
+    const crowded = Array.from({ length: MAX_NODES }, (_, i) => ticket(i + 1, 'review'));
+    const extra = ticket(100, 'security_review', { title: 'Audit' });
+    stubApi({ '/api/board': () => jsonResponse(snapshot([ticket(101), ...crowded, extra])) });
+    await board.load();
+    render(Reactor);
+
+    expect(document.querySelector('.overflow')).toHaveTextContent('+1');
+    expect(document.querySelectorAll('a.node')).toHaveLength(MAX_NODES + 1);
+    const review = screen.getByRole('button', { name: new RegExp(`^Review: ${MAX_NODES + 1} tickets`) });
+    await fireEvent.keyDown(review, { key: 'Enter' });
+    expect(review).toHaveAttribute('aria-pressed', 'true');
+    expect(document.querySelectorAll('#hud-focus a.card')).toHaveLength(MAX_NODES + 1);
+    expect(document.querySelector('a.card[data-ticket-id="100"]')).toHaveAttribute('href', '#/tickets/100');
+
+    await fireEvent.input(screen.getByLabelText(/Ask A.R.I.A./), { target: { value: 'Audit' } });
+    expect(document.querySelector('.overflow')).toBeNull();
+    expect(document.querySelectorAll('a.node')).toHaveLength(1);
+    expect(document.querySelector('a.node')).toHaveAttribute('data-ticket-id', '100');
+    expect(document.querySelectorAll('#hud-focus a.card')).toHaveLength(1);
+    expect(review).toHaveAccessibleName(/^Review: 1 ticket\./);
+  });
+
+  it.each([false, true])('handles a move and its replay once (reduced motion = %s)', async (reduce) => {
+    stubApi();
+    await board.load();
+    vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+    const { container } = render(Reactor);
+    const find = (selector: string) => container.querySelector(selector);
+    expect(find('.flight')).toBeNull();
+
+    const move = {
+      activity: activity(5, { kind: 'ticket.moved', station: 'spec', summary: 'Moved to Spec' }),
+      ticket: ticket(1, 'spec'),
+    };
+    const start = 1000;
+    vi.stubGlobal('performance', { now: () => start });
+    board.apply(move);
+    board.apply(move);
+    await tick();
+    expect(container.querySelectorAll('#hud-activity li')).toHaveLength(1);
+    expect(find('#hud-activity')).toHaveTextContent('Moved to Spec');
+    expect(find('#hud-focus a.card')).toHaveAttribute('data-ticket-id', '2');
+    expect(screen.getByRole('button', { name: /^Spec: 1 ticket\./ })).toBeInTheDocument();
+    expect(find('a.node[data-ticket-id="2"]')).toBeInTheDocument();
+
+    if (!reduce) {
+      const advance = async (ms: number) => {
+        expect(frames).toHaveLength(1);
+        frames.shift()!(start + ms);
+        await tick();
+      };
+      expect(find('a.node[data-ticket-id="1"]')).toBeNull();
+      expect(container.querySelectorAll('.flight')).toHaveLength(1);
+      expect(find('.guide')).toBeInTheDocument();
+      expect(container.querySelectorAll('.reticle-tick')).toHaveLength(4);
+      await advance(500);
+      expect(container.querySelectorAll('.shock')).toHaveLength(1);
+      await advance(1300);
+      expect(find('.comet.core')).toBeInTheDocument();
+      expect(container.querySelectorAll('.spark').length).toBeGreaterThan(20);
+      await advance(2200);
+      expect(container.querySelectorAll('.shock')).toHaveLength(2);
+      expect(find('.sector.flash')).toHaveAccessibleName(/^Spec:/);
+      await advance(3500);
+    }
+    expect(frames).toHaveLength(0);
+    expect(find('.flight')).toBeNull();
+    expect(find('.sector.flash')).toBeNull();
+    expect(find('a.node[data-ticket-id="1"]')).toBeInTheDocument();
+
+    stubApi({ '/api/board': () => jsonResponse(snapshot([ticket(1, 'done')], 6)) });
+    await board.load();
+    expect(screen.getByRole('button', { name: /^Done: 1 ticket\./ })).toBeInTheDocument();
+    expect(container.querySelectorAll('a.node')).toHaveLength(1);
+    expect(find('a.node')).toHaveAttribute('data-ticket-id', '1');
+    expect(find('.flight')).toBeNull();
+    expect(frames).toHaveLength(0);
+  });
+
   it('shows every ticket as a focusable link in its sector, with the right counts', async () => {
     stubApi();
     await board.load();
@@ -124,6 +208,25 @@ describe('Reactor', () => {
 });
 
 describe('ViewSwitch', () => {
+  it('restores the checked radio and tab stop after the server rejects the switch', async () => {
+    let finish!: (response: Response) => void;
+    const save = new Promise<Response>((resolve) => (finish = resolve));
+    vi.stubGlobal('fetch', vi.fn(() => save));
+    render(ViewSwitch);
+    const classic = screen.getByRole('radio', { name: 'Classic' });
+    const reactor = screen.getByRole('radio', { name: 'Reactor' });
+
+    await fireEvent.click(reactor);
+    expect(reactor).toBeChecked();
+    expect(reactor.tabIndex).toBe(0);
+    finish(jsonResponse({ error: 'unavailable' }, 503));
+    await waitFor(() => expect(classic).toBeChecked());
+    expect(classic.tabIndex).toBe(0);
+    expect(reactor).not.toBeChecked();
+    expect(reactor.tabIndex).toBe(-1);
+    expect(localStorage.getItem('board-view')).toBe('classic');
+  });
+
   it('is a radiogroup of Classic and Reactor, Classic checked by default', () => {
     render(ViewSwitch);
 
