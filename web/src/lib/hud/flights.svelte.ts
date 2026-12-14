@@ -21,8 +21,8 @@ export interface Flight {
 
 const MAX_FLIGHTS = 8;
 const MAX_DEBRIS = 40;
-const DEBRIS_LIFE_MS = 750;
-const FLASH_MS = 700;
+const DEBRIS_LIFE_MS = 700;
+const FLASH_MS = 1100;
 
 /** Whether the user asked the system for less motion: a move then jumps instead of flying. */
 export function reducedMotion(): boolean {
@@ -112,15 +112,9 @@ export class FlightEngine {
       if (frame.phase === 'flight' && debris.length < MAX_DEBRIS) {
         const at = this.at(flight, frame.along);
 
-        for (let i = 0; i < 2; i += 1) {
-          debris.push({
-            x: at.x,
-            y: at.y,
-            vx: (Math.random() - 0.5) * 60,
-            vy: (Math.random() - 0.5) * 60,
-            born: now,
-            size: 1 + Math.random() * 1.8,
-          });
+        // As the mockup: most frames shed one speck that drifts up to 15 units away and fades.
+        if (Math.random() < 0.6 && frame.progress < 0.9) {
+          debris.push({ x: at.x, y: at.y, vx: (Math.random() - 0.5) * 30, vy: (Math.random() - 0.5) * 30, born: now, size: 1.4 });
         }
       }
 

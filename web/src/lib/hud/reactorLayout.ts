@@ -7,25 +7,24 @@ import { BOARD_COLUMNS } from '$lib/columns';
  */
 export const VIEW_SIZE = 1000;
 export const CENTER = { x: 500, y: 500 };
-export const R_INNER = 250;
-export const R_OUTER = 400;
+/** The sector band: a thin ring near the rim, around a large core (the approved mockup's geometry). */
+export const R_INNER = 318;
+export const R_OUTER = 410;
 /** The distance between two node centres along a row, so two diamonds never touch. */
 export const NODE_PITCH = 30;
-/** The widest angular step between two neighbours: a sparse sector keeps its nodes together, mid-sector. */
-const MAX_STEP_DEG = 9;
 /** Of a sector's angle, the part nodes may use; the rest is padding against the sector walls. */
-const USABLE_DEG = 34;
+const USABLE_DEG = 29.8;
 /** The gap between two sectors. */
-export const SECTOR_GAP_DEG = 2;
+export const SECTOR_GAP_DEG = 2.2;
 
 /** One row up to this many tickets, two rows up to `TWO_ROW_MAX`, then three; past the capacity the rest is `+N`. */
 export const ONE_ROW_MAX = 5;
 export const TWO_ROW_MAX = 12;
 
 const ROW_RADII: Record<1 | 2 | 3, number[]> = {
-  1: [325],
-  2: [288, 362],
-  3: [272, 325, 378],
+  1: [364],
+  2: [344, 384],
+  3: [334, 364, 394],
 };
 
 export interface Point {
@@ -118,7 +117,8 @@ export function layoutSector(index: number, ids: number[]): SectorLayout {
 
   radii.forEach((radius, row) => {
     const inRow = sizes[row];
-    const step = Math.min(MAX_STEP_DEG, USABLE_DEG / Math.max(inRow, 1));
+    // Spread evenly over the usable angle, as the mockup does: each node mid-way in its share of the sector.
+    const step = USABLE_DEG / Math.max(inRow, 1);
 
     for (let slot = 0; slot < inRow; slot += 1) {
       const angle = mid + (slot - (inRow - 1) / 2) * step;
@@ -165,7 +165,7 @@ export function slotsById(sectors: SectorLayout[]): Map<number, NodeSlot & { sec
 }
 
 /** The SVG path of a ring sector (an annular wedge) between two radii. */
-export function sectorPath(start: number, end: number, inner = R_INNER - 22, outer = R_OUTER + 22): string {
+export function sectorPath(start: number, end: number, inner = R_INNER, outer = R_OUTER): string {
   const a = polar(outer, start);
   const b = polar(outer, end);
   const c = polar(inner, end);
@@ -180,8 +180,10 @@ export function sectorPath(start: number, end: number, inner = R_INNER - 22, out
  * The path text follows for a sector's label: along the outer edge, left to right for the upper half and flipped for
  * the lower half so the text is never upside down.
  */
-export function labelPath(start: number, end: number, mid: number, radius = R_OUTER + 40): string {
+export function labelPath(start: number, end: number, mid: number): string {
   const upper = Math.cos((mid * Math.PI) / 180) >= 0;
+  // A flipped label hangs inward from its baseline, so its baseline sits further out.
+  const radius = upper ? R_OUTER + 14 : R_OUTER + 26;
   const [from, to] = upper ? [start, end] : [end, start];
   const a = polar(radius, from);
   const b = polar(radius, to);
@@ -198,13 +200,13 @@ export interface Arc {
 }
 
 /** The flight path between two slots: a quadratic curve whose control point is the midpoint pulled toward the core. */
-export function arcBetween(from: Point, to: Point, pull = 0.55): Arc {
+export function arcBetween(from: Point, to: Point, pull = 0.65): Arc {
   const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
 
   return {
     from,
     to,
-    control: { x: mid.x + (CENTER.x - mid.x) * pull * 1.6, y: mid.y + (CENTER.y - mid.y) * pull * 1.6 },
+    control: { x: mid.x + (CENTER.x - mid.x) * pull, y: mid.y + (CENTER.y - mid.y) * pull },
   };
 }
 
@@ -247,7 +249,8 @@ export function easeOut(t: number): number {
 export const LOCK_MS = 380;
 export const LIFT_MS = 240;
 export const FLIGHT_MS = 1350;
-export const LAND_MS = 520;
+/** Long enough for the mockup's two landing bursts (the second starts 140 ms in) to play out. */
+export const LAND_MS = 900;
 export const TOTAL_MS = LOCK_MS + LIFT_MS + FLIGHT_MS + LAND_MS;
 
 export type FlightPhase = 'lock' | 'lift' | 'flight' | 'land' | 'done';
@@ -281,15 +284,18 @@ export function flightFrame(elapsed: number): FlightFrame {
   return { phase: 'done', progress: 1, along: 1 };
 }
 
-export type NodeTone = 'running' | 'queued' | 'waiting' | 'failed' | 'dim' | 'idle';
+export type NodeTone = 'running' | 'queued' | 'waiting' | 'failed' | 'done' | 'cancelled' | 'idle';
 
-/** How a ticket's node is drawn: awaiting approval and parked jobs wait for a human (amber), done and cancelled dim. */
+/**
+ * How a ticket's node is drawn, as in the approved mockup: a running job glows, a queued or parked one is outlined amber,
+ * a failed one red, done and cancelled tickets are dimmed (cancelled with a red cast); everything else is plain cyan.
+ */
 export function nodeTone(ticket: Pick<TicketSummary, 'station' | 'job'>): NodeTone {
-  if (ticket.station === 'done' || ticket.station === 'cancelled') {
-    return 'dim';
+  if (ticket.station === 'done') {
+    return 'done';
   }
-  if (ticket.station === 'awaiting_approval') {
-    return 'waiting';
+  if (ticket.station === 'cancelled') {
+    return 'cancelled';
   }
 
   switch (ticket.job?.state) {

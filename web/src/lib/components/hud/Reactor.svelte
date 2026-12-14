@@ -31,6 +31,23 @@
 
   const FEED_LIMIT = 40;
 
+  /**
+   * The mockup's drifting specks: 90 points rising at their own speed. Seeded, so a render is repeatable; animated in CSS
+   * so they cost no script frames.
+   */
+  const STARS = (() => {
+    let seed = 7;
+    const next = (): number => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+
+    return Array.from({ length: 90 }, () => {
+      const size = next() * 1.6 + 0.3;
+      // 0.15..0.65 px a frame at 60 fps, over a ~1000 px tall view.
+      const duration = 1000 / ((0.15 + next() * 0.5) * 60);
+
+      return { x: next() * 100, y: next() * 100, size, alpha: 0.25 + size * 0.2, duration, delay: -next() * duration };
+    });
+  })();
+
   const engine = new FlightEngine();
   const tally = new TokenTally();
 
@@ -218,6 +235,12 @@
 </script>
 
 <div class="reactor" {inert}>
+  <div class="stars" aria-hidden="true">
+    {#each STARS as star, i (i)}
+      <i style="left: {star.x}%; width: {star.size}px; height: {star.size}px; opacity: {star.alpha}; animation-duration: {star.duration}s; animation-delay: {star.delay}s; --y: {star.y}vh"></i>
+    {/each}
+  </div>
+  <div class="vignette" aria-hidden="true"></div>
   <header class="top">
     <div class="pill" role="status"><span class="led" class:bad={board.status !== 'live'}></span>A.R.I.A. · {streamLabel}</div>
     <div class="brand">
@@ -295,33 +318,70 @@
   .reactor {
     --hud-text: #bfeaf5;
     --hud-muted: #8fd8e8;
-    --side: clamp(228px, 21vw, 380px);
+    /* The mockup's frame: fixed side columns, a 64 px header and a 92 px dock. */
+    --lw: 290px;
+    --rw: 330px;
     position: absolute;
     inset: 0;
     display: grid;
-    grid-template-columns: var(--side) minmax(0, 1fr) var(--side);
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    gap: 0 16px;
-    padding: 10px 16px 8px;
+    grid-template-columns: var(--lw) minmax(0, 1fr) var(--rw);
+    grid-template-rows: 64px minmax(0, 1fr) 92px;
+    gap: 14px;
+    padding: 12px 16px;
     overflow: hidden;
-    background:
-      radial-gradient(ellipse at 50% 45%, #07283a 0%, #031219 60%, #020a0f 100%);
+    background: #02070d;
     color: var(--hud-text);
     font-family: var(--font-ui);
   }
+  /* Behind everything: the grid, the specks, then the vignette; over everything: faint scanlines. */
   .reactor::before {
     content: '';
     position: absolute;
     inset: 0;
     pointer-events: none;
-    background-image: linear-gradient(rgb(56 225 255 / 0.05) 1px, transparent 1px), linear-gradient(90deg, rgb(56 225 255 / 0.05) 1px, transparent 1px);
-    background-size: 48px 48px;
+    background-image: linear-gradient(rgb(51 225 255 / 0.045) 1px, transparent 1px), linear-gradient(90deg, rgb(51 225 255 / 0.045) 1px, transparent 1px);
+    background-size: 46px 46px;
+  }
+  .reactor::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 50;
+    pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgb(255 255 255 / 0.025) 0 1px, transparent 1px 3px);
+    mix-blend-mode: overlay;
+  }
+  .stars,
+  .vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .stars {
+    overflow: hidden;
+  }
+  .stars i {
+    position: absolute;
+    top: 0;
+    background: #7cf0ff;
+    animation: rise linear infinite;
+  }
+  .vignette {
+    background: radial-gradient(ellipse at center, transparent 45%, rgb(0 0 0 / 0.75));
+  }
+  @keyframes rise {
+    from {
+      transform: translateY(100vh);
+    }
+    to {
+      transform: translateY(0);
+    }
   }
   .top {
     grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: var(--side) minmax(0, 1fr) var(--side);
-    gap: 16px;
+    grid-template-columns: var(--lw) minmax(0, 1fr) var(--rw);
+    gap: 14px;
     align-items: center;
     position: relative;
   }
@@ -546,6 +606,10 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    .stars i {
+      animation: none;
+      transform: translateY(var(--y));
+    }
     .boot,
     .top,
     .dock,
@@ -554,6 +618,10 @@
     }
   }
   @media (max-width: 1180px) {
+    .reactor {
+      --lw: 240px;
+      --rw: 280px;
+    }
     .tile b {
       font-size: 13px;
     }

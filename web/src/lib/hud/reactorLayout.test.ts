@@ -144,16 +144,17 @@ describe('transition helpers', () => {
     expect(easeInOut(3)).toBe(1);
   });
 
-  it('runs lock, lift, flight, land in order for about two seconds', () => {
+  it('runs lock, lift, flight, land in order in about three seconds', () => {
     expect(flightFrame(0).phase).toBe('lock');
     expect(flightFrame(400).phase).toBe('lift');
     expect(flightFrame(700).phase).toBe('flight');
     expect(flightFrame(700).along).toBeGreaterThanOrEqual(0);
     expect(flightFrame(1900).along).toBeGreaterThan(0.9);
     expect(flightFrame(2200).phase).toBe('land');
+    expect(flightFrame(2800).phase).toBe('land');
     expect(flightFrame(TOTAL_MS).phase).toBe('done');
     expect(TOTAL_MS).toBeGreaterThan(1900);
-    expect(TOTAL_MS).toBeLessThan(2800);
+    expect(TOTAL_MS).toBeLessThan(3000);
   });
 });
 
@@ -161,10 +162,10 @@ describe('nodeTone', () => {
   it('maps job and station to a tone', () => {
     expect(nodeTone(ticket(1, 'dev', { job: badge(job(1, { state: 'running' })) }))).toBe('running');
     expect(nodeTone(ticket(1, 'dev', { job: badge(job(1, { state: 'queued' })) }))).toBe('queued');
-    expect(nodeTone(ticket(1, 'awaiting_approval'))).toBe('waiting');
+    expect(nodeTone(ticket(1, 'awaiting_approval'))).toBe('idle');
     expect(nodeTone(ticket(1, 'dev', { job: badge(job(1, { state: 'parked' })) }))).toBe('waiting');
-    expect(nodeTone(ticket(1, 'done', { job: badge(job(1, { state: 'running' })) }))).toBe('dim');
-    expect(nodeTone(ticket(1, 'cancelled'))).toBe('dim');
+    expect(nodeTone(ticket(1, 'done', { job: badge(job(1, { state: 'running' })) }))).toBe('done');
+    expect(nodeTone(ticket(1, 'cancelled'))).toBe('cancelled');
     expect(nodeTone(ticket(1, 'dev'))).toBe('idle');
   });
 });

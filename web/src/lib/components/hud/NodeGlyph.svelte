@@ -3,17 +3,33 @@
 <script lang="ts">
   import type { NodeTone } from '$lib/hud/reactorLayout';
 
-  let { tone, scale = 1, focusRing = false }: { tone: NodeTone; scale?: number; focusRing?: boolean } = $props();
+  interface Props {
+    tone: NodeTone;
+    scale?: number;
+    focusRing?: boolean;
+    /** The ticket number, shown inside the diamond. */
+    label?: string | number | null;
+    /** Force the halo on (a ticket in flight); otherwise only a running ticket glows. */
+    glow?: boolean;
+  }
+
+  let { tone, scale = 1, focusRing = false, label = null, glow = false }: Props = $props();
 </script>
 
 <!-- A diamond: the rotation sits on the rect itself and nothing animates that transform. Halos are round gradients. -->
 <g class="glyph tone-{tone}" transform="scale({scale})">
-  <circle class="halo" r="22" fill="url(#halo-{tone})" />
+  {#if glow || tone === 'running'}
+    <circle class="halo" r="24" fill="url(#halo-{tone})" />
+  {/if}
   {#if tone === 'running'}
     <circle class="ping" r="13" />
   {/if}
-  <rect class="diamond" x="-8.5" y="-8.5" width="17" height="17" rx="2" transform="rotate(45)" />
-  <circle class="dot" r="2.6" />
+  <rect class="diamond" x="-9" y="-9" width="18" height="18" transform="rotate(45)" />
+  {#if label === null}
+    <circle class="dot" r="2.6" />
+  {:else}
+    <text class="num" y="4" text-anchor="middle">{label}</text>
+  {/if}
   {#if focusRing}
     <circle class="focus-ring" r="21" />
   {/if}
@@ -23,18 +39,30 @@
   .diamond {
     fill: var(--tone-fill);
     stroke: var(--tone);
-    stroke-width: 1.6;
+    stroke-width: 1.4;
+    transition: fill 0.3s;
   }
   .dot {
     fill: var(--tone);
   }
+  .num {
+    fill: #d6f7ff;
+    font: 11px var(--font-code);
+    pointer-events: none;
+  }
   .halo {
     pointer-events: none;
+    opacity: 0.9;
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  .tone-running .halo {
+    animation: breathe 2.4s ease-in-out infinite;
   }
   .ping {
     fill: none;
     stroke: var(--tone);
-    stroke-width: 1.4;
+    opacity: 0;
     transform-box: fill-box;
     transform-origin: center;
     animation: ping 1.8s ease-out infinite;
@@ -45,45 +73,52 @@
     stroke-width: 2;
     stroke-dasharray: 4 3;
   }
+  /* The mockup's node classes: plain, .run, .q, .done and .cx. */
+  .tone-idle {
+    --tone: #33e1ff;
+    --tone-fill: #03131d;
+  }
   .tone-running {
-    --tone: #38e1ff;
-    --tone-fill: rgb(56 225 255 / 0.35);
+    --tone: #33e1ff;
+    --tone-fill: rgb(51 225 255 / 0.35);
   }
-  .tone-queued {
-    --tone: #ffb84d;
-    --tone-fill: rgb(255 184 77 / 0.2);
-  }
+  .tone-queued,
   .tone-waiting {
-    --tone: #ffb84d;
-    --tone-fill: rgb(255 184 77 / 0.32);
+    --tone: #ffb547;
+    --tone-fill: #03131d;
   }
   .tone-failed {
-    --tone: #ff7a7a;
-    --tone-fill: rgb(255 122 122 / 0.25);
+    --tone: #ff5468;
+    --tone-fill: #03131d;
   }
-  .tone-idle {
-    --tone: #6fd3e8;
-    --tone-fill: rgb(56 225 255 / 0.12);
+  .tone-done {
+    --tone: #3f7b8a;
+    --tone-fill: #031018;
   }
-  .tone-dim {
-    --tone: #4a7584;
-    --tone-fill: rgb(74 117 132 / 0.1);
-    opacity: 0.7;
+  .tone-cancelled {
+    --tone: #5a3a44;
+    --tone-fill: #03131d;
+  }
+  @keyframes breathe {
+    50% {
+      transform: scale(1.25);
+      opacity: 0.55;
+    }
   }
   @keyframes ping {
     from {
-      transform: scale(0.8);
+      transform: scale(1);
       opacity: 0.9;
     }
     to {
-      transform: scale(2.2);
+      transform: scale(2.6);
       opacity: 0;
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    .tone-running .halo,
     .ping {
       animation: none;
-      opacity: 0.5;
     }
   }
 </style>
