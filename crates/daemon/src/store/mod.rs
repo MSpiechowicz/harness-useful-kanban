@@ -1115,8 +1115,7 @@ impl Store {
         self.run(|conn, _| preferences::get(conn)).await
     }
 
-    /// Stores the theme and, when the update has them, the column styles (replacing the whole map); returns what is
-    /// stored.
+    /// Update the supplied preferences and return the full snapshot.
     pub async fn set_preferences(&self, update: PreferencesUpdate) -> Result<Preferences, StoreError> {
         self.run(move |conn, _| preferences::set(conn, update)).await
     }

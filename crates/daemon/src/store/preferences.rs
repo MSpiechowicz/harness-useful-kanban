@@ -6,9 +6,10 @@ use crate::db::{Connection, OptionalExtension, TransactionBehavior};
 use harness_useful_kanban_protocol::Station;
 
 use super::StoreError;
-use crate::model::{ColumnStyle, Preferences, PreferencesUpdate, Theme};
+use crate::model::{BoardView, ColumnStyle, Preferences, PreferencesUpdate, Theme};
 
 const THEME_KEY: &str = "theme";
+const BOARD_VIEW_KEY: &str = "board_view";
 const COLUMNS_KEY: &str = "columns";
 /// The activity retention in days, stored as text; absent means keep forever (Settings → Data).
 const RETENTION_DAYS_KEY: &str = "retention_days";
@@ -21,6 +22,11 @@ pub(super) fn get(conn: &Connection) -> Result<Preferences, StoreError> {
         .and_then(Theme::from_name)
         .unwrap_or(Theme::System);
 
+    let board_view = read(conn, BOARD_VIEW_KEY)?
+        .as_deref()
+        .and_then(BoardView::from_name)
+        .unwrap_or(BoardView::Classic);
+
     let columns = read(conn, COLUMNS_KEY)?
         .and_then(|stored| serde_json::from_str::<BTreeMap<String, ColumnStyle>>(&stored).ok())
         .unwrap_or_default()
@@ -28,14 +34,24 @@ pub(super) fn get(conn: &Connection) -> Result<Preferences, StoreError> {
         .filter(|(station, style)| station.parse::<Station>().is_ok() && style.is_valid())
         .collect();
 
-    Ok(Preferences { theme, columns })
+    Ok(Preferences {
+        theme,
+        board_view,
+        columns,
+    })
 }
 
-/// Stores the theme, and the column styles when the update has them, in one transaction; returns what is stored.
+/// Store only the supplied preferences and return the full snapshot in one transaction.
 pub(super) fn set(conn: &mut Connection, update: PreferencesUpdate) -> Result<Preferences, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-    write(&tx, THEME_KEY, update.theme.as_str())?;
+    if let Some(theme) = update.theme {
+        write(&tx, THEME_KEY, theme.as_str())?;
+    }
+
+    if let Some(view) = update.board_view {
+        write(&tx, BOARD_VIEW_KEY, view.as_str())?;
+    }
 
     if let Some(columns) = &update.columns {
         let columns =
