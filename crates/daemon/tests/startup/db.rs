@@ -141,7 +141,7 @@ fn migrations_three_and_four_add_jobs_and_job_events_to_a_version_two_database_a
     assert_eq!(kept, 1);
     assert_eq!(jobs, 0);
     assert_eq!(user_version(&conn), db::supported_version());
-    assert_eq!(db::supported_version(), 27);
+    assert_eq!(db::supported_version(), 28);
 }
 
 #[test]

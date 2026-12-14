@@ -10,6 +10,7 @@
 import { queue } from '$lib/stores/queue.svelte';
   import { ticketHref } from '$lib/stores/route.svelte';
 
+  import PrChecks from './PrChecks.svelte';
   import ColumnIcon from './ColumnIcon.svelte';
 
   interface Props {
@@ -116,6 +117,9 @@ import { queue } from '$lib/stores/queue.svelte';
             <GitPullRequest size={12} aria-hidden="true" />
             #{ticket.pr.number}
           </span>
+        {/if}
+        {#if ticket.station === 'awaiting_approval'}
+          <PrChecks {ticket} compact />
         {/if}
       {/if}
     </span>

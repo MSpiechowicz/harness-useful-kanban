@@ -327,6 +327,7 @@ export interface ProjectInfo {
   api?: string;
   /** The logins whose PR review approves a ticket; empty means any reviewer but the bot. */
   reviewers?: string[];
+  solo_approval?: boolean;
   /** The webhook secret's reference, when the `/webhooks/<forge>` endpoint is configured. */
   webhook_secret?: string;
   config_file: string | null;
@@ -349,6 +350,7 @@ export interface ProjectPayload {
   token?: string;
   api?: string;
   reviewers?: string[];
+  solo_approval?: boolean;
   webhook_secret?: string;
 }
 
@@ -477,3 +479,14 @@ export interface ApiErrorBody {
   error: string;
   message: string;
 }
+
+export interface PrStatus {
+  head: string;
+  state: 'passed' | 'failed' | 'pending' | 'none';
+  failures: { name: string; job: number | null }[];
+}
+
+export type PrAction =
+  | { action: 'approve'; head: string }
+  | { action: 'retry'; head: string; job: number }
+  | { action: 'fix'; head: string; details: string };

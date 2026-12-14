@@ -413,6 +413,20 @@ impl Session {
             Ok(false) => {}
             Err(error) => tracing::error!("cannot release job {job_id}: {error}"),
         }
+        let outcome = if let JobOutcome::Done { head, summary, .. } = &outcome
+            && let Ok(job) = self.state.store.job(job_id).await
+            && job.is_ci_fix()
+            && job.state == crate::model::JobState::Running
+        {
+            match publish_fix(&self.state, &job, head).await {
+                Ok(()) => outcome,
+                Err(message) => JobOutcome::Failed {
+                    message: cut(format!("{message}\n\n{summary}"), MAX_RESULT_BYTES),
+                },
+            }
+        } else {
+            outcome
+        };
         match self.state.store.finish_job(job_id, outcome).await {
             Ok(_) => {}
             // Cancelled in the meantime: the board already shows how it ended.
@@ -619,6 +633,32 @@ fn offer_of(capabilities: &Capabilities) -> RunnerOffer {
     }
 }
 
+/// Clone workers already pushed. Local workers leave their commit on the shared ticket branch.
+async fn publish_fix(state: &AppState, job: &Job, head: &str) -> Result<(), String> {
+    let id = job.ticket_id;
+    let (project, _) = state.project_of_ticket(id).await.map_err(|e| e.to_string())?;
+    let pr = state
+        .store
+        .pr(id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("Missing PR")?;
+    if pr.state != "open" {
+        return Err("The pull request is no longer open.".into());
+    }
+    if head == pr.head {
+        return Err("CI repair finished without a new commit.".into());
+    }
+    if project.repo.is_some() {
+        let branch = format!("kanban/{id}");
+        if crate::forge::branch_head(&project, &branch).await? != head {
+            return Err("Repair branch changed before push".into());
+        }
+        crate::forge::push_branch(&project, &branch).await?;
+    }
+    Ok(())
+}
+
 /// What the runner needs to run `job`; the error is why the job fails instead.
 async fn job_start(state: &AppState, job: &Job, mcp_token: &str) -> Result<JobStart, String> {
     // The job works in its ticket's project: a clone project has no local checkout, so the runner clones it.
@@ -690,7 +730,12 @@ async fn job_start(state: &AppState, job: &Job, mcp_token: &str) -> Result<JobSt
         branch,
         env: job.env.clone(),
         limits: job.limits,
-        mcp_token: mcp_token.to_owned(),
+        // An isolated repair is completed only after the runner has committed and pushed.
+        mcp_token: if job.is_ci_fix() {
+            String::new()
+        } else {
+            mcp_token.to_owned()
+        },
     })
 }
 

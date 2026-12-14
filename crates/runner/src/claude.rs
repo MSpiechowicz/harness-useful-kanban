@@ -44,15 +44,11 @@ const EDIT_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 /// settings would hand the job their allow rules, hooks and plugins. The login is not a setting and still works.
 const SETTING_SOURCES: &str = "";
 
-/// Turns off every customization that comes from a settings file (CLAUDE.md files, skills, plugins, hooks, MCP
-/// servers, custom agents and commands), so a job sees only the prompt the runner gives it, whatever the user or
-/// the repository has set up.
-const SAFE_MODE: &str = "--safe-mode";
-
-/// The one setting the runner sets itself, given on the command line so no file can change it: Claude Code's
-/// built-in Co-Authored-By trailer is off, so a job's commits carry only the runner's own Kanban trailers. Verified
-/// against Claude Code 2.1.337: `--settings` applies even with `--setting-sources ""`.
 const SETTINGS: &str = r#"{"attribution":{"commit":"","pr":""}}"#;
+
+/// Safe mode also disables explicitly supplied MCP servers in Claude Code 2.1.346.
+/// Keep settings sources empty and restrict customizations separately for MCP jobs.
+const MCP_SETTINGS: &str = r#"{"attribution":{"commit":"","pr":""},"disableAllHooks":true,"autoMemoryEnabled":false,"claudeMdExcludes":["**/*","/**/*"]}"#;
 
 /// Why a job's agent configuration is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -174,11 +170,13 @@ pub fn args_in(
         args.extend(disallowed);
     }
 
-    // The safe defaults, never overridden: no settings files, no customizations — and the one setting the runner
-    // sets itself (the attribution trailer off), which --settings applies on top of the empty setting sources.
     args.extend(["--setting-sources".to_owned(), SETTING_SOURCES.to_owned()]);
-    args.push(SAFE_MODE.to_owned());
-    args.extend(["--settings".to_owned(), SETTINGS.to_owned()]);
+    let (mode_flag, settings) = if start.mcp_token.is_empty() && start.agent.mcp_servers.is_empty() {
+        ("--safe-mode", SETTINGS)
+    } else {
+        ("--disable-slash-commands", MCP_SETTINGS)
+    };
+    args.extend([mode_flag.to_owned(), "--settings".to_owned(), settings.to_owned()]);
 
     // The job gets exactly the MCP servers its role configured, and no others: `--strict-mcp-config` keeps every
     // other source (the user's own, which may hold the board's token) unloaded.
@@ -374,7 +372,7 @@ fn instruction(role: Role) -> &'static str {
              a reason, then dispatch the next role. Stop at awaiting_approval for human approval. At the round \
              limit re-plan or escalate. Answer squad questions with pm_answer. On EVERY run record a pm_note \
              with the decision, why, what you await and open risks. Only for a decision truly belonging to the \
-             user, record the note first, then use task_ask and end the turn."
+             user, record the note first, then use task_ask and end the turn. If you cannot act because the board tools are unavailable, report Outcome: blocked on its own line."
         }
         Role::Scout => {
             "Read only. Research the ticket: study the repository and say what already exists, what is unclear, \
@@ -492,6 +490,11 @@ mod tests {
         let mut args = super::args(&job, &floor, &dir).unwrap();
         add_board(&mut args, &job, "http://harness-kanban-board:5555/");
 
+        assert!(!args.iter().any(|arg| arg == "--safe-mode"));
+        assert!(args.iter().any(|arg| arg == "--disable-slash-commands"));
+        assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
+        assert_eq!(after(&args, "--setting-sources"), "");
+        assert_eq!(after(&args, "--settings"), MCP_SETTINGS);
         let config: serde_json::Value = serde_json::from_str(after(&args, "--mcp-config")).unwrap();
         assert_eq!(
             config["mcpServers"][BOARD_SERVER],

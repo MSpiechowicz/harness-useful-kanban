@@ -3,6 +3,7 @@ import { connectEvents, type StreamStatus } from '$lib/api/events';
 import type { BoardStation, StreamEvent, TicketSummary } from '$lib/api/types';
 
 import { jobEvents } from './jobEvents.svelte';
+import { prChecks } from './prChecks';
 import { queue } from './queue.svelte';
 
 export interface BoardState {
@@ -124,6 +125,7 @@ class BoardStore {
     this.cursor = 0;
     this.loaded = false;
     this.status = 'connecting';
+    prChecks.clear();
     queue.reset();
   }
 

@@ -47,6 +47,8 @@ pub struct ProjectInfo {
     /// The logins whose PR review approves a ticket; empty means any reviewer but the bot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reviewers: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub solo_approval: Option<bool>,
     /// The webhook secret's reference, when the `/webhooks/<forge>` endpoint is configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_secret: Option<String>,
@@ -88,6 +90,7 @@ impl ProjectInfo {
             slug,
             token,
             api,
+            solo_approval: (name == "github").then(|| project.forge.solo_approval()),
             reviewers,
             webhook_secret,
             clone: project.clone_spec().is_some(),

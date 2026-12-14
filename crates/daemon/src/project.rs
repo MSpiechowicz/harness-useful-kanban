@@ -110,6 +110,8 @@ pub enum ProjectError {
         "`project.reviewers` must be at most {MAX_REVIEWERS} logins of 1 to {MAX_REVIEWER_CHARS} characters without whitespace, not starting with `-`"
     )]
     Reviewers,
+    #[error("Solo approval requires GitHub and an empty approvers list")]
+    SoloApproval,
 
     #[error(
         "`project.slug`, `project.token`, `project.api`, `project.reviewers` and `project.webhook_secret` need an API `project.forge` (`github`, `gitea` or `gitlab`)"
@@ -307,6 +309,11 @@ pub enum ForgeKind {
 }
 
 impl ForgeKind {
+    /// Existing GitHub projects without a saved choice inherit the same default as new ones.
+    pub fn solo_approval(&self) -> bool {
+        matches!(self, Self::GitHub(c) if c.reviewers.is_empty() && c.solo_approval.unwrap_or(true))
+    }
+
     /// True for an API forge (github, gitea, gitlab): pull requests, a poller and webhooks.
     pub fn is_api(&self) -> bool {
         !matches!(self, ForgeKind::Plain)
@@ -334,6 +341,8 @@ impl ForgeKind {
 /// The `[project]` settings of an API forge (GitHub, Gitea).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiForgeProject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_approval: Option<bool>,
     /// The forge repository as `owner/repo`.
     pub slug: String,
     /// The secret reference the forge token is resolved from, `env://NAME`; a reference, never a value (design 9).
@@ -368,6 +377,8 @@ pub const MAX_API_CHARS: usize = 2_000;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectPayload {
+    #[serde(default)]
+    solo_approval: Option<bool>,
     name: Option<String>,
     repo: Option<PathBuf>,
     base_ref: Option<String>,
@@ -436,7 +447,7 @@ impl ProjectPayload {
             return Err(ProjectError::Secrets);
         }
 
-        let forge = resolve_forge(
+        let mut forge = resolve_forge(
             self.forge,
             self.slug,
             self.token,
@@ -444,6 +455,16 @@ impl ProjectPayload {
             self.reviewers,
             self.webhook_secret,
         )?;
+
+        if let Some(enabled) = self.solo_approval {
+            match &mut forge {
+                ForgeKind::GitHub(config) if !enabled || config.reviewers.is_empty() => {
+                    config.solo_approval = Some(enabled)
+                }
+                _ if !enabled => {}
+                _ => return Err(ProjectError::SoloApproval),
+            }
+        }
 
         if plain_needs_repo && self.repo.is_none() && forge == ForgeKind::Plain {
             return Err(ProjectError::PlainNeedsRepo);
@@ -556,6 +577,7 @@ fn resolve_forge(
             };
 
             let project = ApiForgeProject {
+                solo_approval: None,
                 slug,
                 token,
                 api,
@@ -605,6 +627,7 @@ mod tests {
         Project {
             base_branch: "trunk".to_owned(),
             forge: kind(ApiForgeProject {
+                solo_approval: None,
                 slug: slug.to_owned(),
                 token: "env://FORGE_TOKEN".to_owned(),
                 api: api.to_owned(),

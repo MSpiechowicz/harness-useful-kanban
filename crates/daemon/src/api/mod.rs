@@ -8,6 +8,7 @@ mod data;
 mod error;
 mod extract;
 mod jobs;
+mod pr;
 mod preferences;
 mod project;
 mod session;
@@ -36,6 +37,7 @@ pub fn routes() -> Router<AppState> {
         .route("/board", get(tickets::board))
         .route("/tickets", get(tickets::list).post(tickets::create))
         .route("/tickets/{id}", get(tickets::show))
+        .route("/tickets/{id}/pr", get(pr::status).post(pr::act))
         .route("/tickets/{id}/move", post(tickets::move_to))
         .route("/tickets/{id}/activity", get(activity::for_ticket))
         .route("/tickets/{id}/comments", get(comments::list).post(comments::create))

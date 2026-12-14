@@ -186,6 +186,7 @@ fn gitea_daemon(repo: &Path, api: &str) -> Daemon {
     let project = Project {
         repo: Some(repo.to_owned()),
         forge: ForgeKind::Gitea(ApiForgeProject {
+            solo_approval: None,
             slug: "o/r".to_owned(),
             token: "env://TEST_GITEA_TOKEN".to_owned(),
             api: api.to_owned(),

@@ -219,6 +219,7 @@ fn gitlab_daemon(repo: &Path, api: &str) -> Daemon {
     let project = Project {
         repo: Some(repo.to_owned()),
         forge: ForgeKind::GitLab(ApiForgeProject {
+            solo_approval: None,
             slug: "group/project".to_owned(),
             token: "env://TEST_GITLAB_TOKEN".to_owned(),
             api: api.to_owned(),

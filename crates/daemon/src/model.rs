@@ -539,3 +539,9 @@ pub fn rfc3339(millis: i64) -> String {
 pub fn now_millis() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
+
+impl Job {
+    pub(crate) fn is_ci_fix(&self) -> bool {
+        self.station == Station::AwaitingApproval && self.role == Role::Backend
+    }
+}

@@ -163,8 +163,9 @@ default (a board upgraded from an earlier build keeps a choice someone already m
   verdict, decides whether to advance or send work back to Dev, and dispatches the next role.
 - **Question** wakes the PM when a worker asks for help. The PM can answer directly or ask you. Reply under
   the parked PM job in the ticket’s Jobs section to resume it.
-- **Escalation** flags a check at the round limit. If a PM turn fails, the watcher retries once. A second
-  failure leaves a stop comment. Move the ticket, answer, comment or dispatch to take over or restart work.
+- **Escalation** flags a check at the round limit. An explicit `Outcome: blocked` in a PM report counts as a failure.
+  The watcher retries a failed PM turn once. A second failure leaves a stop comment.
+  Move the ticket, answer, comment or dispatch to take over or restart work.
 
 Every finished or failed job posts a report. PM notes preserve decisions, reasons, risks and next steps for the
 next turn. A PM turn reads the ticket history and its trigger in the prompt and can refresh it with `task_get`.
@@ -196,8 +197,8 @@ type = "http"
 url = "https://mcp.example.com/mcp"
 ```
 
-The safe defaults every Claude job gets, which this config only narrows or extends: no settings files, no customizations
-(`--safe-mode`), no MCP servers beyond the role's own (`--strict-mcp-config`, so the user's own servers — which may
+The safe defaults every Claude job gets, which this config only narrows or extends: empty settings sources,
+no MCP servers beyond the board and the role's own (`--strict-mcp-config`, so the user's own servers — which may
 hold the board's token — stay unloaded), the git-only Bash allowlist for writing roles, and no Edit/Write tools for
 the read-only roles (pm, scout, planner, designer, reviewer, security_reviewer). A read-only role cannot take a permission mode or an allowlist.
 
@@ -257,6 +258,23 @@ and names it in the job's prompt as `http://harness-kanban-board:<port>/mcp` (`-
 the daemon — and the daemon still checks the job's token. It listens on `127.0.0.1` with docker's `host-gateway` on
 Docker Desktop (whose containers run in a VM), and on the docker bridge's gateway address (`172.17.0.1`, typically)
 with a plain docker engine; a host firewall that drops traffic from `docker0` to the host must allow it.
+
+### Rust tests in Docker
+
+Both CLI images include the Rust 1.98.0 toolchain from `rust-toolchain.toml`, Cargo, Clippy,
+rustfmt, build-essential, CMake, pkg-config and OpenSSL headers. Each job has a fresh Cargo
+cache, so projects with external crates need registry access. Run `scripts/test-cli-rust.sh`
+to compile, lint and test a standalone crate offline in both images.
+
+### Browser testing in Docker
+
+Both CLI images include Bun, Playwright and its matching Chromium build. Use `bun`, `playwright`
+or `chromium` directly. Node scripts can use `import { chromium } from 'playwright'` and
+`await chromium.launch()` without downloading a browser. Project dependencies take precedence,
+so a different local Playwright version may require its own browser revision.
+
+Run `scripts/test-cli-browser.sh` to check both local `:latest` images offline as a non-root user.
+It opens a page, checks a checkbox and captures a screenshot.
 
 ### The Codex image
 
@@ -402,6 +420,27 @@ reviewer on the current head commit with green checks merges the PR through the 
 merges only an already-approved PR and is a 409 otherwise. Webhooks (so approval is seen at once) come later; polling
 is the fallback. The token's value never leaves the daemon: it is sent only as the API's `Authorization` header.
 
+#### Solo approval and CI repair on GitHub
+
+**Solo approval** is on by default for new and existing GitHub projects with an empty **Approvers** list.
+Anyone with board write access can approve these projects. To turn it off, open **Settings → Projects**,
+select the project and clear **Solo approval** under **Advanced**, or seed it with `solo_approval = false`.
+Explicit opt-outs and configured approvers take precedence. With solo approval on, the board waits
+for explicit confirmation instead of merging automatically from GitHub reviews. In **Awaiting approval**,
+**Approve & merge** requires passing CI, no outstanding change requests and the same commit you reviewed.
+GitHub still enforces repository rules. A successful merge moves the ticket to **Done**.
+
+The card and ticket show checks for the current PR head. **Refresh** fetches a fresh result.
+The GitHub token needs read access to checks and commit statuses. Missing results and unavailable
+checks cannot be used for solo approval. Two actions are available for failed checks.
+
+- **Retry** asks GitHub Actions to rerun that job and its dependents. It requires Actions write access.
+- **Fix CI** reads failed GitHub Actions job logs (Actions read access), falling back to check annotations.
+  It includes short error excerpts in the backend job prompt on the existing PR branch. If the only
+  evidence is an exit code, supply the relevant error without secrets before queuing the repair. The job runs focused tests and publishes its commit to
+  the branch. The ticket stays in **Awaiting approval**, without a new PM round. A new push can
+  trigger the repository's usual GitHub workflows. Review the diff again before merging.
+
 ### Approve on Gitea, Forgejo or Codeberg (the Gitea forge)
 
 The same flow as GitHub, over the Gitea API:
@@ -450,10 +489,11 @@ the jobs the runner held ("runner disconnected"), and when the daemon starts it 
 
 The runner's allowlist of Bash git commands is a convenience, not containment: with `runtime = "process"` an agent
 runs as you, with your files; with `runtime = "docker"` it runs in a per-job container, which is the isolation. Every
-Claude job is started with `--setting-sources ""` and `--safe-mode`: no settings files (yours
-or the repository's), CLAUDE.md files, plugins, hooks, skills or MCP servers are loaded, so a job sees only the
-runner's prompt and cannot grant itself permissions or hooks by committing them. Your Claude login still works. The
-built-in Co-Authored-By trailer is switched off (`--settings`), so a job's commits carry only the runner's Kanban
+Claude job uses `--setting-sources ""` and `--strict-mcp-config`. Jobs without MCP use `--safe-mode`.
+Claude Code 2.1.346 also suppresses explicit MCP servers in safe mode, so jobs with MCP disable slash commands,
+hooks and auto-memory separately and exclude CLAUDE.md discovery. The runner can still append a requested
+CLAUDE.md as prompt text.
+The built-in Co-Authored-By trailer is switched off (`--settings`), so a job's commits carry only the runner's Kanban
 trailers. In
 `acceptEdits` a job may also write files in its worktree with shell redirections; other programs are denied. A worktree that holds uncommitted changes or a nested git repository is kept,
 not removed.

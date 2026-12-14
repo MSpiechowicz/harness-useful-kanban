@@ -247,6 +247,22 @@ async fn merge_approved_pr(
         )));
     }
 
+    if let Some(ticket) = sync_merge(state, project, forge, &pr).await? {
+        return Ok(ticket);
+    }
+    if project.forge.solo_approval() {
+        return Err(FlowError::Conflict("Use Approve & merge on the ticket".into()));
+    }
+    if state
+        .store
+        .ticket(id)
+        .await?
+        .summary
+        .job
+        .is_some_and(|job| job.state.is_open())
+    {
+        return Err(FlowError::Conflict("Wait for the current job to finish".into()));
+    }
     let decision = review_decision(forge, project, &pr).await?;
 
     match decision {
@@ -322,11 +338,60 @@ pub fn spawn_poller(state: AppState) -> tokio::task::JoinHandle<()> {
     })
 }
 
+/// A merge performed on GitHub needs no second approval or merge request.
+async fn sync_merge(
+    state: &AppState,
+    project: &Project,
+    forge: &dyn Forge,
+    row: &crate::store::PrRow,
+) -> Result<Option<Ticket>, FlowError> {
+    let Some(github) = forge.github() else { return Ok(None) };
+    let id = row.ticket_id;
+    let Some((head, commit)) = github
+        .external_merge(row.number, id, &project.base_branch)
+        .await
+        .map_err(|e| FlowError::Conflict(e.0))?
+    else {
+        return Ok(None);
+    };
+    let _guard = state.forge_lock.lock().await;
+    let ticket = state.store.ticket(id).await?;
+    if ticket.summary.station != Station::AwaitingApproval
+        || ticket.summary.job.is_some_and(|job| job.state.is_open())
+        || state.store.pr(id).await?.as_ref() != Some(row)
+    {
+        return Err(FlowError::Conflict("Ticket changed or has an active job".into()));
+    }
+    state.store.set_pr_state(id, "merged").await?;
+    state
+        .store
+        .log_forge(
+            id,
+            "forge.merged",
+            format!("PR #{} merged on GitHub as {commit}", row.number),
+            json!({"pr":row.number,"url":row.url,"head":head,"commit":commit}),
+        )
+        .await?;
+    Ok(Some(state.store.move_ticket(Actor::Daemon, id, Station::Done).await?))
+}
+
 /// One open PR: read its reviews and checks, then act — merge on approval, bounce on request-changes.
 async fn poll_pr(state: &AppState, row: &crate::store::PrRow) -> Result<(), FlowError> {
     let id = row.ticket_id;
     let (project, forge) = state.project_of_ticket(id).await?;
     let forge = forge.as_ref();
+    if sync_merge(state, &project, forge, row).await?.is_some()
+        || project.forge.solo_approval()
+        || state
+            .store
+            .ticket(id)
+            .await?
+            .summary
+            .job
+            .is_some_and(|job| job.state.is_open())
+    {
+        return Ok(());
+    }
 
     match review_decision(forge, &project, row).await? {
         ReviewDecision::Pending => Ok(()),
@@ -353,7 +418,7 @@ async fn poll_pr(state: &AppState, row: &crate::store::PrRow) -> Result<(), Flow
 }
 
 /// The review decision on the PR's current head, with the bot's login excluded.
-async fn review_decision(
+pub(crate) async fn review_decision(
     forge: &dyn Forge,
     project: &Project,
     row: &crate::store::PrRow,
@@ -411,7 +476,15 @@ async fn merge_pr(
     id: i64,
     row: &crate::store::PrRow,
 ) -> Result<Ticket, FlowError> {
-    match forge.merge(row.number, MergeMethod::Merge).await {
+    let merged = match forge.github() {
+        Some(github) => {
+            github
+                .merge_at(row.number, MergeMethod::Merge, Some(row.head.clone()))
+                .await
+        }
+        None => forge.merge(row.number, MergeMethod::Merge).await,
+    };
+    match merged {
         Ok(MergeOutcome::Merged { commit }) => {
             state.store.set_pr_state(id, "merged").await?;
 

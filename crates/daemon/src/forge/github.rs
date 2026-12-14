@@ -5,6 +5,8 @@
 //! The token is a secret reference (`env://NAME` in v0) resolved from the daemon's own environment on every call; the
 //! resolved value is sent only as the `Authorization` header and never stored or logged.
 
+pub(crate) mod ci;
+
 use std::fmt::{self, Debug};
 use std::time::Duration;
 
@@ -84,19 +86,9 @@ struct RawComment {
 }
 
 #[derive(Deserialize)]
-struct CheckRuns {
-    check_runs: Vec<CheckRun>,
-}
-
-#[derive(Deserialize)]
 pub struct CheckRun {
     pub status: String,
     pub conclusion: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct CommitStatus {
-    state: String,
 }
 
 #[derive(Deserialize)]
@@ -201,29 +193,16 @@ impl Forge for GitHub {
         })
     }
 
-    fn checks(&self, number: i64, head_sha: &str) -> BoxFuture<Result<Checks, ForgeError>> {
-        let _ = number;
-        let head_sha = head_sha.to_owned();
+    fn checks(&self, _number: i64, head_sha: &str) -> BoxFuture<Result<Checks, ForgeError>> {
+        let head = head_sha.to_owned();
         let call = self.call();
-
         Box::pin(async move {
-            // Check runs (the Checks API) and the legacy commit status, combined; a failed lookup of one of them
-            // only means there are none of that kind.
-            let runs: CheckRuns = call
-                .get(&format!(
-                    "/repos/{}/commits/{head_sha}/check-runs?per_page=100",
-                    call.slug
-                ))
-                .await
-                .unwrap_or(CheckRuns { check_runs: Vec::new() });
-            let status: CommitStatus = call
-                .get(&format!("/repos/{}/commits/{head_sha}/status", call.slug))
-                .await
-                .unwrap_or(CommitStatus {
-                    state: "success".to_owned(),
-                });
-
-            Ok(aggregate_checks(&runs.check_runs, &status.state))
+            let status = ci::checks_for_commit(&call, head).await?;
+            Ok(match status.state {
+                ci::State::Failed => Checks::Failure,
+                ci::State::Pending => Checks::Pending,
+                ci::State::Passed | ci::State::None => Checks::Success,
+            })
         })
     }
 
@@ -245,47 +224,12 @@ impl Forge for GitHub {
         })
     }
 
+    fn github(&self) -> Option<&GitHub> {
+        Some(self)
+    }
+
     fn merge(&self, number: i64, method: MergeMethod) -> BoxFuture<Result<MergeOutcome, ForgeError>> {
-        let call = self.call();
-
-        Box::pin(async move {
-            let method = match method {
-                MergeMethod::Merge => "merge",
-                MergeMethod::Squash => "squash",
-                MergeMethod::Rebase => "rebase",
-            };
-
-            let path = format!("/repos/{}/pulls/{number}/merge", call.slug);
-
-            // The merge call is allowed to fail with a status: 405/409 mean "not mergeable now", which is an
-            // outcome, not a broken call.
-            let response = call
-                .send_raw(
-                    reqwest::Method::PUT,
-                    &path,
-                    Some(&serde_json::json!({ "merge_method": method })),
-                )
-                .await?;
-
-            let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-
-            if status.is_success() {
-                let body: MergedBody = serde_json::from_str(&text).map_err(|error| {
-                    ForgeError(format!(
-                        "GitHub API PUT {path} answered a body that is not JSON: {error}"
-                    ))
-                })?;
-
-                return Ok(if body.merged {
-                    MergeOutcome::Merged { commit: body.sha }
-                } else {
-                    MergeOutcome::NotMergeable(clip(&text))
-                });
-            }
-
-            Ok(MergeOutcome::NotMergeable(format!("{status}: {}", clip(&text))))
-        })
+        self.merge_at(number, method, None)
     }
 
     fn bot_login(&self) -> BoxFuture<Result<String, ForgeError>> {
@@ -383,30 +327,78 @@ pub fn aggregate_reviews(reviews: &[Review], head_sha: &str, reviewers: &[String
 /// Combines check runs and the legacy commit status into one state: any failure loses, any unfinished run waits,
 /// otherwise (no checks at all) the PR is green.
 pub fn aggregate_checks(check_runs: &[CheckRun], status_state: &str) -> Checks {
-    const BAD: [&str; 6] = [
-        "failure",
-        "cancelled",
-        "timed_out",
-        "action_required",
-        "neutral",
-        "stale",
-    ];
-
-    for run in check_runs {
-        if run.status == "completed" && run.conclusion.as_deref().is_some_and(|c| BAD.contains(&c)) {
-            return Checks::Failure;
-        }
-    }
-
     if matches!(status_state, "failure" | "error") {
         return Checks::Failure;
     }
-
-    if check_runs.iter().any(|run| run.status != "completed") || status_state == "pending" {
-        return Checks::Pending;
+    let mut pending = status_state == "pending";
+    for run in check_runs {
+        match run.outcome() {
+            Checks::Failure => return Checks::Failure,
+            Checks::Pending => pending = true,
+            Checks::Success => {}
+        }
     }
+    if pending { Checks::Pending } else { Checks::Success }
+}
 
-    Checks::Success
+impl CheckRun {
+    fn outcome(&self) -> Checks {
+        if self.status != "completed" {
+            Checks::Pending
+        } else if matches!(self.conclusion.as_deref(), Some("success" | "skipped")) {
+            Checks::Success
+        } else {
+            Checks::Failure
+        }
+    }
+}
+
+impl GitHub {
+    pub(crate) fn merge_at(
+        &self,
+        number: i64,
+        method: MergeMethod,
+        head: Option<String>,
+    ) -> BoxFuture<Result<MergeOutcome, ForgeError>> {
+        let call = self.call();
+
+        Box::pin(async move {
+            let method = match method {
+                MergeMethod::Merge => "merge",
+                MergeMethod::Squash => "squash",
+                MergeMethod::Rebase => "rebase",
+            };
+
+            let path = format!("/repos/{}/pulls/{number}/merge", call.slug);
+
+            // The merge call is allowed to fail with a status: 405/409 mean "not mergeable now", which is an
+            // outcome, not a broken call.
+            let mut payload = serde_json::json!({ "merge_method": method });
+            if let Some(sha) = head {
+                payload["sha"] = sha.into();
+            }
+            let response = call.send_raw(reqwest::Method::PUT, &path, Some(&payload)).await?;
+
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+
+            if status.is_success() {
+                let body: MergedBody = serde_json::from_str(&text).map_err(|error| {
+                    ForgeError(format!(
+                        "GitHub API PUT {path} answered a body that is not JSON: {error}"
+                    ))
+                })?;
+
+                return Ok(if body.merged {
+                    MergeOutcome::Merged { commit: body.sha }
+                } else {
+                    MergeOutcome::NotMergeable(clip(&text))
+                });
+            }
+
+            Ok(MergeOutcome::NotMergeable(format!("{status}: {}", clip(&text))))
+        })
+    }
 }
 
 #[cfg(test)]

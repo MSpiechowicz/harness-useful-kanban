@@ -420,6 +420,7 @@ fn the_github_and_gitea_forges_are_read_with_their_settings() {
     assert_eq!(
         github.project.forge,
         ForgeKind::GitHub(ApiForgeProject {
+            solo_approval: None,
             slug: "me/app".to_owned(),
             token: "env://GITHUB_TOKEN".to_owned(),
             api: "https://api.github.com".to_owned(),
@@ -435,6 +436,7 @@ fn the_github_and_gitea_forges_are_read_with_their_settings() {
     assert_eq!(
         gitea.project.forge,
         ForgeKind::Gitea(ApiForgeProject {
+            solo_approval: None,
             slug: "me/app".to_owned(),
             token: "env://GITEA_TOKEN".to_owned(),
             api: "https://codeberg.org/api/v1".to_owned(),
@@ -449,6 +451,7 @@ fn the_github_and_gitea_forges_are_read_with_their_settings() {
     assert_eq!(
         gitlab.project.forge,
         ForgeKind::GitLab(ApiForgeProject {
+            solo_approval: None,
             slug: "group/sub/app".to_owned(),
             token: "env://GITLAB_TOKEN".to_owned(),
             api: "https://gitlab.com/api/v4".to_owned(),

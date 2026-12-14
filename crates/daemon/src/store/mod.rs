@@ -645,6 +645,29 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn fix_ci(&self, pr: PrRow, prompt: String) -> Result<Job, StoreError> {
+        self.run(move |conn, hub| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let ticket = pr.ticket_id;
+            let stored = prs::get(&tx, ticket)?.ok_or(StoreError::NotFound)?;
+            if stored.state != "open" || stored.number != pr.number {
+                return Err(StoreError::Conflict("PR changed before repair".into()));
+            }
+            prs::open(&tx, ticket, pr.number, &pr.url, &pr.head, now_millis())?;
+            let mut squad = Squad::load(&tx)?;
+            let agent = &mut squad.backend.agent;
+            agent.prompt = Some(format!("{}\n{prompt}", agent.prompt.as_deref().unwrap_or_default()));
+            agent
+                .validate(Role::Backend)
+                .map_err(|e| StoreError::Conflict(e.to_string()))?;
+            let queued = jobs::enqueue(&tx, &squad, Actor::User, ticket, jobs::Dispatch::FixCi, now_millis())?;
+            tx.commit()?;
+            publish(hub, queued.event);
+            Ok(queued.job)
+        })
+        .await
+    }
+
     /// Cancels a queued or running job, freeing its seat. A job cancelled already is returned as it is and logs
     /// nothing; one that is done or failed is a [`StoreError::Conflict`].
     pub async fn cancel_job(&self, actor: Actor, id: i64) -> Result<Job, StoreError> {

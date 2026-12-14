@@ -18,6 +18,7 @@
   import { formatRelative, mergeActivity } from '$lib/timeline';
 
   import ActivityTimeline from './ActivityTimeline.svelte';
+  import PrChecks from './PrChecks.svelte';
   import ColumnIcon from './ColumnIcon.svelte';
   import CommentComposer from './CommentComposer.svelte';
   import Markdown from './Markdown.svelte';
@@ -309,6 +310,12 @@
             <h2 id="status-heading" class="mb-2 text-xs font-semibold text-fg-2">Status</h2>
             <MoveControl ticketId={id} current={shown.station} />
           </section>
+
+          {#if shown.pr && shown.station === 'awaiting_approval'}
+            {#key id}
+              <PrChecks ticket={shown} />
+            {/key}
+          {/if}
 
           <dl class="mt-5 grid grid-cols-[96px_minmax(0,1fr)] items-center gap-y-3 border-t border-line pt-4 pb-4 text-sm">
             <dt class="text-fg-3">Round</dt>

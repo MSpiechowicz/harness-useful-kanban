@@ -5,10 +5,12 @@
 # The runner starts the container as its own uid:gid with an empty HOME, so everything here must work for any user:
 # the CLI is world-readable, and the entrypoint gives an unknown uid a passwd line.
 
+# Match rust-toolchain.toml. Copy the native toolchain without per-user rustup proxies.
+FROM rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27 AS rust
+RUN rustup component add clippy rustfmt && mv "$(rustc --print sysroot)" /opt/rust
+
 # node 24 on Debian trixie (git 2.47), pinned by digest.
 FROM node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7
-
-ARG CLAUDE_CODE_VERSION=2.1.346
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -16,10 +18,37 @@ RUN apt-get update \
     && apt-get clean \
     && find /var/lib/apt/lists -mindepth 1 -delete
 
+# Shared, read-only browser binaries work with the runner's empty per-job HOME.
+# /node_modules is the fallback for both ESM and CommonJS below any worktree.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN npm install -g bun@1.4.5 playwright@1.66.0 \
+    && mkdir /node_modules \
+    && ln -s "$(npm root -g)/playwright" /node_modules/playwright \
+    && playwright install --with-deps chromium \
+    && ln -s "$(node -p "require('playwright').chromium.executablePath()")" /usr/local/bin/chromium \
+    && chmod -R a+rX /opt/ms-playwright \
+    && bun --version && chromium --version \
+    && npm cache clean --force && apt-get clean \
+    && find /var/lib/apt/lists -mindepth 1 -delete
+
+# Compiler and linker for Rust crates with native dependencies. Cargo caches stay in the job HOME.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev cmake \
+    && apt-get clean && find /var/lib/apt/lists -mindepth 1 -delete
+COPY --from=rust /opt/rust /opt/rust
+ENV PATH="/opt/rust/bin:${PATH}"
+RUN cargo --version && rustc --version && cargo clippy --version && cargo fmt --version
+
+ARG CLAUDE_CODE_VERSION=2.1.346
+
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force \
     && chmod -R a+rX "$(npm root -g)/@anthropic-ai" \
     && claude --version
+
+# Debian login shells reset PATH. Codex invokes bash -lc for agent commands.
+RUN ln -s /opt/rust/bin/* /usr/local/bin/ && bash -lc 'cargo clippy --version'
+LABEL io.harness-useful.rust-version="1.98.0"
 
 # A uid the image does not know gets a passwd line from the entrypoint; the file is writable for that.
 RUN chmod 0666 /etc/passwd

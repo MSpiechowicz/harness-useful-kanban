@@ -188,6 +188,47 @@ async fn every_ended_squad_job_gets_one_report_and_one_review_even_after_the_pm_
 }
 
 #[tokio::test]
+async fn blocked_pm_reports_fail_and_retry_once() {
+    let d = enabled().await;
+    d.create("Needs tools").await;
+    for _ in 0..2 {
+        tick(&d.state).await.unwrap();
+        let pm = claim(&d).await;
+        let outcome = JobOutcome::Done {
+            summary: "Cannot connect.\n**Outcome:** blocked\n\nEvidence".into(),
+            head: "abc".into(),
+            usage: None,
+        };
+        let job = d.state.store.finish_job(pm.id, outcome).await.unwrap();
+        assert_eq!(job.state, JobState::Failed);
+    }
+    tick(&d.state).await.unwrap();
+    assert_eq!(count(&d).await, 2);
+    assert_eq!(d.state.store.comments(1, None, 10).await.unwrap().items.len(), 3);
+}
+
+#[tokio::test]
+async fn recover_only_legacy_blocked_backlog_reports_once() {
+    let d = enabled().await;
+    d.create("Completed PM turn").await;
+    d.create("Legacy blocked PM turn").await;
+    for _ in 0..2 {
+        tick(&d.state).await.unwrap();
+        finish(&d, claim(&d).await.id, true).await;
+    }
+    let db = harness_useful_kanban::db::open(&d.dir.path().join("kanban.sqlite3")).unwrap();
+    db.execute("UPDATE jobs SET result='**Outcome:** blocked' WHERE id=2", ())
+        .unwrap();
+    tick(&d.state).await.unwrap();
+    let pm = claim(&d).await;
+    assert_eq!(pm.ticket_id, 2);
+    assert_eq!(pm.trigger.as_deref(), Some("intake"));
+    finish(&d, pm.id, true).await;
+    tick(&d.state).await.unwrap();
+    assert_eq!(count(&d).await, 3);
+}
+
+#[tokio::test]
 async fn a_second_failed_turn_stops_once_until_a_human_comments() {
     let d = enabled().await;
     d.create("Needs help").await;

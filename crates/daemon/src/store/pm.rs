@@ -86,7 +86,7 @@ impl Store {
                         subject: Some(job),
                         retry_of: None,
                     }
-                } else if intake && candidate.backlog {
+                } else if intake && candidate.backlog && candidate.needs_intake {
                     Wake {
                         trigger: "intake",
                         subject: None,
@@ -108,8 +108,7 @@ impl Store {
                     &squad,
                     Actor::Autopilot,
                     id,
-                    Some(Role::Pm),
-                    Some(wake),
+                    jobs::Dispatch::Pm(wake),
                     now_millis(),
                 )?;
                 events.extend(queued.event);
@@ -142,6 +141,7 @@ struct Candidate {
     question: Option<i64>,
     ended: Option<i64>,
     backlog: bool,
+    needs_intake: bool,
 }
 
 /// One query finds the outstanding subjects without loading every card or its job configuration.
@@ -150,14 +150,16 @@ fn candidates(conn: &Connection, intake: bool) -> Result<Vec<Candidate>, StoreEr
     let mut statement = conn.prepare(
         "WITH pending AS (
             SELECT t.id, t.station, t.pm_reset, p.id AS pm,
+                CASE WHEN t.station='backlog' AND p.station='backlog' AND p.state='done'
+                    THEN p.result END AS prior_report,
                 CASE WHEN p.state='failed' AND (p.id>t.pm_reset OR
                     (p.station=t.station AND NOT EXISTS
                        (SELECT 1 FROM jobs s WHERE s.ticket_id=t.id AND s.id>p.id AND s.role<>'pm')))
                     THEN p.id END AS failed,
                 (SELECT MAX(e.id) FROM jobs j JOIN job_events e ON j.id=e.job_id
-                 WHERE j.ticket_id=t.id AND j.role<>'pm' AND j.state='parked' AND e.kind='ask') AS question,
+                 WHERE j.ticket_id=t.id AND j.role<>'pm' AND j.station<>'awaiting_approval' AND j.state='parked' AND e.kind='ask') AS question,
                 (SELECT MIN(j.id) FROM jobs j WHERE j.ticket_id=t.id AND j.role<>'pm'
-                 AND j.state IN ('done','failed') AND NOT EXISTS
+                 AND j.station<>'awaiting_approval' AND j.state IN ('done','failed') AND NOT EXISTS
                    (SELECT 1 FROM jobs r WHERE r.ticket_id=t.id AND r.trigger IN ('review','escalation')
                     AND r.subject=j.id)) AS ended
             FROM tickets t LEFT JOIN jobs p ON p.id=(
@@ -167,14 +169,18 @@ fn candidates(conn: &Connection, intake: bool) -> Result<Vec<Candidate>, StoreEr
         )
         SELECT id,failed,pm_reset,
             CASE WHEN NOT EXISTS (SELECT 1 FROM jobs r WHERE r.ticket_id=pending.id
-                AND r.trigger='question' AND r.subject=pending.question) THEN question END,ended,station
+                AND r.trigger='question' AND r.subject=pending.question) THEN question END,ended,station,pm,prior_report
         FROM pending WHERE failed IS NOT NULL OR question IS NOT NULL OR ended IS NOT NULL
-            OR (station='backlog' AND pm IS NULL AND CAST(?1 AS BIGINT)=1)
+            OR (station='backlog' AND (pm IS NULL OR prior_report IS NOT NULL) AND CAST(?1 AS BIGINT)=1)
         ORDER BY id",
     )?;
     let rows = statement.query_map([i64::from(intake)], |row| {
         Ok(Candidate {
             backlog: row.get::<String>(5)? == "backlog",
+            // Older runners recorded blocked PM turns as done. Recover only explicit
+            // blocked handoffs, without rewriting the audit trail or replaying successes.
+            needs_intake: row.get::<Option<i64>>(6)?.is_none()
+                || row.get::<Option<String>>(7)?.as_deref().is_some_and(jobs::pm_blocked),
             ticket: row.get(0)?,
             failed: row.get(1)?,
             reset: row.get(2)?,

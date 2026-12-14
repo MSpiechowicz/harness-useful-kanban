@@ -283,6 +283,19 @@ describe('Projects settings', () => {
     expect(projects.list.map((item) => item.name)).toEqual(['app2', 'widgets']);
   });
 
+  it('defaults existing GitHub projects to solo approval and saves an explicit opt-out', async () => {
+    const solo = { ...CLONE, reviewers: [] };
+    const calls = stubFetch([solo], () => jsonResponse({ ...solo, solo_approval: false }));
+    render(Projects);
+    await openAdvanced();
+    const checkbox = await screen.findByLabelText('Solo approval');
+    expect(checkbox).toBeChecked();
+    await fireEvent.click(checkbox);
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls[0]?.body).toMatchObject({ solo_approval: false }));
+    expect(screen.getByLabelText('Solo approval')).not.toBeChecked();
+  });
+
   it('sends the forge keys only for an API forge', async () => {
     const calls = stubFetch([CLONE], () => jsonResponse(CLONE));
 
@@ -423,6 +436,7 @@ describe('Projects settings', () => {
       slug: 'acme/widgets',
       token: TOKEN_REF,
       reviewers: [],
+      solo_approval: true,
     });
     expect(await screen.findByRole('button', { name: 'Project: widgets' })).toBeInTheDocument();
     expect((await openPicker()).getByRole('option', { name: /widgets/ })).toHaveTextContent('cloned by runner');
@@ -600,6 +614,7 @@ describe('Projects settings: folder detection and the Advanced section', () => {
         token: TOKEN_REF,
         api: 'https://github.example.com/api/v3',
         reviewers: [],
+        solo_approval: true,
       },
     });
   });

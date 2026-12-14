@@ -28,6 +28,11 @@ pub(crate) const HEAD_SHA: &str = "ffffffffffffffffffffffffffffffffffffffff";
 pub(crate) struct MockGh {
     pub reviews: Vec<Value>,
     pub check_runs: Vec<Value>,
+    pub head: Option<String>,
+    pub closed: Option<bool>,
+    pub retries: usize,
+    pub job_log: String,
+    pub no_status: bool,
     pub status: String,
     pub comments: Vec<Value>,
     pub merge_status: u16,
@@ -81,6 +86,18 @@ pub(crate) async fn mock_github() -> (String, Shared) {
         )
     }
 
+    async fn pull(AxumState(shared): AxumState<Shared>) -> Json<Value> {
+        let mock = shared.lock().unwrap();
+        Json(
+            json!({"state":if mock.closed.is_some() {"closed"} else {"open"},"merged":mock.closed,"merge_commit_sha":"a".repeat(40),"head":{"ref":"kanban/1","sha":mock.head.as_deref().unwrap_or(HEAD_SHA)},"base":{"ref":"main","sha":HEAD_SHA}}),
+        )
+    }
+
+    async fn retry(AxumState(shared): AxumState<Shared>) -> StatusCode {
+        shared.lock().unwrap().retries += 1;
+        StatusCode::CREATED
+    }
+
     async fn reviews(AxumState(shared): AxumState<Shared>, headers: axum::http::HeaderMap) -> Json<Value> {
         record_auth(&shared, &headers);
 
@@ -94,7 +111,8 @@ pub(crate) async fn mock_github() -> (String, Shared) {
     }
 
     async fn status(AxumState(shared): AxumState<Shared>, _headers: axum::http::HeaderMap) -> Json<Value> {
-        Json(json!({ "state": shared.lock().unwrap().status.clone(), "statuses": [] }))
+        let mock = shared.lock().unwrap();
+        Json(json!({ "state": mock.status, "total_count":usize::from(!mock.no_status),"statuses":[] }))
     }
 
     async fn comments(AxumState(shared): AxumState<Shared>, _headers: axum::http::HeaderMap) -> Json<Value> {
@@ -133,6 +151,22 @@ pub(crate) async fn mock_github() -> (String, Shared) {
     let app = Router::new()
         .route("/user", get(user))
         .route("/repos/o/r/pulls", post(open_pr))
+        .route("/repos/o/r/pulls/{n}", get(pull))
+        .route("/repos/o/r/actions/jobs/42/rerun", post(retry))
+        .route(
+            "/repos/o/r/actions/jobs/42/logs",
+            get(|| async { axum::response::Redirect::temporary("/download") }),
+        )
+        .route(
+            "/download",
+            get(|AxumState(shared): AxumState<Shared>| async move { shared.lock().unwrap().job_log.clone() }),
+        )
+        .route(
+            "/repos/o/r/check-runs/42/annotations",
+            get(|| async {
+                Json(json!([{"path":".github","start_line":29,"message":"Process completed with exit code 101."}]))
+            }),
+        )
         .route("/repos/o/r/pulls/{n}/reviews", get(reviews))
         .route("/repos/o/r/pulls/{n}/merge", put(merge))
         .route("/repos/o/r/commits/{sha}/check-runs", get(check_runs))
@@ -185,13 +219,18 @@ pub(crate) fn repo_with_remote() -> (TempDir, TempDir) {
 
 /// A daemon whose project uses the github forge against the mock API; the token resolves from a fake environment.
 pub(crate) fn github_daemon(repo: &Path, api: &str) -> Daemon {
+    configured_github(repo, api, false)
+}
+
+fn configured_github(repo: &Path, api: &str, solo: bool) -> Daemon {
     let project = Project {
         repo: Some(repo.to_owned()),
         forge: ForgeKind::GitHub(ApiForgeProject {
+            solo_approval: Some(solo),
             slug: "o/r".to_owned(),
             token: "env://TEST_GH_TOKEN".to_owned(),
             api: api.to_owned(),
-            reviewers: vec!["alice".to_owned()],
+            reviewers: if solo { vec![] } else { vec!["alice".to_owned()] },
             webhook_secret: Some("env://TEST_GH_WEBHOOK_SECRET".to_owned()),
         }),
         ..Project::default()
@@ -429,7 +468,7 @@ async fn pending_checks_do_not_merge_even_when_approved() {
     open_the_pr(&daemon, id).await;
 
     let mut mock = MockGh::with_review("alice", "APPROVED");
-    mock.check_runs = vec![json!({ "status": "in_progress", "conclusion": null })];
+    mock.check_runs = vec![json!({ "id": 8, "name": "build", "status": "in_progress", "conclusion": null })];
     *shared.lock().unwrap() = mock;
 
     flow::poll_once(&daemon.state).await;
@@ -552,4 +591,130 @@ async fn the_pm_move_over_mcp_opens_the_pr_the_same_way() {
     assert_eq!(ticket["station"], "awaiting_approval");
     assert_eq!(ticket["pr"]["number"], 7);
     assert_eq!(shared.lock().unwrap().opened.len(), 1);
+}
+
+async fn pr_action(d: &Daemon, body: Value) -> (StatusCode, Value) {
+    let r = d.send(with_json(authed("POST", "/api/tickets/1/pr"), &body)).await;
+    (r.status(), json_body(r).await)
+}
+
+#[tokio::test]
+async fn solo_merge_requires_opt_in_green_checks_and_the_reviewed_sha() {
+    for solo in [false, true] {
+        let (_bare, repo) = repo_with_remote();
+        let (api, mock) = mock_github().await;
+        let d = configured_github(repo.path(), &api, solo);
+        let (id, _) = ticket_with_finished_job(&d, repo.path()).await;
+        open_the_pr(&d, id).await;
+        let approve = json!({"action":"approve","head":HEAD_SHA});
+        if !solo {
+            assert_eq!(pr_action(&d, approve).await.0, StatusCode::FORBIDDEN);
+            continue;
+        }
+        assert_eq!(
+            pr_action(&d, json!({"action":"approve","head":"stale"})).await.0,
+            StatusCode::CONFLICT
+        );
+        for state in ["failure", "pending"] {
+            mock.lock().unwrap().status = state.into();
+            assert_eq!(pr_action(&d, approve.clone()).await.0, StatusCode::CONFLICT);
+        }
+        mock.lock().unwrap().status = "success".into();
+        mock.lock().unwrap().no_status = true;
+        assert_eq!(pr_action(&d, approve.clone()).await.0, StatusCode::CONFLICT);
+        mock.lock().unwrap().no_status = false;
+        mock.lock().unwrap().reviews = MockGh::with_review("lee", "CHANGES_REQUESTED").reviews;
+        assert_eq!(pr_action(&d, approve.clone()).await.0, StatusCode::CONFLICT);
+        mock.lock().unwrap().reviews.clear();
+        assert!(mock.lock().unwrap().merged.is_empty());
+        let (code, result) = pr_action(&d, approve).await;
+        assert_eq!(code, StatusCode::OK, "{result}");
+        assert_eq!(result["station"], "done");
+        assert_eq!(mock.lock().unwrap().merged[0]["sha"], HEAD_SHA);
+    }
+}
+
+#[tokio::test]
+async fn failed_checks_support_a_targeted_retry_and_one_isolated_repair() {
+    let (bare, repo) = repo_with_remote();
+    let (api, mock) = mock_github().await;
+    let d = github_daemon(repo.path(), &api);
+    let (id, head) = ticket_with_finished_job(&d, repo.path()).await;
+    open_the_pr(&d, id).await;
+    {
+        let mut m = mock.lock().unwrap();
+        m.head = Some(head.clone());
+        m.check_runs = vec![
+            json!({"id":42,"name":"Windows","status":"completed","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/4/job/42"}),
+        ];
+    }
+    let status = json_body(d.send(without_body(authed("GET", "/api/tickets/1/pr"))).await).await;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(status["failures"][0]["job"], 42);
+    for (job, code) in [(12, StatusCode::CONFLICT), (42, StatusCode::OK)] {
+        assert_eq!(
+            pr_action(&d, json!({"action":"retry","head":head,"job":job})).await.0,
+            code
+        );
+    }
+    assert_eq!(mock.lock().unwrap().retries, 1);
+    let fix = json!({"action":"fix","head":head,"details":""});
+    let (code, refused) = pr_action(&d, fix.clone()).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert!(refused["message"].as_str().unwrap().contains("No actionable error"));
+    mock.lock().unwrap().job_log="setup\n2026-12-14T16:21:47Z \x1b[31merror:\x1b[0m variable does not need to be mutable\n --> crates\\runner\\src\\codex_auth.rs:61:9\nhelp: remove this mut\n##[error]Process completed with exit code 101.".into();
+    let (code, t) = pr_action(&d, fix.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{t}");
+    assert_eq!(t["station"], "awaiting_approval");
+    assert_eq!(t["job"]["role"], "backend");
+    assert_eq!(pr_action(&d, fix).await.0, StatusCode::CONFLICT);
+    use crate::runner::{connect, hello, next, send, until_state};
+    let mut client = connect(d.listen().await).await;
+    send(&mut client, &hello(1, &["claude"], &["process"])).await;
+    assert_eq!(next(&mut client).await.unwrap()["type"], "welcome");
+    let start = next(&mut client).await.unwrap();
+    assert_eq!(start["branch"], "kanban/1");
+    let prompt = start["agent"]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Windows"));
+    assert!(prompt.contains("error: variable does not need to be mutable"));
+    assert!(prompt.contains("codex_auth.rs:61:9"));
+    assert!(!prompt.contains("exit code 101"));
+    assert!(start["mcp_token"].as_str().unwrap_or_default().is_empty());
+    let job = start["job_id"].as_i64().unwrap();
+    git(repo.path(), &["checkout", "--quiet", "kanban/1"]);
+    git(repo.path(), &["commit", "--allow-empty", "--quiet", "-m", "repair"]);
+    let fixed = git(repo.path(), &["rev-parse", "HEAD"]);
+    git(repo.path(), &["checkout", "--quiet", "main"]);
+    send(
+        &mut client,
+        &json!({"type":"done","job_id":job,"branch":"kanban/1","head":fixed,"summary":"Repaired"}),
+    )
+    .await;
+    until_state(&d, job, "done").await;
+    assert_eq!(git(bare.path(), &["rev-parse", "kanban/1"]), fixed);
+    assert_eq!(d.state.store.pr(id).await.unwrap().unwrap().head, fixed);
+    assert_eq!(ticket(&d, id).await["station"], "awaiting_approval");
+}
+
+#[tokio::test]
+async fn external_merge_finishes_solo_ticket_without_merging_again() {
+    for manual in [true, false] {
+        let (_bare, repo) = repo_with_remote();
+        let (api, mock) = mock_github().await;
+        let d = configured_github(repo.path(), &api, true);
+        let (id, _) = ticket_with_finished_job(&d, repo.path()).await;
+        open_the_pr(&d, id).await;
+        mock.lock().unwrap().closed = Some(false);
+        flow::poll_once(&d.state).await;
+        assert_eq!(ticket(&d, id).await["station"], "awaiting_approval");
+        mock.lock().unwrap().closed = Some(true);
+        if manual {
+            assert_eq!(move_to(&d, id, "merge").await.0, StatusCode::OK);
+        } else {
+            flow::poll_once(&d.state).await;
+        }
+        assert_eq!(ticket(&d, id).await["station"], "done");
+        assert_eq!(d.state.store.pr(id).await.unwrap().unwrap().state, "merged");
+        assert!(mock.lock().unwrap().merged.is_empty());
+    }
 }

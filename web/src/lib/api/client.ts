@@ -15,6 +15,8 @@ import type {
   Preferences,
   PreferencesUpdate,
   ProjectInfo,
+  PrStatus,
+  PrAction,
   ProjectPayload,
   QueueStatus,
   SessionInfo,
@@ -75,6 +77,14 @@ export class ApiClient {
   /** Stores an image the daemon then serves at `url` (`GET /api/attachments/<id>`); a 413 when it is too big, a 415 when it is not an image. */
   uploadAttachment(file: Blob): Promise<Attachment> {
     return this.request('POST', '/api/attachments', { blob: file });
+  }
+
+  prStatus(id: number): Promise<PrStatus> {
+    return this.request('GET', `/api/tickets/${id}/pr`);
+  }
+
+  prAction(id: number, body: PrAction): Promise<Ticket> {
+    return this.request('POST', `/api/tickets/${id}/pr`, { body });
   }
 
   moveTicket(id: number, station: StationId): Promise<Ticket> {

@@ -30,6 +30,7 @@
     slug: string;
     token: string;
     api: string;
+    solo_approval: boolean;
     reviewers: string;
     webhook_secret: string;
   }
@@ -90,6 +91,7 @@
       slug: '',
       token: '',
       api: '',
+      solo_approval: true,
       reviewers: '',
       webhook_secret: '',
     };
@@ -107,6 +109,7 @@
       slug: info.slug ?? '',
       token: info.token ?? '',
       api: info.api ?? '',
+      solo_approval: info.solo_approval ?? true,
       reviewers: (info.reviewers ?? []).join(', '),
       webhook_secret: info.webhook_secret ?? '',
     };
@@ -143,6 +146,10 @@
         .split(',')
         .map((name) => name.trim())
         .filter((name) => name !== '');
+
+      if (form.forge === 'github') {
+        payload.solo_approval = form.solo_approval && payload.reviewers.length === 0;
+      }
 
       if (form.webhook_secret.trim() !== '') {
         payload.webhook_secret = form.webhook_secret.trim();
@@ -561,6 +568,16 @@
                 <input {id} class="field font-mono text-xs" type="text" placeholder="https://api.github.com" bind:value={form.api} />
               {/snippet}
             </SettingRow>
+
+            {#if form.forge === 'github'}
+              <SettingRow label="Solo approval" description="Allow board users to merge after CI passes. Leave Approvers empty. GitHub branch rules still apply.">
+                {#snippet children({ id })}
+                  <input {id} type="checkbox" class="size-4 accent-accent" disabled={form.reviewers.trim() !== ''}
+                    checked={form.solo_approval && !form.reviewers.trim()}
+                    onchange={(event) => (form.solo_approval = event.currentTarget.checked)} />
+                {/snippet}
+              </SettingRow>
+            {/if}
 
             <SettingRow label="Approvers" description="Comma-separated logins; empty means any reviewer but the bot.">
               {#snippet children({ id })}

@@ -123,6 +123,10 @@ pub trait Forge: Debug + Send + Sync {
     /// The adapter's name, for logs: `plain`, `github`.
     fn name(&self) -> &'static str;
 
+    fn github(&self) -> Option<&github::GitHub> {
+        None
+    }
+
     /// Opens a PR, or returns the already-open one for the same head branch.
     fn open_pr(&self, request: &PrRequest) -> BoxFuture<Result<Pr, ForgeError>>;
 

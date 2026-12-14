@@ -158,6 +158,7 @@ async fn without_a_webhook_secret_the_endpoint_is_closed() {
     let project = Project {
         repo: Some(repo.path().to_owned()),
         forge: ForgeKind::GitHub(ApiForgeProject {
+            solo_approval: None,
             slug: "o/r".to_owned(),
             token: "env://TEST_GH_TOKEN".to_owned(),
             api,
@@ -190,6 +191,7 @@ async fn the_gitea_and_gitlab_signatures_verify_the_same_way() {
     let gitea = forge::build(
         &Project {
             forge: ForgeKind::Gitea(ApiForgeProject {
+                solo_approval: None,
                 slug: "o/r".to_owned(),
                 token: "env://T".to_owned(),
                 api: "http://127.0.0.1:1".to_owned(),
@@ -216,6 +218,7 @@ async fn the_gitea_and_gitlab_signatures_verify_the_same_way() {
     let gitlab = forge::build(
         &Project {
             forge: ForgeKind::GitLab(ApiForgeProject {
+                solo_approval: None,
                 slug: "g/p".to_owned(),
                 token: "env://T".to_owned(),
                 api: "http://127.0.0.1:1".to_owned(),

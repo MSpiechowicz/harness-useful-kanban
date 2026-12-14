@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -17,13 +18,37 @@ env:
   BUN_VERSION: 1.4.2
 
 jobs:
+  changes:
+    name: Detect backend changes
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.diff.outputs.backend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: diff
+        shell: bash
+        run: |
+          # Compare the PR merge commit with its base. Include both sides of renames.
+          backend=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+             git diff --quiet --no-renames HEAD^1 HEAD -- . ':(exclude)web/**'; then
+            backend=false
+          fi
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+
   rust:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04"]' || '["ubuntu-22.04","macos-latest","windows-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -50,7 +75,9 @@ jobs:
       - run: cargo nextest run --locked --no-fail-fast
       - run: cargo test --doc --locked
       - run: cargo build --release --locked
+        if: github.event_name != 'pull_request'
       - name: Smoke test the binaries
+        if: github.event_name != 'pull_request'
         run: |
           ext=""
           if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
@@ -59,11 +86,11 @@ jobs:
       # The runner and the daemon share only the protocol crate: neither may depend on the other.
       - name: Guard the crate boundary
         run: |
-          if cargo tree -p harness_useful_runner -e normal | grep -q 'harness_useful_kanban '; then
+          if cargo tree -p harness_useful_runner -e normal | grep 'harness_useful_kanban ' >/dev/null; then
             echo "the runner depends on the daemon" >&2
             exit 1
           fi
-          if cargo tree -p harness_useful_kanban -e normal | grep -q 'harness_useful_runner'; then
+          if cargo tree -p harness_useful_kanban -e normal | grep 'harness_useful_runner' >/dev/null; then
             echo "the daemon depends on the runner" >&2
             exit 1
           fi
@@ -71,6 +98,8 @@ jobs:
   # The team database (the "team databases" item of docs/backlog.md): the store on a remote libSQL server,
   # run on loopback so the plain-http exception applies. The tests skip when no server is given.
   team-backends:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     name: Team databases (libSQL, PostgreSQL)
     runs-on: ubuntu-22.04
     services:

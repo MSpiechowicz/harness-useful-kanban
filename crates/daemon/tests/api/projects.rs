@@ -50,6 +50,7 @@ fn clone_project(name: &str) -> Value {
 fn mock_forge(api: &str, hook: Option<(&'static str, &'static str)>) -> Arc<dyn Forge> {
     let project = Project {
         forge: ForgeKind::GitHub(ApiForgeProject {
+            solo_approval: None,
             slug: "o/r".to_owned(),
             token: "env://TEST_GH_TOKEN".to_owned(),
             api: api.to_owned(),
@@ -595,4 +596,25 @@ async fn a_webhook_is_accepted_when_any_projects_secret_verifies_it() {
         ))
         .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn solo_approval_defaults_on_unless_disabled_or_reviewers_are_configured() {
+    let d = Daemon::new();
+    let mut payload = clone_project("Solo");
+    payload["solo_approval"] = json!(true);
+    assert_eq!(
+        call(&d, "POST", "/api/projects", Some(&payload)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    payload["reviewers"] = json!([]);
+    payload.as_object_mut().unwrap().remove("solo_approval");
+    let created = add_project(&d, payload.clone()).await;
+    assert_eq!(created["solo_approval"], true);
+    let path = format!("/api/projects/{}", created["id"]);
+    assert_eq!(call(&d, "GET", &path, None).await.1["solo_approval"], true);
+    payload["solo_approval"] = json!(false);
+    assert_eq!(call(&d, "PUT", &path, Some(&payload)).await.1["solo_approval"], false);
+    assert_eq!(call(&d, "GET", &path, None).await.1["solo_approval"], false);
+    assert_eq!(add_project(&d, clone_project("Team")).await["solo_approval"], false);
 }

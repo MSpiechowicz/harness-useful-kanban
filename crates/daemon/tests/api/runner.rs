@@ -142,7 +142,7 @@ pub(crate) async fn job(daemon: &Daemon, id: i64) -> Value {
 }
 
 /// Waits until the job is in `state`.
-async fn until_state(daemon: &Daemon, id: i64, state: &str) -> Value {
+pub(crate) async fn until_state(daemon: &Daemon, id: i64, state: &str) -> Value {
     let found = timeout(WAIT, async {
         loop {
             let job = job(daemon, id).await;

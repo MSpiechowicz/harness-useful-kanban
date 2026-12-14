@@ -30,7 +30,12 @@ update_image() {
 
     id=$("$docker" image inspect --format '{{.Id}}' "$image:$version" 2>/dev/null || true)
     latest=$("$docker" image inspect --format '{{.Id}}' "$image:latest" 2>/dev/null || true)
-    if [ -z "$id" ] || [ "$version" != "$pinned" ]; then
+    # A CLI tag can predate the development tools even if its CLI version is current.
+    rust=$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' "$file")
+    if [ -z "$id" ] || [ "$version" != "$pinned" ] ||
+        [ "$("$docker" image inspect --format '{{index .Config.Labels "io.harness-useful.rust-version"}}' "$id")" != "$rust" ] ||
+        ! "$docker" image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" |
+            grep -q '^PLAYWRIGHT_BROWSERS_PATH='; then
         echo "Building $image:$version"
         "$docker" build --build-arg "$arg=$version" --iidfile "$cache/$cli.id" "$context"
         id=$(cat "$cache/$cli.id")

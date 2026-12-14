@@ -353,7 +353,7 @@ pub(super) fn dispatch(
 ) -> Result<Changed, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-    let job = enqueue(&tx, squad, actor, ticket_id, role, None, now)?;
+    let job = enqueue(&tx, squad, actor, ticket_id, Dispatch::Station(role), now)?;
     tx.commit()?;
     Ok(job)
 }
@@ -365,22 +365,35 @@ pub(super) struct Wake {
     pub retry_of: Option<i64>,
 }
 
+pub(super) enum Dispatch {
+    Station(Option<Role>),
+    Pm(Wake),
+    FixCi,
+}
+
 pub(super) fn enqueue(
     tx: &Connection,
     squad: &Squad,
     actor: Actor,
     ticket_id: i64,
-    role: Option<Role>,
-    wake: Option<Wake>,
+    dispatch: Dispatch,
     now: i64,
 ) -> Result<Changed, StoreError> {
     check_pm(tx, actor, ticket_id)?;
     let ticket = tickets::get(tx, ticket_id)?.summary;
     let station = ticket.station;
 
+    let (role, wake, repair) = match dispatch {
+        Dispatch::Station(role) => (role, None, false),
+        Dispatch::Pm(wake) => (Some(Role::Pm), Some(wake), false),
+        Dispatch::FixCi if station == Station::AwaitingApproval => (Some(Role::Backend), None, true),
+        Dispatch::FixCi => return Err(StoreError::Conflict("Ticket is no longer awaiting approval".into())),
+    };
     let role = match role {
         Some(role) => {
-            if (role != Role::Pm && !role.serves(station)) || matches!(station, Station::Done | Station::Cancelled) {
+            if (!repair && role != Role::Pm && !role.serves(station))
+                || matches!(station, Station::Done | Station::Cancelled)
+            {
                 return Err(StoreError::Conflict(format!(
                     "the {role} role does not work the {} station",
                     station.label()
@@ -734,6 +747,14 @@ fn settle(
     now: i64,
 ) -> Result<Finished, StoreError> {
     let (state, kind, result, head, usage, summary) = match outcome {
+        JobOutcome::Done { summary, usage, .. } if running.role == Role::Pm && pm_blocked(&summary) => (
+            JobState::Failed,
+            "job.failed",
+            summary,
+            None,
+            usage,
+            format!("{} blocked", running.key),
+        ),
         JobOutcome::Done { summary, head, usage } => (
             JobState::Done,
             "job.done",
@@ -752,6 +773,14 @@ fn settle(
         ),
     };
 
+    if running.is_ci_fix()
+        && let Some(commit) = &head
+    {
+        conn.execute(
+            "UPDATE prs SET head=?1,updated_at=?2 WHERE ticket_id=?3 AND state='open'",
+            params![commit, now, running.ticket_id],
+        )?;
+    }
     let verdict = verdict.or_else(|| {
         if state == JobState::Done {
             summary_verdict(&result)
@@ -879,6 +908,41 @@ pub(super) fn record(
         activity,
         ticket: Some(tickets::get(conn, job.ticket_id)?.summary),
     })
+}
+
+/// Accept plain and Markdown handoffs, including a heading on its own line.
+pub(super) fn pm_blocked(summary: &str) -> bool {
+    let mut lines = summary
+        .lines()
+        .map(|line| line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '*' | '_' | '-' | '`')))
+        .filter(|line| !line.is_empty());
+    while let Some(line) = lines.next() {
+        let (label, value) = line.split_once(':').unwrap_or((line, ""));
+        if label.trim_end_matches(['*', '_', ' ']).eq_ignore_ascii_case("outcome") {
+            let value = value.trim_matches(['*', '_', ' ', '`']);
+            let value = if value.is_empty() {
+                lines.next().unwrap_or_default()
+            } else {
+                value
+            };
+            return value.trim_end_matches('.').eq_ignore_ascii_case("blocked");
+        }
+    }
+    false
+}
+
+#[test]
+fn blocked_requires_an_explicit_outcome() {
+    for text in ["**Outcome:** blocked", "Outcome: **Blocked**", "## Outcome\n\nBlocked."] {
+        assert!(pm_blocked(text));
+    }
+    for text in [
+        "previously blocked",
+        "Outcome: complete\nEvidence: blocked",
+        "Outcome: blocked yesterday",
+    ] {
+        assert!(!pm_blocked(text));
+    }
 }
 
 /// Only the closing line counts, so a verdict quoted earlier in the report cannot advance a ticket.
