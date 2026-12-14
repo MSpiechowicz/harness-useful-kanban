@@ -115,6 +115,8 @@
     const slots = slotsById(sectors);
 
     untrack(() => {
+      engine.retarget(slots);
+
       for (const [id, from] of pending) {
         const to = slots.get(id);
         const ticket = tickets.get(id);

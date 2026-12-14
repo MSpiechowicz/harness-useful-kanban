@@ -64,6 +64,30 @@ export class FlightEngine {
     }
   }
 
+  /**
+   * Points the flights at the slots their tickets hold now: a later arrival can reflow the destination sector, and the
+   * node must land where it will stay instead of jumping when the flight ends.
+   */
+  retarget(slots: ReadonlyMap<number, Point>): void {
+    let changed = false;
+
+    const next = this.flights.map((flight) => {
+      const to = slots.get(flight.id);
+
+      if (!to || (to.x === flight.arc.to.x && to.y === flight.arc.to.y)) {
+        return flight;
+      }
+
+      changed = true;
+
+      return { ...flight, arc: arcBetween(flight.arc.from, { x: to.x, y: to.y }) };
+    });
+
+    if (changed) {
+      this.flights = next;
+    }
+  }
+
   private tick = (now: number): void => {
     this.raf = 0;
 
