@@ -50,6 +50,45 @@ afterEach(() => {
 });
 
 describe('Reactor', () => {
+  it.each([
+    ['design', /^Spec:/],
+    ['dev', /^Development:/],
+  ] as const)('flashes the current sector after a second move to %s during flight', async (station, destination) => {
+    stubApi();
+    await board.load();
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+    const { container } = render(Reactor);
+    let now = 1000;
+    vi.stubGlobal('performance', { now: () => now });
+
+    const move = async (id: number, target: 'spec' | 'design' | 'dev') => {
+      board.apply({
+        activity: activity(id, { kind: 'ticket.moved', ticket_id: 1, station: target }),
+        ticket: ticket(1, target),
+      });
+      await tick();
+    };
+
+    await move(5, 'spec');
+    now += 900;
+    frames.shift()!(now);
+    await tick();
+    expect(container.querySelector('.comet.core')).toBeInTheDocument();
+    await move(6, station);
+    expect(container.querySelectorAll('.flight')).toHaveLength(1);
+
+    // Allow either a redirected flight or a fresh flight from the intermediate station.
+    for (let elapsed = 0; elapsed <= 3000 && frames.length; elapsed += 100) {
+      frames.shift()!(now + elapsed);
+      await tick();
+      if (container.querySelector('.sector.flash')) break;
+    }
+    expect(container.querySelectorAll('.sector.flash')).toHaveLength(1);
+    expect(container.querySelector('.sector.flash')).toHaveAccessibleName(destination);
+  });
+
   it('lands concurrent arrivals at the final slots when a second move reflows the destination', async () => {
     stubApi();
     await board.load();
