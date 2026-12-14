@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use harness_useful_kanban::AppState;
 use harness_useful_kanban::events::{EventHub, Shutdown};
-use harness_useful_kanban::model::{Job, JobEventNotice, JobState, Waiting};
+use harness_useful_kanban::model::{Job, JobEventNotice, JobState};
 use harness_useful_kanban::project::Project;
 use harness_useful_kanban::squad::{RoleConfig, Squad};
 use harness_useful_kanban::store::{Actor, Store};
-use harness_useful_kanban_protocol::{Effort, RuntimeKind, Station};
+use harness_useful_kanban_protocol::{Effort, Station};
 use harness_useful_runner::{DaemonUrl, Floor, Settings, TokenSource};
 use tempfile::TempDir;
 use tokio::sync::{broadcast, oneshot};
@@ -449,6 +449,9 @@ async fn a_docker_job_runs_in_a_container_with_the_worktree_mounted_and_is_clean
 #[tokio::test]
 async fn a_docker_job_queued_while_docker_is_down_runs_once_docker_comes_up_without_restarting_the_runner() {
     use std::os::unix::fs::PermissionsExt;
+
+    use harness_useful_kanban::model::Waiting;
+    use harness_useful_kanban_protocol::RuntimeKind;
 
     // A docker that answers only while `docker-up` exists, and is `fake-docker` then.
     let switch = TempDir::new().unwrap();
