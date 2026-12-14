@@ -303,19 +303,11 @@ async function main(): Promise<void> {
     (result) => dim(result),
   );
 
-  // The daemon embeds web/dist at compile time; a debug build tolerates it missing, but build it when absent.
+  // The daemon embeds web/dist at compile time, so refresh it before every Cargo build.
   await step(
     'web bundle',
-    async (current) => {
-      if (existsSync(path.join(root, 'web', 'dist', 'index.html'))) {
-        return 'built';
-      }
-
-      await command(current, 'bun', ['run', 'build']);
-
-      return 'built now';
-    },
-    (result) => dim(result),
+    (current) => command(current, 'bun', ['run', 'build']),
+    () => dim('built'),
   );
 
   const crates = withRunner ? ['harness_useful_kanban', 'harness_useful_runner'] : ['harness_useful_kanban'];
