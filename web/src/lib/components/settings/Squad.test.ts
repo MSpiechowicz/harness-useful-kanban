@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { jsonResponse, roleStatus, squadStatus } from '$lib/testing/fixtures';
+import { AGENT_DEFAULTS, jsonResponse, roleStatus, squadStatus } from '$lib/testing/fixtures';
 
 import Squad from './Squad.svelte';
 
@@ -184,6 +184,46 @@ describe('Squad settings', () => {
     await fireEvent.click(box);
     expect(box).toHaveProperty('checked', before);
     expect(box.parentElement).toBe(backend.getByText('CLAUDE.md').parentElement);
+  });
+
+  it.each([false, true])('loads CLAUDE.md as %s and saves the opposite value only for Backend', async (initial) => {
+    const squad = squadStatus({ agent: { ...AGENT_DEFAULTS, claude_md: initial } });
+    const saved = squadStatus({
+      roles: squad.roles.map((role) =>
+        role.role === 'backend' ? roleStatus('backend', { agent: { ...AGENT_DEFAULTS, claude_md: !initial } }) : role,
+      ),
+    });
+    const fetchMock = stubDaemon(squad, 200, saved);
+    render(Squad);
+
+    const backend = await openRole('Backend');
+    await fireEvent.click(backend.getByRole('tab', { name: 'Agent' }));
+    const box = backend.getByRole('checkbox', { name: 'CLAUDE.md', checked: initial });
+    await fireEvent.click(initial ? box : backend.getByText('CLAUDE.md'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved the Backend'));
+    const body = putBody(fetchMock);
+    for (const { role } of squad.roles) {
+      expect(body[role].agent.claude_md).toBe(role === 'backend' ? !initial : initial);
+    }
+    expect(backend.getByLabelText('CLAUDE.md')).toHaveProperty('checked', !initial);
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeDisabled();
+  });
+
+  it('keeps the CLAUDE.md draft after a rejected save and restores the loaded value on discard', async () => {
+    stubDaemon(squadStatus(), 400, { error: 'invalid', message: 'Rejected agent settings' });
+    render(Squad);
+
+    const backend = await openRole('Backend');
+    await fireEvent.click(backend.getByRole('tab', { name: 'Agent' }));
+    await fireEvent.click(backend.getByText('CLAUDE.md'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Rejected agent settings');
+    expect(backend.getByLabelText('CLAUDE.md')).toBeChecked();
+    await fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(backend.getByLabelText('CLAUDE.md')).not.toBeChecked();
   });
 
   it('keeps the agent settings on their own tab', async () => {
